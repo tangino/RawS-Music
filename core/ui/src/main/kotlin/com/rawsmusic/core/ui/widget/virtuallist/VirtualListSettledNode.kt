@@ -543,8 +543,17 @@ internal class VirtualListSettledNodeController(
     }
 
     internal fun handleItemTap(item: VirtualListSettledNodeItem) {
-        val current = frame ?: return
-        if (!current.inputEnabled || !item.drawContentEnabled) return
+        val current = frame ?: run {
+            AppLogger.w(VIRTUAL_LIST_NODE_TAG, "handleItemTap dropped: frame=null index=${item.index} title=${item.song.title}")
+            return
+        }
+        if (!current.inputEnabled || !item.drawContentEnabled) {
+            AppLogger.w(
+                VIRTUAL_LIST_NODE_TAG,
+                "handleItemTap dropped: inputEnabled=${current.inputEnabled} drawContentEnabled=${item.drawContentEnabled} index=${item.index} title=${item.song.title}",
+            )
+            return
+        }
         val target = coverTarget(current, item)
         val sharedSnapshot = sharedCoverSnapshot(current, item)
         // Only collection rows start ItemToHeader. The detail header can keep its physical
@@ -1717,8 +1726,14 @@ internal class VirtualListSettledNodeRuntime {
     }
 
     internal fun onPhysicalHolderClick(slotId: Int) {
-        val controller = physicalInputController ?: return
-        val item = holders[slotId]?.boundItem() ?: return
+        val controller = physicalInputController ?: run {
+            AppLogger.w(VIRTUAL_LIST_NODE_TAG, "onPhysicalHolderClick dropped: physicalInputController=null slotId=$slotId holders=${holders.size}")
+            return
+        }
+        val item = holders[slotId]?.boundItem() ?: run {
+            AppLogger.w(VIRTUAL_LIST_NODE_TAG, "onPhysicalHolderClick dropped: boundItem=null slotId=$slotId holders=${holders.size}")
+            return
+        }
         controller.handleItemTap(item)
     }
 

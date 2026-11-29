@@ -4030,6 +4030,7 @@ private fun ComposeVirtualListViewportLayer(
                 val itemClick = remember(
                     song.id,
                     song.path,
+                    index,
                     onSongClick,
                     onPlayingCoverBoundsChanged,
                     onPlayingCoverTargetChanged,

@@ -148,10 +148,11 @@ class AppPageRendererImpl(
                     librarySongs = librarySongs,
                     isPlaying = isPlaying,
                     onTogglePlayEngine = {
-                        if (pc?.isPlaying == true) {
-                            pc.pause()
+                        val controller = activity?.ensureRuntimeController("playlists_toggle") ?: pc
+                        if (controller?.isPlaying == true) {
+                            controller.pause()
                         } else {
-                            pc?.resume()
+                            controller?.resume()
                         }
                     },
                     onBack = onBack,
@@ -182,7 +183,8 @@ class AppPageRendererImpl(
                             val cover = playlist.coverUrl?.takeIf { it.isNotBlank() }
                                 ?: first.coverKey.takeIf { it.isNotBlank() }
                                 ?: first.albumArtPath.takeIf { it.isNotBlank() }.orEmpty()
-                            pc?.appendPlaylistToQueue(songs) { addedCount, startedPlayback ->
+                            val controller = activity?.ensureRuntimeController("playlists_play_local") ?: pc
+                            controller?.appendPlaylistToQueue(songs) { addedCount, startedPlayback ->
                                 when {
                                     startedPlayback -> {
                                         PlayedPlaylistManager.recordPlayedPlaylist(
@@ -288,8 +290,23 @@ class AppPageRendererImpl(
                     playingSongId = pc?.currentSong?.collectAsState()?.value?.id ?: -1L,
                     onBack = onBack,
                     onPlaySong = { songs, index ->
-                        val clicked = songs.getOrNull(index) ?: return@PlaylistDetailScreen
-                        pc?.play(clicked, songs, index)
+                        val clicked = songs.getOrNull(index)
+                        if (clicked == null) {
+                            com.rawsmusic.core.common.utils.AppLogger.w(
+                                "PlaylistDetail",
+                                "onPlaySong ignored: index=$index out of bounds size=${songs.size}",
+                            )
+                            return@PlaylistDetailScreen
+                        }
+                        val controller = activity?.ensureRuntimeController("playlist_detail_play") ?: pc
+                        if (controller == null) {
+                            com.rawsmusic.core.common.utils.AppLogger.w(
+                                "PlaylistDetail",
+                                "onPlaySong ignored: controller unavailable title=${clicked.title}",
+                            )
+                            return@PlaylistDetailScreen
+                        }
+                        controller.play(clicked, songs, index)
                         val coverPath = playlist?.coverUrl?.takeIf { it.isNotBlank() }
                             ?: clicked.coverKey.takeIf { it.isNotBlank() }
                             ?: songs.firstOrNull { it.coverKey.isNotBlank() }?.coverKey

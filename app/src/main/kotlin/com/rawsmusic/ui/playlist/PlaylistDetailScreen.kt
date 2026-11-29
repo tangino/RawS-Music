@@ -328,7 +328,21 @@ fun PlaylistDetailScreen(
                             onPlaySong(displayedSongs, index)
                         }
                     } else {
-                        onPlaySong(songs, index)
+                        val direct = songs.getOrNull(index)
+                        val resolvedIndex = if (direct != null && direct.path == song.path && direct.id == song.id) {
+                            index
+                        } else {
+                            songs.indexOfFirst { it.path == song.path && it.id == song.id }
+                                .takeIf { it >= 0 }
+                                ?: songs.indexOfFirst { it.path == song.path && song.path.isNotBlank() }
+                                    .takeIf { it >= 0 }
+                                ?: index
+                        }
+                        if (resolvedIndex in songs.indices) {
+                            onPlaySong(songs, resolvedIndex)
+                        } else {
+                            onPlaySong(listOf(song), 0)
+                        }
                     }
                 },
                 onSongLongClick = { song, _ ->
@@ -488,7 +502,7 @@ fun PlaylistDetailScreen(
         songs = songs,
         playlistName = playlist?.name.orEmpty(),
         onPlayNext = { selected ->
-            val pc = (context as? MainActivity)?.playerController
+            val pc = (context as? MainActivity)?.ensureRuntimeController("playlist_detail_play_next")
             selected.asReversed().forEach { song -> pc?.playNext(song) }
             AppNoticeBus.post(
                 message = context.getString(R.string.ui_play_next_added),
@@ -497,7 +511,7 @@ fun PlaylistDetailScreen(
             multiSelectState.exit()
         },
         onAddToQueue = { selected ->
-            val pc = (context as? MainActivity)?.playerController
+            val pc = (context as? MainActivity)?.ensureRuntimeController("playlist_detail_add_queue")
             selected.forEach { song -> pc?.addToQueue(song) }
             AppNoticeBus.post(
                 message = context.getString(R.string.ui_queue_added),
