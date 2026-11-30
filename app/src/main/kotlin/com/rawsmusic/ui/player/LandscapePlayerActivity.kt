@@ -479,7 +479,18 @@ private fun LandscapePlayerScreen(
     playlistModalVisible: Boolean,
     onBack: () -> Unit
 ) {
-    val currentSong by playerController.currentSong.collectAsState()
+    val hostCurrentSong by playerController.currentSong.collectAsState()
+    val onlinePlaybackSnapshot by com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController.snapshot.collectAsState()
+    val currentSong = remember(
+        hostCurrentSong,
+        onlinePlaybackSnapshot.currentItem,
+        onlinePlaybackSnapshot.status,
+    ) {
+        com.rawsmusic.resolveCanonicalPlaybackSong(
+            hostCurrentSong = hostCurrentSong,
+            onlineSnapshot = onlinePlaybackSnapshot,
+        )
+    }
     val playState by playerController.playState.collectAsState()
     val positionMs by playerController.position.collectAsState()
     val durationMs by playerController.duration.collectAsState()

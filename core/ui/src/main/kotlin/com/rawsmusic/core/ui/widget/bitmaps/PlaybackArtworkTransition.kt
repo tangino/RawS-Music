@@ -1929,6 +1929,23 @@ class PlaybackArtworkTransitionState internal constructor(
             // Such a ratio is not a valid stable state and must never survive a PLAYER -> LYRIC ->
             // PLAYER round trip.
             boundSongKey.takeIf { it.isNotBlank() }?.let(::syncBoundSongWithoutForegroundMotion)
+        } else if (active && !isGestureActive && !isSettling && boundSongKey.isNotBlank() && currentKey != boundSongKey) {
+            // 播放页重新回到前台时，若离屏期间切歌导致 currentKey 滞后于 boundSongKey，立即强制对齐到最新曲目。
+            syncBoundSongWithoutForegroundMotion(boundSongKey)
+        }
+    }
+
+    /**
+     * 当播放页进入前台且当前无手势/过渡动画进行时，确保封面状态机的 currentKey 与最新权威曲目严格一致，
+     * 防止因离屏切歌或租约窗口残留导致进入播放页仍显示旧封面与旧标题。
+     */
+    fun syncCommittedKeyIfIdle(key: String?) {
+        val normalized = key.orEmpty()
+        if (closed || normalized.isBlank()) return
+        if (isGestureActive || isSettling || targetKey.isNotBlank()) return
+        boundSongKey = normalized
+        if (currentKey != normalized) {
+            syncBoundSongWithoutForegroundMotion(normalized)
         }
     }
 

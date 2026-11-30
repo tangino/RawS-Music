@@ -1820,48 +1820,17 @@ class MainActivity : ComponentActivity() {
             ?: androidx.compose.runtime.mutableStateOf(null)
         val onlinePlaybackSnapshotForMain by com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController.snapshot.collectAsState()
         val hostCurrentSong = liveCurrentSongForMain ?: playbackQueue.currentSong ?: playerController?.currentSong?.value
-        // 当在线播放处于活跃态（含 MediaPlayer 降级流式播放或底层尚未提交的窗口期）且宿主 currentSong 仍停留在上一首时，
-        // 立即以权威在线快照作为 canonicalCurrentSong，确保底部导航 MiniPlayer 实时同步新歌标题、歌手与封面。
+        // 当在线播放处于活跃态（含 Media3 边播边缓存或底层尚未提交的窗口期）且宿主 currentSong 仍停留在上一首时，
+        // 立即以权威在线快照作为 canonicalCurrentSong，确保底部导航 MiniPlayer 与播放页实时同步新歌标题、歌手与封面。
         val canonicalCurrentSong = remember(
             hostCurrentSong,
             onlinePlaybackSnapshotForMain.currentItem,
             onlinePlaybackSnapshotForMain.status,
         ) {
-            val onlineItem = onlinePlaybackSnapshotForMain.currentItem
-            val isOnlineActive = onlineItem != null && (
-                onlinePlaybackSnapshotForMain.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Playing ||
-                    onlinePlaybackSnapshotForMain.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Preparing ||
-                    onlinePlaybackSnapshotForMain.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Resolving ||
-                    onlinePlaybackSnapshotForMain.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Paused
-                )
-            if (!isOnlineActive || onlineItem == null) {
-                hostCurrentSong
-            } else {
-                val onlinePathKey = com.rawsmusic.core.common.model.onlineSongKey(onlineItem.sourceId, onlineItem.remoteId)
-                val onlineArtist = onlineItem.artists.joinToString(", ")
-                val hostMatchesOnline = hostCurrentSong != null && (
-                    hostCurrentSong.path == onlinePathKey ||
-                        (hostCurrentSong.title.equals(onlineItem.title, ignoreCase = true) &&
-                            (onlineArtist.isBlank() ||
-                                hostCurrentSong.artist.equals(onlineArtist, ignoreCase = true) ||
-                                hostCurrentSong.artist.contains(onlineItem.artists.firstOrNull().orEmpty(), ignoreCase = true)))
-                    )
-                if (hostMatchesOnline) {
-                    hostCurrentSong
-                } else {
-                    com.rawsmusic.core.common.model.AudioFile(
-                        id = onlineItem.stableIdentity.hashCode().toLong(),
-                        path = onlinePathKey,
-                        title = onlineItem.title,
-                        artist = onlineArtist,
-                        album = onlineItem.album,
-                        duration = onlineItem.durationMs.coerceAtLeast(0L),
-                        format = "ONLINE",
-                        albumArtPath = onlineItem.artworkUrl,
-                        encodingFormat = com.rawsmusic.module.data.source.playback.MUSIC_SOURCE_ONLINE_ENCODING_MARKER,
-                    )
-                }
-            }
+            resolveCanonicalPlaybackSong(
+                hostCurrentSong = hostCurrentSong,
+                onlineSnapshot = onlinePlaybackSnapshotForMain,
+            )
         }
         val homeCarouselQueue = remember(
             playbackQueue,
@@ -3109,7 +3078,19 @@ class MainActivity : ComponentActivity() {
         // both fields together, while the direct read only covers a restored one-song cold start.
         val liveCurrentSong by playerController?.currentSong?.collectAsState()
             ?: androidx.compose.runtime.mutableStateOf(null)
-        val playerUiSong = liveCurrentSong ?: prewarmQueue.currentSong ?: playerController?.currentSong?.value
+        val onlinePlaybackSnapshotForPlayer by com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController.snapshot.collectAsState()
+        val hostPlayerSong = liveCurrentSong ?: prewarmQueue.currentSong ?: playerController?.currentSong?.value
+        // 播放页与底部导航条共享同一权威曲目解析，防止在线切歌或底层提交窗口期出现“底栏已更新但播放页仍停在旧歌”。
+        val playerUiSong = remember(
+            hostPlayerSong,
+            onlinePlaybackSnapshotForPlayer.currentItem,
+            onlinePlaybackSnapshotForPlayer.status,
+        ) {
+            resolveCanonicalPlaybackSong(
+                hostCurrentSong = hostPlayerSong,
+                onlineSnapshot = onlinePlaybackSnapshotForPlayer,
+            )
+        }
         val prewarmCommittedSong = playerUiSong
         val prewarmCommittedIndex = resolvePlaybackQueueBindingIndex(
             currentSong = prewarmCommittedSong,
@@ -3227,6 +3208,11 @@ class MainActivity : ComponentActivity() {
                 controllerScene
             }
             val controllerPlayerVisible = controllerVisualScene != PlayerSceneController.Scene.MAIN
+            LaunchedEffect(controllerPlayerVisible, committedArtworkKey, prewarmedArtworkTransitionState) {
+                if (controllerPlayerVisible && !committedArtworkKey.isNullOrBlank()) {
+                    prewarmedArtworkTransitionState.syncCommittedKeyIfIdle(committedArtworkKey)
+                }
+            }
             val auxiliaryPlayerSceneVisible = currentScene == com.rawsmusic.core.ui.widget.PlayerScene.QUEUE ||
                 currentScene == com.rawsmusic.core.ui.widget.PlayerScene.ALBUM_DETAIL ||
                 currentScene == com.rawsmusic.core.ui.widget.PlayerScene.FULL_COVER
@@ -4435,7 +4421,11 @@ class MainActivity : ComponentActivity() {
         val controller = playerController ?: return null
         val started = SystemClock.uptimeMillis()
         val restored = controller.restoreLastSong()
-        val resolved = controller.currentOrRequestedSongForUi() ?: restored
+        val hostResolved = controller.currentOrRequestedSongForUi() ?: restored
+        val resolved = resolveCanonicalPlaybackSong(
+            hostCurrentSong = hostResolved,
+            onlineSnapshot = com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController.snapshot.value,
+        )
         val elapsed = SystemClock.uptimeMillis() - started
         if (elapsed > 8L) {
             AppLogger.d(
@@ -5264,4 +5254,50 @@ class MainActivity : ComponentActivity() {
         rotationCoordinator.syncPolicy(scene)
     }
 
+}
+
+/**
+ * 统一解析当前权威播放曲目（底部导航条、竖屏播放页、进入播放页转场、横屏播放页共享同一事实来源）。
+ * 当在线播放处于活跃态且宿主 PlayerController.currentSong 尚处于切歌同步窗口期时，
+ * 优先以在线快照构造虚拟曲目；WebDAV 直连播放则始终信任宿主权威 AudioFile。
+ */
+internal fun resolveCanonicalPlaybackSong(
+    hostCurrentSong: AudioFile?,
+    onlineSnapshot: com.rawsmusic.module.data.source.playback.MusicSourcePlaybackSnapshot,
+): AudioFile? {
+    val onlineItem = onlineSnapshot.currentItem ?: return hostCurrentSong
+    if (onlineItem.sourceId.equals("webdav", ignoreCase = true)) {
+        return hostCurrentSong
+    }
+    val isOnlineActive =
+        onlineSnapshot.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Playing ||
+            onlineSnapshot.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Preparing ||
+            onlineSnapshot.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Resolving ||
+            onlineSnapshot.status == com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus.Paused
+    if (!isOnlineActive) {
+        return hostCurrentSong
+    }
+    val onlinePathKey = com.rawsmusic.core.common.model.onlineSongKey(onlineItem.sourceId, onlineItem.remoteId)
+    val onlineArtist = onlineItem.artists.joinToString(", ")
+    val hostMatchesOnline = hostCurrentSong != null && (
+        hostCurrentSong.path == onlinePathKey ||
+            (hostCurrentSong.title.equals(onlineItem.title, ignoreCase = true) &&
+                (onlineArtist.isBlank() ||
+                    hostCurrentSong.artist.equals(onlineArtist, ignoreCase = true) ||
+                    hostCurrentSong.artist.contains(onlineItem.artists.firstOrNull().orEmpty(), ignoreCase = true)))
+        )
+    if (hostMatchesOnline) {
+        return hostCurrentSong
+    }
+    return AudioFile(
+        id = onlineItem.stableIdentity.hashCode().toLong(),
+        path = onlinePathKey,
+        title = onlineItem.title,
+        artist = onlineArtist,
+        album = onlineItem.album,
+        duration = onlineItem.durationMs.coerceAtLeast(0L),
+        format = "ONLINE",
+        albumArtPath = onlineItem.artworkUrl,
+        encodingFormat = com.rawsmusic.module.data.source.playback.MUSIC_SOURCE_ONLINE_ENCODING_MARKER,
+    )
 }

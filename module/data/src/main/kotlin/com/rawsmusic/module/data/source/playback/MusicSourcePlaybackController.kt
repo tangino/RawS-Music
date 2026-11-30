@@ -163,6 +163,7 @@ object MusicSourcePlaybackController {
     private val media3AudioAttributes = Media3AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER)
         .build()
 
     /** 当前是否由 Media3 ExoPlayer 接管在线歌曲边播边缓存。 */
@@ -1360,7 +1361,7 @@ object MusicSourcePlaybackController {
                 ): AudioSink {
                     return DefaultAudioSink.Builder(context)
                         .setAudioProcessors(arrayOf(OnlineMedia3DspAudioProcessor { externalPcmDspHook }))
-                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableFloatOutput(true)
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                         .build()
                 }

@@ -17,14 +17,16 @@ import kotlin.math.roundToInt
  */
 interface ExternalPcmDspHook {
     fun onConfigure(sampleRate: Int, channels: Int)
+    fun hasActiveEffects(): Boolean = true
     fun processFloat(samples: FloatArray, sampleCount: Int, channels: Int, sampleRate: Int)
 }
 
 /**
  * 挂载在 Media3 `DefaultAudioSink` 上的自定义 `AudioProcessor`。
  *
- * 1. 保持输入与输出 [AudioProcessor.AudioFormat] 完全一致，兼容 Media3 下游内置处理器（避免 `Unhandled input format: encoding=4`）；
- * 2. 内部统一无损升格为 32-bit Float 交给 [ExternalPcmDspHook.processFloat] 单次处理，再精准写回原编码格式；
+ * 1. 未开启任何音效/均衡器时，零转换原样字节直通（Bit-exact Bypass），不引入任何量化误差；
+ * 2. 开启效果器时，统一无损升格为 32-bit Float 交给 [ExternalPcmDspHook.processFloat] 单次处理，
+ *    再采用正负对称缩放 + TPDF 三角分布抖动精准写回原编码格式；
  * 3. 复用内部 `FloatArray`（零每帧分配）。
  */
 @OptIn(UnstableApi::class)
@@ -33,6 +35,22 @@ internal class OnlineMedia3DspAudioProcessor(
 ) : BaseAudioProcessor() {
 
     private var scratchFloats = FloatArray(0)
+    // 轻量级 xorshift32 伪随机数状态，用于整型回写时的零分配 TPDF 抖动
+    private var ditherSeed: Int = 0x5A17_9C3D
+
+    private fun nextTpdfDither(): Float {
+        var x = ditherSeed
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val r1 = (x ushr 8) * INV_24BIT_RNG
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        ditherSeed = x
+        val r2 = (x ushr 8) * INV_24BIT_RNG
+        return r1 - r2 // [-1.0, +1.0] 三角分布 TPDF
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val encoding = inputAudioFormat.encoding
@@ -57,7 +75,8 @@ internal class OnlineMedia3DspAudioProcessor(
         if (remaining <= 0) return
 
         val hook = hookProvider()
-        if (hook == null) {
+        // 未挂载 DSP 或用户未开启任何效果器时，原样字节直通（Bit-exact Bypass），杜绝无谓的整型↔浮点往返失真
+        if (hook == null || !hook.hasActiveEffects()) {
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
@@ -140,7 +159,8 @@ internal class OnlineMedia3DspAudioProcessor(
                 for (i in 0 until sampleCount) {
                     val f = scratchFloats[i]
                     val clamped = if (f.isFinite()) f.coerceIn(-1.0f, 1.0f) else 0f
-                    val scaled = if (clamped < 0f) clamped * 32768.0f else clamped * 32767.0f
+                    // 正负半周对称缩放 + TPDF 三角抖动，消除偶次谐波失真与高频量化毛刺
+                    val scaled = clamped * 32768.0f + nextTpdfDither()
                     val s = scaled.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                     out.putShort(s)
                 }
@@ -149,7 +169,7 @@ internal class OnlineMedia3DspAudioProcessor(
                 for (i in 0 until sampleCount) {
                     val f = scratchFloats[i]
                     val clamped = if (f.isFinite()) f.coerceIn(-1.0f, 1.0f) else 0f
-                    val scaled = if (clamped < 0f) clamped * 8388608.0f else clamped * 8388607.0f
+                    val scaled = clamped * 8388608.0f + nextTpdfDither()
                     val v = scaled.roundToInt().coerceIn(-8388608, 8388607)
                     out.put((v and 0xFF).toByte())
                     out.put(((v shr 8) and 0xFF).toByte())
@@ -160,7 +180,7 @@ internal class OnlineMedia3DspAudioProcessor(
                 for (i in 0 until sampleCount) {
                     val f = scratchFloats[i]
                     val clamped = if (f.isFinite()) f.coerceIn(-1.0f, 1.0f).toDouble() else 0.0
-                    val scaled = if (clamped < 0.0) clamped * 2147483648.0 else clamped * 2147483647.0
+                    val scaled = clamped * 2147483648.0
                     val v = scaled.toLong().coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
                     out.putInt(v)
                 }
@@ -184,5 +204,6 @@ internal class OnlineMedia3DspAudioProcessor(
         const val INV_INT16 = 1.0f / 32768.0f
         const val INV_INT24 = 1.0f / 8388608.0f
         const val INV_INT32 = 1.0 / 2147483648.0
+        const val INV_24BIT_RNG = 1.0f / 16777216.0f
     }
 }

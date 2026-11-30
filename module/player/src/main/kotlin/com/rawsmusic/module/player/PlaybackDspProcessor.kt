@@ -24,6 +24,23 @@ class PlaybackDspProcessor(
     companion object {
         private const val TAG = "PlaybackDspProcessor"
         private const val USB_BIT_PERFECT_BYPASS_BIT_DSP = 1L shl 0
+        private const val INV_24BIT_RNG = 1.0 / 16777216.0
+    }
+
+    private var ditherSeed: Int = 0x3C6E_F372
+
+    private fun nextTpdfDither(): Double {
+        var x = ditherSeed
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val r1 = (x ushr 8) * INV_24BIT_RNG
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        ditherSeed = x
+        val r2 = (x ushr 8) * INV_24BIT_RNG
+        return r1 - r2
     }
 
     private val stereoWidenModule = StereoWidenModule()
@@ -490,9 +507,12 @@ class PlaybackDspProcessor(
             result = engine.processDouble(doubleArr, shortCount, channels)
             if (result == 0) {
                 for (i in 0 until shortCount) {
-                    val sample = doubleArr[i].coerceIn(-1.0, 1.0)
-                    val value = if (sample < 0.0) sample * 32768.0 else sample * 32767.0
-                    shortArr[i] = value.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    val raw = doubleArr[i]
+                    val sample = if (raw.isFinite()) raw.coerceIn(-1.0, 1.0) else 0.0
+                    // 正负半周对称缩放 + TPDF 三角抖动，消除偶次谐波失真与高频量化毛刺
+                    val quantized = Math.round(sample * 32768.0 + nextTpdfDither())
+                        .coerceIn(Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong())
+                    shortArr[i] = quantized.toInt().toShort()
                 }
             } else {
                 AppLogger.w(TAG, "DSP: Native double process failed (result=$result)")
@@ -563,12 +583,11 @@ class PlaybackDspProcessor(
 
         var destinationOffset = 0
         for (i in 0 until sampleCount) {
-            val sample = floatArr[i].coerceIn(-1.0f, 1.0f)
-            val scaled = if (sample < 0.0f) {
-                (sample * 8388608.0f).toInt()
-            } else {
-                (sample * 8388607.0f).toInt()
-            }.coerceIn(-8388608, 8388607)
+            val raw = floatArr[i]
+            val sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
+            val scaled = Math.round(sample * 8388608.0 + nextTpdfDither())
+                .coerceIn(-8388608L, 8388607L)
+                .toInt()
 
             buffer[destinationOffset] = (scaled and 0xff).toByte()
             buffer[destinationOffset + 1] = ((scaled ushr 8) and 0xff).toByte()
@@ -629,8 +648,12 @@ class PlaybackDspProcessor(
                 fbb.asFloatBuffer().put(floatArr, 0, sampleCount)
             } else {
                 for (i in 0 until sampleCount) {
-                    val v = (floatArr[i] * 2147483648.0f).coerceIn(-2147483648f, 2147483647f)
-                    fbb.putInt(i * 4, v.toInt())
+                    val raw = floatArr[i]
+                    val sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
+                    val v = Math.round(sample * 2147483648.0)
+                        .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+                        .toInt()
+                    fbb.putInt(i * 4, v)
                 }
             }
             fbb.position(0)

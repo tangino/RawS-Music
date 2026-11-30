@@ -1115,6 +1115,45 @@ class PlayerController private constructor(context: Context) {
                         _duration.value = snapshot.durationMs
                     }
                     _position.value = snapshot.positionMs.coerceAtLeast(0L)
+                    // 兜底对齐当前曲目：当 Media3 正在播放新在线曲目但宿主 _currentSong 滞后时立即同步，
+                    // 避免底栏与播放页因状态窗口期出现新旧曲目不一致。
+                    val onlineItem = snapshot.currentItem
+                    if (onlineItem != null &&
+                        !onlineItem.sourceId.equals("webdav", ignoreCase = true) &&
+                        (snapshot.status == MusicSourcePlaybackStatus.Playing ||
+                            snapshot.status == MusicSourcePlaybackStatus.Preparing ||
+                            snapshot.status == MusicSourcePlaybackStatus.Paused)
+                    ) {
+                        val onlinePathKey = com.rawsmusic.core.common.model.onlineSongKey(
+                            onlineItem.sourceId,
+                            onlineItem.remoteId,
+                        )
+                        val currentHostSong = _currentSong.value
+                        if (currentHostSong == null || currentHostSong.path != onlinePathKey) {
+                            val currentQueueSongs = _queue.value.songs
+                            val matchIdx = currentQueueSongs.indexOfFirst { it.path == onlinePathKey }
+                            val syncedSong = if (matchIdx in currentQueueSongs.indices) {
+                                currentQueueSongs[matchIdx]
+                            } else {
+                                AudioFile(
+                                    id = onlineItem.stableIdentity.hashCode().toLong(),
+                                    path = onlinePathKey,
+                                    title = onlineItem.title,
+                                    artist = onlineItem.artists.joinToString(", "),
+                                    album = onlineItem.album,
+                                    duration = onlineItem.durationMs.coerceAtLeast(0L),
+                                    format = "ONLINE",
+                                    albumArtPath = onlineItem.artworkUrl,
+                                    encodingFormat = com.rawsmusic.module.data.source.playback.MUSIC_SOURCE_ONLINE_ENCODING_MARKER,
+                                )
+                            }
+                            clearPendingUiSelection()
+                            _currentSong.value = syncedSong
+                            if (matchIdx in currentQueueSongs.indices && _queue.value.currentIndex != matchIdx) {
+                                _queue.value = _queue.value.copy(currentIndex = matchIdx)
+                            }
+                        }
+                    }
                 }
                 when (snapshot.status) {
                     MusicSourcePlaybackStatus.Error -> handleOnlinePlaybackError(snapshot)
@@ -1348,6 +1387,8 @@ class PlayerController private constructor(context: Context) {
             override fun onConfigure(sampleRate: Int, channels: Int) {
                 ffmpegPlayer.configureExternalDsp(sampleRate, channels)
             }
+
+            override fun hasActiveEffects(): Boolean = ffmpegPlayer.hasActiveExternalDspEffects()
 
             override fun processFloat(
                 samples: FloatArray,
@@ -6046,6 +6087,7 @@ class PlayerController private constructor(context: Context) {
     ) {
         runCatching { ffmpegPlayer.stop() }
         pendingRendererUiCommit = null
+        clearPendingUiSelection()
         _currentSong.value = song
         if (queue.isNotEmpty()) {
             _queue.value = PlayQueue(
@@ -6263,6 +6305,7 @@ class PlayerController private constructor(context: Context) {
 
                 primeSongSelectionForUi(song)
                 _currentSong.value = song
+                clearRequestedSongIfCommitted(song)
                 _playState.value = PlayState.PREPARING
                 _position.value = 0L
                 _duration.value = song.duration.coerceAtLeast(0L)

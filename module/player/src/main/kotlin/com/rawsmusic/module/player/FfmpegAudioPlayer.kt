@@ -1441,6 +1441,9 @@ class FfmpegAudioPlayer(private val context: Context) {
         }
     }
 
+    fun hasActiveExternalDspEffects(): Boolean =
+        playbackDspProcessor.engine?.hasActiveEffects() == true
+
     /**
      * 对外部 32-bit Float PCM 帧执行**单次**原地原生 DSP 处理：
      * - 直接调用 `NativeDSPEngine.processFloat` / `processDouble`，绕开 `PlaybackDspProcessor` 的

@@ -2461,13 +2461,26 @@ private fun ArtworkTitleInfoPager(
     val currentKey = artworkTransitionState.foregroundCurrentKey()
     val targetKey = artworkTransitionState.foregroundTargetKey()
     val automaticArtworkFade = artworkTransitionState.automaticFadeOnly
-    val resolvedCurrent = remember(currentKey, queueSongs, currentSong, queueCurrentIndex) {
-        resolvePlayerArtworkSong(
-            key = currentKey,
-            queueSongs = queueSongs,
-            fallback = currentSong,
-            centerIndex = queueCurrentIndex,
-        )
+    val isArtworkMotionActive = artworkTransitionState.isMotionActive
+    val resolvedCurrent = remember(
+        currentKey,
+        targetKey,
+        isArtworkMotionActive,
+        queueSongs,
+        currentSong,
+        queueCurrentIndex,
+    ) {
+        // 静止态且无目标过渡曲目时，直接以权威 currentSong 为准，防止离屏切歌后标题栏滞留在旧曲目。
+        if (!isArtworkMotionActive && targetKey.isBlank() && currentSong != null) {
+            currentSong
+        } else {
+            resolvePlayerArtworkSong(
+                key = currentKey,
+                queueSongs = queueSongs,
+                fallback = currentSong,
+                centerIndex = queueCurrentIndex,
+            )
+        }
     }
     val resolvedTarget = remember(targetKey, queueSongs, currentSong, queueCurrentIndex) {
         resolvePlayerArtworkSong(

@@ -11,6 +11,26 @@ import java.nio.ByteOrder
  */
 internal object PcmSampleConverter {
     private const val S32_FLOAT_SCALE = 2147483648.0f
+    private const val INV_24BIT_RNG = 1.0 / 16777216.0
+
+    // 轻量级线程本地 xorshift32 状态，用于 Float -> S16 降位时的零分配 TPDF 抖动
+    private val ditherSeed = object : ThreadLocal<Int>() {
+        override fun initialValue(): Int = 0x5A17_9C3D
+    }
+
+    private fun nextTpdfDither(): Double {
+        var x = ditherSeed.get() ?: 0x5A17_9C3D
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val r1 = (x ushr 8) * INV_24BIT_RNG
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        ditherSeed.set(x)
+        val r2 = (x ushr 8) * INV_24BIT_RNG
+        return r1 - r2 // [-1.0, +1.0] 三角分布 TPDF
+    }
 
     fun floatToS16Pcm(src: ByteArray, length: Int, dst: ByteArray): Int {
         val count = minOf(length, src.size) / 4
@@ -20,7 +40,9 @@ internal object PcmSampleConverter {
         for (i in 0 until samples) {
             val value = input.getFloat(i * 4)
             val finite = if (value.isFinite()) value.toDouble().coerceIn(-1.0, 1.0) else 0.0
-            output.putShort(i * 2, (finite * 32768.0).toInt().coerceIn(-32768, 32767).toShort())
+            val dithered = finite * 32768.0 + nextTpdfDither()
+            val quantized = Math.round(dithered).coerceIn(-32768L, 32767L).toInt().toShort()
+            output.putShort(i * 2, quantized)
         }
         return samples * 2
     }
@@ -43,7 +65,8 @@ internal object PcmSampleConverter {
         val sb = ByteBuffer.wrap(src, 0, samplesToWrite * 4).order(ByteOrder.LITTLE_ENDIAN)
         val db = ByteBuffer.wrap(dst, 0, bytesToWrite).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until samplesToWrite) {
-            db.putShort(i * 2, (sb.getInt(i * 4) shr 16).toShort())
+            val rounded = ((sb.getInt(i * 4).toLong() + 32768L) shr 16).coerceIn(-32768L, 32767L)
+            db.putShort(i * 2, rounded.toInt().toShort())
         }
         return bytesToWrite
     }
