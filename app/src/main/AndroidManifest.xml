@@ -48,6 +48,7 @@
         <package android:name="com.huawei.android.totemweather" />
         <package android:name="com.lonx.lyrico" />
         <package android:name="com.lonx.lyrico.debug" />
+        <package android:name="com.maxmpz.audioplayer" />
         <intent>
             <action android:name="com.lonx.lyrico.action.EDIT_TAG" />
             <data android:mimeType="audio/*" />
@@ -390,6 +391,22 @@
             android:name=".separation.AiSeparationJobService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Poweramp Track Provider：将本应用歌单与在线曲库接入 Poweramp 原生音乐库 -->
+        <provider
+            android:name=".poweramp.PowerampTrackProvider"
+            android:authorities="${applicationId}.poweramp.provider"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:icon="@mipmap/ic_launcher"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <meta-data
+                android:name="com.maxmpz.PowerampTrackProvider"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
     </application>
 
