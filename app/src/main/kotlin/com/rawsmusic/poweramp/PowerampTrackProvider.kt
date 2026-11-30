@@ -17,6 +17,10 @@ import android.provider.DocumentsProvider
 import android.provider.MediaStore
 import com.rawsmusic.R
 import com.rawsmusic.core.common.utils.AppLogger
+import com.rawsmusic.module.online.sync.OnlineArtworkResolver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -388,32 +392,7 @@ class PowerampTrackProvider : DocumentsProvider() {
             if (coverRef.startsWith("http://", ignoreCase = true) ||
                 coverRef.startsWith("https://", ignoreCase = true)
             ) {
-                if (signal?.isCanceled == true) {
-                    throw FileNotFoundException("Cancelled")
-                }
-                val thumbDir = File(ctx.cacheDir, "poweramp_thumbs").apply { mkdirs() }
-                val thumbFile = File(thumbDir, "${sha256Short(coverRef)}.img")
-                if (!thumbFile.isFile || thumbFile.length() <= 0L) {
-                    val reqBuilder = Request.Builder()
-                        .url(coverRef)
-                        .header("User-Agent", "Mozilla/5.0 (Android)")
-                    refererForCoverUrl(coverRef)?.let { reqBuilder.header("Referer", it) }
-                    thumbHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw FileNotFoundException("Cover HTTP ${resp.code}: $coverRef")
-                        }
-                        val bytes = resp.body?.bytes()
-                            ?: throw FileNotFoundException("Empty cover body: $coverRef")
-                        val tmpFile = File(thumbDir, "${thumbFile.name}.tmp")
-                        tmpFile.writeBytes(bytes)
-                        if (!tmpFile.renameTo(thumbFile)) {
-                            thumbFile.writeBytes(bytes)
-                            tmpFile.delete()
-                        }
-                    }
-                }
-                val pfd = ParcelFileDescriptor.open(thumbFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                return AssetFileDescriptor(pfd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+                return openRemoteCoverThumbnail(ctx, coverRef, signal)
             }
 
             // 4. 本地音频文件内嵌封面兜底
@@ -435,6 +414,29 @@ class PowerampTrackProvider : DocumentsProvider() {
                 }
             }
 
+            // 5. 复用玹音网络封面自愈：先查缓存，未命中则按歌名+歌手实时向在线平台自愈封面并回写缓存
+            if (track != null && track.title.isNotBlank()) {
+                if (signal?.isCanceled == true) {
+                    throw FileNotFoundException("Cancelled")
+                }
+                val healedUrl = OnlineArtworkResolver.getCachedArtworkUrl(
+                    title = track.title,
+                    artist = track.artist,
+                    songKey = track.rawPath,
+                ) ?: runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(COVER_HEAL_TIMEOUT_MS) {
+                        OnlineArtworkResolver.resolveArtworkUrlOrFetch(
+                            title = track.title,
+                            artist = track.artist,
+                            songKey = track.rawPath,
+                        )
+                    }
+                }
+                if (!healedUrl.isNullOrBlank()) {
+                    return openRemoteCoverThumbnail(ctx, healedUrl, signal)
+                }
+            }
+
             throw FileNotFoundException("No cover for $docId")
         } catch (e: FileNotFoundException) {
             throw e
@@ -442,6 +444,40 @@ class PowerampTrackProvider : DocumentsProvider() {
             AppLogger.w(TAG, "openDocumentThumbnail 失败 docId=$docId: ${t.message}")
             throw FileNotFoundException("Thumbnail unavailable: $docId")
         }
+    }
+
+    @Throws(FileNotFoundException::class)
+    private fun openRemoteCoverThumbnail(
+        ctx: android.content.Context,
+        coverUrl: String,
+        signal: CancellationSignal?,
+    ): AssetFileDescriptor {
+        if (signal?.isCanceled == true) {
+            throw FileNotFoundException("Cancelled")
+        }
+        val thumbDir = File(ctx.cacheDir, "poweramp_thumbs").apply { mkdirs() }
+        val thumbFile = File(thumbDir, "${sha256Short(coverUrl)}.img")
+        if (!thumbFile.isFile || thumbFile.length() <= 0L) {
+            val reqBuilder = Request.Builder()
+                .url(coverUrl)
+                .header("User-Agent", "Mozilla/5.0 (Android)")
+            refererForCoverUrl(coverUrl)?.let { reqBuilder.header("Referer", it) }
+            thumbHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw FileNotFoundException("Cover HTTP ${resp.code}: $coverUrl")
+                }
+                val bytes = resp.body?.bytes()
+                    ?: throw FileNotFoundException("Empty cover body: $coverUrl")
+                val tmpFile = File(thumbDir, "${thumbFile.name}.tmp")
+                tmpFile.writeBytes(bytes)
+                if (!tmpFile.renameTo(thumbFile)) {
+                    thumbFile.writeBytes(bytes)
+                    tmpFile.delete()
+                }
+            }
+        }
+        val pfd = ParcelFileDescriptor.open(thumbFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        return AssetFileDescriptor(pfd, 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
     }
 
     private fun refererForCoverUrl(url: String): String? {
@@ -571,13 +607,8 @@ class PowerampTrackProvider : DocumentsProvider() {
         // 使用带通道版本偏移的 lastModified，确保 Poweramp 增量扫描时自动从旧 DYNAMIC_URL 切换到安全代理 FD 通道
         row.addIfRequested(cols, Document.COLUMN_LAST_MODIFIED, (track.lastModifiedMs.coerceAtLeast(1L) + TRACK_TRANSPORT_REVISION_OFFSET_MS))
         row.addIfRequested(cols, Document.COLUMN_SIZE, track.sizeBytes.coerceAtLeast(0L))
-        val supportsThumbnail = track.coverUrlOrPath.isNotBlank() ||
-            track.sourceKind == PowerampLibraryCatalog.TrackSourceKind.LOCAL_FILE
-        row.addIfRequested(
-            cols,
-            Document.COLUMN_FLAGS,
-            if (supportsThumbnail) Document.FLAG_SUPPORTS_THUMBNAIL else 0,
-        )
+        // 所有曲目统一声明支持缩略图：即使数据库里暂缺封面，openDocumentThumbnail 也会触发玹音网络封面自愈
+        row.addIfRequested(cols, Document.COLUMN_FLAGS, Document.FLAG_SUPPORTS_THUMBNAIL)
 
         // 只要提供了 TITLE / DURATION，Poweramp 即信任 Provider 元数据，不会在扫描期打开文件读标签
         row.addIfRequested(cols, MediaStore.MediaColumns.TITLE, track.title)
@@ -623,7 +654,8 @@ class PowerampTrackProvider : DocumentsProvider() {
     companion object {
         private const val TAG = "PowerampProvider"
         private const val DEFAULT_DYNAMIC_TRACK_DURATION_MS = 180_000L
-        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 6_000L
+        private const val COVER_HEAL_TIMEOUT_MS = 6_000L
+        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 8_000L
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,

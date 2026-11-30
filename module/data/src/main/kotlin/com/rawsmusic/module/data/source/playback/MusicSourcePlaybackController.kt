@@ -130,6 +130,20 @@ object MusicSourcePlaybackController {
     private var exoPlayerGeneration = Long.MIN_VALUE
     @Volatile
     var externalPcmDspHook: ExternalPcmDspHook? = null
+    @Volatile
+    private var playbackSoftwareGain: Float = 1f
+
+    /** 同步宿主 ReplayGain / Duck 合成软件增益到当前活跃的 ExoPlayer。 */
+    fun setPlaybackVolume(gain: Float) {
+        val clamped = gain.coerceIn(0f, 1f)
+        playbackSoftwareGain = clamped
+        val player = exoPlayer ?: return
+        runOnMainThread {
+            if (exoPlayer === player) {
+                runCatching { player.volume = clamped }
+            }
+        }
+    }
     private var exoProgressJob: Job? = null
     @Volatile
     private var pendingSeekTargetMs: Long = -1L
@@ -1381,8 +1395,20 @@ object MusicSourcePlaybackController {
             prepared = false
             var preloadScheduledForGen = false
             var kuwoCheckedForGen = false
+            runCatching { player.volume = playbackSoftwareGain.coerceIn(0f, 1f) }
+            val initialSessionId = runCatching { player.audioSessionId }.getOrDefault(0)
+            if (initialSessionId > 0) {
+                externalPcmDspHook?.onAudioSessionIdChanged(initialSessionId)
+            }
 
             player.addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (generation != generations.get() || exoPlayer !== player) return
+                    if (audioSessionId > 0) {
+                        externalPcmDspHook?.onAudioSessionIdChanged(audioSessionId)
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (generation != generations.get() || exoPlayer !== player) return
                     when (playbackState) {
@@ -1623,6 +1649,7 @@ object MusicSourcePlaybackController {
         exoPlayerGeneration = Long.MIN_VALUE
         prepared = false
         if (playerToRelease != null) {
+            externalPcmDspHook?.onAudioSessionIdChanged(0)
             runOnMainThread {
                 runCatching { playerToRelease.playWhenReady = false }
                 runCatching { playerToRelease.stop() }

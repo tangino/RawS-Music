@@ -19,6 +19,8 @@ interface ExternalPcmDspHook {
     fun onConfigure(sampleRate: Int, channels: Int)
     fun hasActiveEffects(): Boolean = true
     fun processFloat(samples: FloatArray, sampleCount: Int, channels: Int, sampleRate: Int)
+    /** 当 Media3 ExoPlayer 音频会话 ID 创建/变化或释放（0）时回调，用于对齐系统级音效会话。 */
+    fun onAudioSessionIdChanged(audioSessionId: Int) = Unit
 }
 
 /**

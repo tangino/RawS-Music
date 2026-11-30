@@ -1398,6 +1398,10 @@ class PlayerController private constructor(context: Context) {
             ) {
                 ffmpegPlayer.processExternalPcmFloat(samples, sampleCount, channels, sampleRate)
             }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                audioEffectsSessionCoordinator.setExternalAudioSessionId(audioSessionId)
+            }
         }
     }
 
@@ -1527,7 +1531,11 @@ class PlayerController private constructor(context: Context) {
                 volumeRouteCoordinator.usbSoftwarePcmGainForLocalUi(linear)
             },
             duckFactor = { duckVolumeFactor },
-            setAndroidSoftwareGain = ffmpegPlayer::setVolume,
+            setAndroidSoftwareGain = { gain ->
+                ffmpegPlayer.setVolume(gain)
+                ffmpegPlayer.setExternalSoftwareGain(gain)
+                MusicSourcePlaybackController.setPlaybackVolume(gain)
+            },
             setUsbPcmGain = { gain -> sharedUsbAudioEngine.setPcmSoftwareGain(gain) },
             logDebug = { message -> Log.d(TAG, message) },
             logWarning = { message -> AppLogger.w(TAG, message) },
@@ -6097,6 +6105,7 @@ class PlayerController private constructor(context: Context) {
         }
         _duration.value = song.duration.coerceAtLeast(0L)
         _position.value = startPositionMs.coerceAtLeast(0L)
+        applyReplayGain(song)
         smForceTransition(PlayState.PREPARING, "media3_online_start")
         androidPlaybackServiceController.ensurePlaybackWakeLock("media3_online_start")
     }
@@ -6306,6 +6315,7 @@ class PlayerController private constructor(context: Context) {
                 primeSongSelectionForUi(song)
                 _currentSong.value = song
                 clearRequestedSongIfCommitted(song)
+                applyReplayGain(song)
                 _playState.value = PlayState.PREPARING
                 _position.value = 0L
                 _duration.value = song.duration.coerceAtLeast(0L)

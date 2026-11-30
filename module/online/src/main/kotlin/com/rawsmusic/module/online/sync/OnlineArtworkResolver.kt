@@ -334,6 +334,51 @@ object OnlineArtworkResolver : PlaylistArtworkFallbackDelegate {
         return disk
     }
 
+    /**
+     * 先查内存/磁盘缓存，未命中时同步向在线平台检索封面并写回缓存与歌单数据库。
+     * 供 PowerampTrackProvider `openDocumentThumbnail` 等按需拉图场景直接复用玹音的封面自愈能力。
+     */
+    suspend fun resolveArtworkUrlOrFetch(
+        title: String,
+        artist: String,
+        songKey: String = "",
+    ): String? {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isBlank()) return null
+
+        getCachedArtworkUrl(cleanTitle, cleanArtist, songKey)?.let { return it }
+
+        val key = cacheKey(cleanTitle, cleanArtist)
+        val lastFail = failedTimestamps[key]
+        if (lastFail != null && System.currentTimeMillis() - lastFail < FAILED_COOLDOWN_MS) {
+            return null
+        }
+
+        return try {
+            fetchSemaphore.withPermit {
+                getCachedArtworkUrl(cleanTitle, cleanArtist, songKey)?.let { return@withPermit it }
+                val meta = fetchMetadataFromOnline(cleanTitle, cleanArtist, songKey)
+                if (meta != null && isValidRemoteCoverUrl(meta.coverUrl)) {
+                    failedTimestamps.remove(key)
+                    metadataCache.put(key, meta)
+                    memoryCache.put(key, meta.coverUrl)
+                    writeDiskMetadata(key, meta)
+                    enqueueBatchUpdate(ResolvedMetadataUpdate(cleanTitle, cleanArtist, meta))
+                    meta.coverUrl
+                } else {
+                    failedTimestamps[key] = System.currentTimeMillis()
+                    null
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Throwable) {
+            AppLogger.w(TAG, "resolveArtworkUrlOrFetch 失败 '$cleanTitle - $cleanArtist': ${e.message}")
+            null
+        }
+    }
+
     override fun requestArtworkResolution(title: String, artist: String, songKey: String) {
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim()

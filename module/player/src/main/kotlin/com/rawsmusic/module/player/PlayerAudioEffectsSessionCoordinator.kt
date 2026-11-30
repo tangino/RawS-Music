@@ -12,16 +12,40 @@ internal class PlayerAudioEffectsSessionCoordinator(
     var onAudioSessionChanged: ((newSessionId: Int) -> Unit)? = null
 
     private var equalizerController: EqualizerController? = null
+    @Volatile
+    private var externalAudioSessionId: Int = 0
 
     fun onAudioSessionReady(sessionId: Int) {
+        if (sessionId <= 0) return
         onAudioSessionChanged?.invoke(sessionId)
         equalizerController?.release()
         equalizerController = EqualizerController(sessionId).apply { init() }
         Log.d(tag, "EqualizerController initialized for session $sessionId")
     }
 
+    /**
+     * 桥接外部 Media3 ExoPlayer 的音频会话 ID：
+     * - `sessionId > 0`：将系统级均衡器/音效会话切换到 Media3 会话；
+     * - `sessionId <= 0`：Media3 释放后恢复绑定本地 FFmpeg 会话（若有效）。
+     */
+    fun setExternalAudioSessionId(sessionId: Int) {
+        val normalized = sessionId.coerceAtLeast(0)
+        if (externalAudioSessionId == normalized) return
+        externalAudioSessionId = normalized
+        if (normalized > 0) {
+            onAudioSessionReady(normalized)
+        } else {
+            val localSession = runCatching { player().audioSessionId }.getOrDefault(0)
+            if (localSession > 0) {
+                onAudioSessionReady(localSession)
+            }
+        }
+    }
+
     fun audioSessionId(): Int = runCatching {
-        player().audioSessionId.takeIf { it != 0 } ?: AudioManager.AUDIO_SESSION_ID_GENERATE
+        externalAudioSessionId.takeIf { it > 0 }
+            ?: player().audioSessionId.takeIf { it != 0 }
+            ?: AudioManager.AUDIO_SESSION_ID_GENERATE
     }.getOrDefault(AudioManager.AUDIO_SESSION_ID_GENERATE)
 
     fun setEqualizerController(reinitFn: ((newSessionId: Int) -> Unit)?) {

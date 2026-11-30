@@ -1363,7 +1363,11 @@ class FfmpegAudioPlayer(private val context: Context) {
         get() = playbackDspProcessor.realtimeStemStrength
         set(value) { playbackDspProcessor.realtimeStemStrength = value }
 
+    @Volatile
+    private var externalAndroidDvcEnabled: Boolean = false
+
     fun setAndroidDvc(enabled: Boolean, gain: Float, noDvcHeadroomDb: Float) {
+        externalAndroidDvcEnabled = enabled
         playbackDspProcessor.setAndroidDvc(enabled, gain, noDvcHeadroomDb)
     }
 
@@ -1441,14 +1445,30 @@ class FfmpegAudioPlayer(private val context: Context) {
         }
     }
 
-    fun hasActiveExternalDspEffects(): Boolean =
-        playbackDspProcessor.engine?.hasActiveEffects() == true
+    @Volatile
+    private var externalReplayGainBoost: Float = 1f
+
+    /**
+     * 同步外部 Media3 播放链的 ReplayGain / 合成软件增益：
+     * - `gain <= 1.0f` 由 `ExoPlayer.volume` 直接精准缩放，浮点端保持 1.0（零多余运算）；
+     * - `gain > 1.0f`（正 dB ReplayGain 补偿）由浮点 DSP 阶段施加并带软防削波保护。
+     */
+    fun setExternalSoftwareGain(gain: Float) {
+        externalReplayGainBoost = if (gain > 1.0001f) gain.coerceAtMost(4.0f) else 1f
+    }
+
+    fun hasActiveExternalDspEffects(): Boolean {
+        val engineActive = playbackDspProcessor.engine?.hasActiveEffects() == true
+        val dvcActive = externalAndroidDvcEnabled && !usbExclusiveMode
+        val boostActive = externalReplayGainBoost > 1.0001f
+        return engineActive || dvcActive || boostActive
+    }
 
     /**
      * 对外部 32-bit Float PCM 帧执行**单次**原地原生 DSP 处理：
-     * - 直接调用 `NativeDSPEngine.processFloat` / `processDouble`，绕开 `PlaybackDspProcessor` 的
-     *   双阶段调用与 FFmpeg 专用 24-bit 标志，杜绝声音发闷与帧边界破音；
-     * - 未开启任何音效/均衡器时零开销直通。
+     * - 直接调用 `NativeDSPEngine.processFloat` / `processDouble`，同时覆盖 DVC 增益与 No-DVC Headroom；
+     * - 支持正 dB ReplayGain 浮点补偿并带防削波软限幅；
+     * - 未开启任何音效/均衡器/DVC/正增益时零开销直通。
      */
     fun processExternalPcmFloat(
         samples: FloatArray,
@@ -1463,24 +1483,40 @@ class FfmpegAudioPlayer(private val context: Context) {
         ) {
             configureExternalDsp(sampleRate, channels)
         }
-        val engine = playbackDspProcessor.engine ?: return
-        if (!engine.hasActiveEffects()) return
-
-        if (playbackDspProcessor.internalDoublePrecisionProcessing) {
-            if (externalDspDoubleScratch.size < sampleCount) {
-                externalDspDoubleScratch = DoubleArray(sampleCount)
-            }
-            for (i in 0 until sampleCount) {
-                externalDspDoubleScratch[i] = samples[i].toDouble()
-            }
-            val rc = engine.processDouble(externalDspDoubleScratch, sampleCount, channels)
-            if (rc == 0) {
+        val engine = playbackDspProcessor.engine
+        val runNativeEngine = engine != null && (
+            engine.hasActiveEffects() ||
+                (externalAndroidDvcEnabled && !usbExclusiveMode)
+            )
+        if (runNativeEngine && engine != null) {
+            if (playbackDspProcessor.internalDoublePrecisionProcessing) {
+                if (externalDspDoubleScratch.size < sampleCount) {
+                    externalDspDoubleScratch = DoubleArray(sampleCount)
+                }
                 for (i in 0 until sampleCount) {
-                    samples[i] = externalDspDoubleScratch[i].toFloat()
+                    externalDspDoubleScratch[i] = samples[i].toDouble()
+                }
+                val rc = engine.processDouble(externalDspDoubleScratch, sampleCount, channels)
+                if (rc == 0) {
+                    for (i in 0 until sampleCount) {
+                        samples[i] = externalDspDoubleScratch[i].toFloat()
+                    }
+                }
+            } else {
+                engine.processFloat(samples, sampleCount, channels)
+            }
+        }
+
+        val boost = externalReplayGainBoost
+        if (boost > 1.0001f) {
+            for (i in 0 until sampleCount) {
+                val scaled = samples[i] * boost
+                samples[i] = if (scaled > 1f || scaled < -1f) {
+                    kotlin.math.tanh(scaled.toDouble()).toFloat()
+                } else {
+                    scaled
                 }
             }
-        } else {
-            engine.processFloat(samples, sampleCount, channels)
         }
     }
 
