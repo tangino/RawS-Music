@@ -18,9 +18,11 @@ object GuessLikeOptimizer {
     private const val MAX_EXPOSED_WINDOW = 2000
     private const val MAX_RECENT_RADIO_WINDOW = 500
     private const val MAX_POSITIVE_SEEDS = 100
+    private const val MAX_NUMERIC_ID_MAP = 3000
     private const val KEY_EXPOSED_IDS = "guess_like_exposed_song_ids_v1"
     private const val KEY_EXPOSED_FPS = "guess_like_exposed_song_fps_v1"
     private const val KEY_POSITIVE_SEEDS = "guess_like_positive_seeds_v1"
+    private const val KEY_MID_TO_NUMERIC_ID = "guess_like_mid_to_numeric_id_v1"
 
     private val persistExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "RawS-GuessLikePersist").apply { isDaemon = true }
@@ -48,6 +50,9 @@ object GuessLikeOptimizer {
 
     // 全局已曝光歌曲特征指纹（"clean_title##clean_artist"，容量 2000 首，防止同曲不同版本重复推荐）
     private val exposedSongFingerprints = LinkedHashSet<String>()
+
+    // QQ 音乐 mid -> 数字 songId (Long) 持久化映射，用于对齐 QTMusic RadioRequest 的 List<Long> 协议
+    private val midToNumericId = LinkedHashMap<String, Long>()
 
     @Volatile
     private var loadedFromStorage = false
@@ -79,6 +84,23 @@ object GuessLikeOptimizer {
                         ?.forEach { positiveSeedMids.add(it) }
                 }
             }
+            synchronized(midToNumericId) {
+                runCatching {
+                    storage.decodeString(KEY_MID_TO_NUMERIC_ID)
+                        ?.split('\n')
+                        ?.asSequence()
+                        ?.forEach { line ->
+                            val idx = line.indexOf('=')
+                            if (idx > 0) {
+                                val mid = line.substring(0, idx).trim()
+                                val numId = line.substring(idx + 1).trim().toLongOrNull() ?: 0L
+                                if (mid.isNotEmpty() && numId > 0L) {
+                                    midToNumericId[mid] = numId
+                                }
+                            }
+                        }
+                }
+            }
         }
     }
 
@@ -104,6 +126,94 @@ object GuessLikeOptimizer {
                 kv?.encode(KEY_POSITIVE_SEEDS, seedsSnapshot.joinToString("\n"))
             }
         }
+    }
+
+    private fun persistNumericIdsAsync() {
+        val snapshot = synchronized(midToNumericId) {
+            midToNumericId.entries.map { "${it.key}=${it.value}" }
+        }
+        persistExecutor.execute {
+            runCatching {
+                kv?.encode(KEY_MID_TO_NUMERIC_ID, snapshot.joinToString("\n"))
+            }
+        }
+    }
+
+    /**
+     * 登记 QQ 音乐 mid -> 数字 songId 映射，供官方 MbTrackRadioSvr 协议传递 List<Long> 排重与种子。
+     */
+    fun recordNumericSongId(mid: String, numericId: Long) {
+        val cleanMid = mid.trim()
+        if (cleanMid.isEmpty() || numericId <= 0L) return
+        ensureLoaded()
+        var changed = false
+        synchronized(midToNumericId) {
+            if (midToNumericId[cleanMid] != numericId) {
+                midToNumericId.remove(cleanMid)
+                midToNumericId[cleanMid] = numericId
+                while (midToNumericId.size > MAX_NUMERIC_ID_MAP) {
+                    val oldest = midToNumericId.keys.iterator().next()
+                    midToNumericId.remove(oldest)
+                }
+                changed = true
+            }
+        }
+        if (changed) persistNumericIdsAsync()
+    }
+
+    /** 批量登记 mid -> 数字 songId 映射（减少异步落盘次数）。 */
+    fun recordNumericSongIds(pairs: Collection<Pair<String, Long>>) {
+        if (pairs.isEmpty()) return
+        ensureLoaded()
+        var changed = false
+        synchronized(midToNumericId) {
+            for ((rawMid, numericId) in pairs) {
+                val cleanMid = rawMid.trim()
+                if (cleanMid.isEmpty() || numericId <= 0L) continue
+                if (midToNumericId[cleanMid] != numericId) {
+                    midToNumericId.remove(cleanMid)
+                    midToNumericId[cleanMid] = numericId
+                    changed = true
+                }
+            }
+            while (midToNumericId.size > MAX_NUMERIC_ID_MAP) {
+                val oldest = midToNumericId.keys.iterator().next()
+                midToNumericId.remove(oldest)
+            }
+        }
+        if (changed) persistNumericIdsAsync()
+    }
+
+    /** 将 mid 或数字字符串集合解析为 QQ 音乐官方协议所需的正整数 songId 列表。 */
+    fun resolveNumericIds(mids: Collection<String>, limit: Int = 50): List<Long> {
+        if (mids.isEmpty() || limit <= 0) return emptyList()
+        ensureLoaded()
+        val result = ArrayList<Long>(minOf(mids.size, limit))
+        val seen = HashSet<Long>()
+        synchronized(midToNumericId) {
+            for (raw in mids) {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
+                val numId = trimmed.toLongOrNull()?.takeIf { it > 0L } ?: midToNumericId[trimmed] ?: 0L
+                if (numId > 0L && seen.add(numId)) {
+                    result.add(numId)
+                    if (result.size >= limit) break
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 获取最近曝光歌曲的真实数字 songId 列表（对应 QTMusic RadioRequest.song_ids），
+     * 传给 QQ 官方服务端从召回源头剔除已曝光曲目。
+     */
+    fun getRecentExposedNumericIds(limit: Int = 100): List<Long> {
+        ensureLoaded()
+        val recentMids = synchronized(exposedSongIds) {
+            exposedSongIds.toList().asReversed()
+        }
+        return resolveNumericIds(recentMids, limit = limit)
     }
 
     /**

@@ -40,6 +40,10 @@ class QQPrivateRecommendRepository private constructor() {
     private val _playlists = MutableStateFlow<List<OnlinePlaylist>>(emptyList())
     val playlists: StateFlow<List<OnlinePlaylist>> = _playlists.asStateFlow()
 
+    /** 服务端动态下发的官方私荐货架标题（如「你的私荐歌单」「你的歌单补给站」「你的歌单宝藏库」）。 */
+    private val _sectionTitle = MutableStateFlow("")
+    val sectionTitle: StateFlow<String> = _sectionTitle.asStateFlow()
+
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
@@ -79,7 +83,11 @@ class QQPrivateRecommendRepository private constructor() {
                 val cached = gson.fromJson<List<OnlinePlaylist>>(json, type).orEmpty()
                 if (cached.isNotEmpty()) {
                     _playlists.value = cached
-                    AppLogger.d(TAG, "从缓存加载私荐歌单成功，共 ${cached.size} 个 (归属: $cachedUin)")
+                    val cachedTitle = mmkv?.decodeString(KEY_CACHE_TITLE).orEmpty()
+                    if (cachedTitle.isNotBlank()) {
+                        _sectionTitle.value = cachedTitle
+                    }
+                    AppLogger.d(TAG, "从缓存加载私荐歌单成功，共 ${cached.size} 个 (归属: $cachedUin, 标题: $cachedTitle)")
                 }
             }
         } catch (e: Throwable) {
@@ -90,13 +98,16 @@ class QQPrivateRecommendRepository private constructor() {
     /**
      * 将获取到的私荐歌单写入持久化缓存。
      */
-    private fun saveToCache(list: List<OnlinePlaylist>) {
+    private fun saveToCache(list: List<OnlinePlaylist>, title: String) {
         if (list.isEmpty()) return
         try {
             val currentUin = com.rawsmusic.module.online.auth.PlatformAccountManager.getAccount(com.rawsmusic.module.online.model.OnlinePlatform.QQ)?.userId.orEmpty()
             val json = gson.toJson(list)
             mmkv?.encode(KEY_CACHE_PLAYLISTS, json)
             mmkv?.encode(KEY_CACHE_UIN, currentUin)
+            if (title.isNotBlank()) {
+                mmkv?.encode(KEY_CACHE_TITLE, title)
+            }
         } catch (e: Throwable) {
             AppLogger.w(TAG, "写入私荐歌单缓存失败: ${e.message}")
         }
@@ -131,11 +142,14 @@ class QQPrivateRecommendRepository private constructor() {
                     }
                     val currentSeed = refreshSeed
                     val qqSource = OnlineMusicRepository.getInstance().getQQMusicSource()
-                    val fetched = qqSource.getPrivateRecommendPlaylists(refreshSeed = currentSeed)
-                    if (fetched.isNotEmpty()) {
-                        _playlists.value = fetched
-                        saveToCache(fetched)
-                        AppLogger.i(TAG, "换一批私荐歌单成功(seed=$currentSeed)，共 ${fetched.size} 个")
+                    val batch = qqSource.getPrivateRecommendBatch(refreshSeed = currentSeed)
+                    if (batch.playlists.isNotEmpty()) {
+                        _playlists.value = batch.playlists
+                        if (batch.title.isNotBlank()) {
+                            _sectionTitle.value = batch.title
+                        }
+                        saveToCache(batch.playlists, batch.title)
+                        AppLogger.i(TAG, "换一批私荐歌单成功(seed=$currentSeed, title=${batch.title})，共 ${batch.playlists.size} 个")
                         onComplete?.invoke(true, null)
                     } else {
                         AppLogger.w(TAG, "私荐歌单返回为空，保持现有展示")
@@ -157,6 +171,7 @@ class QQPrivateRecommendRepository private constructor() {
         private const val TAG = "QQPrivateRecommendRepo"
         private const val KEY_CACHE_PLAYLISTS = "KEY_QQ_PRIVATE_RECOMMEND_PLAYLISTS"
         private const val KEY_CACHE_UIN = "KEY_QQ_PRIVATE_RECOMMEND_UIN"
+        private const val KEY_CACHE_TITLE = "KEY_QQ_PRIVATE_RECOMMEND_TITLE"
 
         @Volatile
         private var instance: QQPrivateRecommendRepository? = null

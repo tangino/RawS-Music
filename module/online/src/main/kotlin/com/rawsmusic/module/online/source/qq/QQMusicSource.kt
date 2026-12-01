@@ -1641,8 +1641,12 @@ class QQMusicSource(
 
     /**
      * 获取 QQ 音乐个性化推荐（猜你喜欢 / 私人雷达）歌曲流。
-     * 采用标准的 music.recommend.TrackRelationServer -> GetRadarSong RPC 协议。
-     * 已登录状态自动根据听歌喜好推荐，未登录自动平滑降级为精选热门曲目。
+     *
+     * 1. 已登录状态优先对齐 QTMusic 官方 `RadioRequest.java` / `PersonalRadio.java`：
+     *    调用 `music.radioProxy.MbTrackRadioSvr` -> `get_radio_track`（电台 `id=99`），
+     *    以 `List<Long>` 数字 `songId` 传递 `song_ids`（服务端排重）、`FavSongs`、`EntranceSongs`。
+     * 2. 未登录或主接口未返回曲目时，自动平滑降级到 `music.recommend.TrackRelationServer.GetRadarSong`，
+     *    最终兜底为官方热歌榜。
      */
     override suspend fun getRecommendSongs(
         page: Int,
@@ -1674,6 +1678,7 @@ class QQMusicSource(
             cookieStr.contains("wxuin=", ignoreCase = true) ||
             cookieStr.contains("wxopenid=", ignoreCase = true)
         val tmeLoginType = if (isWxLogin) 1 else 2
+        val isLoggedIn = uinLong > 0L && authst.isNotBlank()
 
         val commObj = JSONObject().apply {
             put("ct", 24)
@@ -1694,60 +1699,18 @@ class QQMusicSource(
             }
         }
 
-        val effectivePage = page.coerceAtLeast(1)
-        val paramObj = JSONObject().apply {
-            put("Page", effectivePage)
-            // 保持官方精准私人雷达模式 ReqType=0，确保 100% 紧扣用户画像与收藏种子，不做无关联大盘发散
-            put("ReqType", 0)
-
-            val favArr = JSONArray()
-            favSongMids.filter { it.isNotBlank() }.forEach { mid ->
-                favArr.put(JSONObject().apply {
-                    put("mid", mid)
-                    put("songmid", mid)
-                })
-            }
-            put("FavSongs", favArr)
-
-            val entranceArr = JSONArray()
-            seedSongMids.filter { it.isNotBlank() }.forEach { mid ->
-                entranceArr.put(JSONObject().apply {
-                    put("mid", mid)
-                    put("songmid", mid)
-                })
-            }
-            put("EntranceSongs", entranceArr)
-
-            // 借鉴 QTMusic RadioRequest：向服务端带入最近 50 首已曝光歌曲 ID，在召回源头剔除重复
-            val exposedIds = com.rawsmusic.module.online.recommend.GuessLikeOptimizer.getRecentExposedMids(50)
-            if (exposedIds.isNotEmpty()) {
-                val songIdsArr = JSONArray()
-                exposedIds.forEach { mid ->
-                    songIdsArr.put(JSONObject().apply {
-                        put("mid", mid)
-                        put("songmid", mid)
-                    })
-                }
-                put("song_ids", songIdsArr)
-                put("BaseSongIds", songIdsArr)
-            }
-        }
-
-        val radarObj = JSONObject().apply {
-            put("module", "music.recommend.TrackRelationServer")
-            put("method", "GetRadarSong")
-            put("param", paramObj)
-        }
-
-        val payload = JSONObject().apply {
-            put("comm", commObj)
-            put("radar", radarObj)
-        }
+        val numericPairs = mutableListOf<Pair<String, Long>>()
 
         fun parseTrackItem(trackObj: JSONObject): OnlineSongItem? {
             val mid = trackObj.optString("mid").ifEmpty { trackObj.optString("songmid") }
             val name = trackObj.optString("name").ifEmpty { trackObj.optString("title") }
             if (mid.isBlank() || name.isBlank()) return null
+
+            val numericId = trackObj.optLong("id", 0L).takeIf { it > 0L }
+                ?: trackObj.optLong("songid", 0L)
+            if (numericId > 0L) {
+                numericPairs.add(mid to numericId)
+            }
 
             val singerArr = trackObj.optJSONArray("singer")
             val singers = mutableListOf<String>()
@@ -1778,6 +1741,7 @@ class QQMusicSource(
                 title = name,
                 artist = singerStr,
                 album = albumName,
+                albumId = albumMid.ifBlank { null },
                 durationMs = durationMs,
                 coverUrl = coverUrl,
                 isVip = isVip
@@ -1785,27 +1749,144 @@ class QQMusicSource(
         }
 
         val resultSongs = mutableListOf<OnlineSongItem>()
-        try {
-            val respJson = postMusicU(payload, uin = if (uinLong > 0L) uinLong.toString() else "", authKey = authst)
-            val vecSongs = respJson.optJSONObject("radar")?.optJSONObject("data")?.optJSONArray("VecSongs")
-            if (vecSongs != null) {
-                val seenIds = HashSet<String>()
-                for (i in 0 until vecSongs.length()) {
-                    val itemWrapper = vecSongs.optJSONObject(i) ?: continue
-                    val trackObj = itemWrapper.optJSONObject("Track") ?: itemWrapper
-                    parseTrackItem(trackObj)?.let { item ->
-                        if (seenIds.add(item.id)) {
-                            resultSongs.add(item)
+        val seenIds = HashSet<String>()
+
+        // 1. 主路径（已登录）：对齐 QTMusic PersonalRadio / RadioRequest(99) 官方猜你喜欢电台协议
+        if (isLoggedIn) {
+            try {
+                val exposedNumericIds = com.rawsmusic.module.online.recommend.GuessLikeOptimizer
+                    .getRecentExposedNumericIds(limit = 100)
+                val favNumericIds = com.rawsmusic.module.online.recommend.GuessLikeOptimizer
+                    .resolveNumericIds(favSongMids, limit = 10)
+                val entranceNumericIds = com.rawsmusic.module.online.recommend.GuessLikeOptimizer
+                    .resolveNumericIds(seedSongMids, limit = 5)
+
+                // 对齐 PersonalRadio.java:1396-1401：有收藏种子且无入口单曲锚点首刷时用 ReqType=1，其余用 ReqType=0
+                val useFavGuidedReqType = page <= 1 && favNumericIds.isNotEmpty() && entranceNumericIds.isEmpty()
+
+                val radioParam = JSONObject().apply {
+                    put("id", 99)
+                    put("from", 2)
+                    put("scene", 0)
+                    put("should_count_down", 0)
+                    put("ReqType", if (useFavGuidedReqType) 1 else 0)
+                    if (!useFavGuidedReqType) {
+                        put("num", pageSize.coerceIn(5, 20))
+                    }
+                    put("song_ids", JSONArray().apply { exposedNumericIds.forEach { put(it) } })
+                    put("FavSongs", JSONArray().apply { favNumericIds.forEach { put(it) } })
+                    put("EntranceSongs", JSONArray().apply { entranceNumericIds.forEach { put(it) } })
+                    put("ext", JSONObject().apply {
+                        put("USER_APPFRONT_STATUS", "1")
+                        put("USER_PLAYPAGEFRONT_STATUS", "1")
+                        put("USER_ENTRY_POS", "2")
+                        put("ENABLE_VIDEO", "0")
+                        put("IMMERSED_PLAYER", "0")
+                    })
+                }
+
+                val radioPayload = JSONObject().apply {
+                    put("comm", commObj)
+                    put("radio", JSONObject().apply {
+                        put("module", "music.radioProxy.MbTrackRadioSvr")
+                        put("method", "get_radio_track")
+                        put("param", radioParam)
+                    })
+                }
+
+                val respJson = postMusicU(radioPayload, uin = uinLong.toString(), authKey = authst)
+                val radioNode = respJson.optJSONObject("radio")
+                val radioCode = radioNode?.optInt("code", -1) ?: -1
+                val tracksArr = radioNode?.optJSONObject("data")?.optJSONArray("tracks")
+                if (radioCode == 0 && tracksArr != null) {
+                    for (i in 0 until tracksArr.length()) {
+                        val trackObj = tracksArr.optJSONObject(i) ?: continue
+                        parseTrackItem(trackObj)?.let { item ->
+                            if (seenIds.add(item.id)) {
+                                resultSongs.add(item)
+                            }
                         }
                     }
                 }
+                com.rawsmusic.core.common.utils.AppLogger.i(
+                    "QQMusicSource",
+                    "MbTrackRadioSvr(id=99) code=$radioCode count=${resultSongs.size} " +
+                        "reqType=${if (useFavGuidedReqType) 1 else 0} songIds=${exposedNumericIds.size} " +
+                        "favIds=${favNumericIds.size} entranceIds=${entranceNumericIds.size}"
+                )
+            } catch (e: Exception) {
+                com.rawsmusic.core.common.utils.AppLogger.w("QQMusicSource", "MbTrackRadioSvr 请求异常，将尝试 Radar 降级: ${e.message}")
             }
-        } catch (e: Exception) {
-            com.rawsmusic.core.common.utils.AppLogger.e("QQMusicSource", "获取 QQ 音乐猜你喜欢推荐异常: ${e.message}", e)
+        }
+
+        // 2. 降级路径：未登录或 MbTrackRadioSvr 无返回时，回退至 TrackRelationServer.GetRadarSong
+        if (resultSongs.isEmpty()) {
+            val effectivePage = page.coerceAtLeast(1)
+            val paramObj = JSONObject().apply {
+                put("Page", effectivePage)
+                put("ReqType", 0)
+
+                val favArr = JSONArray()
+                favSongMids.filter { it.isNotBlank() }.forEach { mid ->
+                    favArr.put(JSONObject().apply {
+                        put("mid", mid)
+                        put("songmid", mid)
+                    })
+                }
+                put("FavSongs", favArr)
+
+                val entranceArr = JSONArray()
+                seedSongMids.filter { it.isNotBlank() }.forEach { mid ->
+                    entranceArr.put(JSONObject().apply {
+                        put("mid", mid)
+                        put("songmid", mid)
+                    })
+                }
+                put("EntranceSongs", entranceArr)
+
+                val exposedNumericIds = com.rawsmusic.module.online.recommend.GuessLikeOptimizer
+                    .getRecentExposedNumericIds(limit = 50)
+                if (exposedNumericIds.isNotEmpty()) {
+                    val songIdsArr = JSONArray().apply { exposedNumericIds.forEach { put(it) } }
+                    put("song_ids", songIdsArr)
+                    put("BaseSongIds", songIdsArr)
+                }
+            }
+
+            val payload = JSONObject().apply {
+                put("comm", commObj)
+                put("radar", JSONObject().apply {
+                    put("module", "music.recommend.TrackRelationServer")
+                    put("method", "GetRadarSong")
+                    put("param", paramObj)
+                })
+            }
+
+            try {
+                val respJson = postMusicU(payload, uin = if (uinLong > 0L) uinLong.toString() else "", authKey = authst)
+                val vecSongs = respJson.optJSONObject("radar")?.optJSONObject("data")?.optJSONArray("VecSongs")
+                if (vecSongs != null) {
+                    for (i in 0 until vecSongs.length()) {
+                        val itemWrapper = vecSongs.optJSONObject(i) ?: continue
+                        val trackObj = itemWrapper.optJSONObject("Track") ?: itemWrapper
+                        parseTrackItem(trackObj)?.let { item ->
+                            if (seenIds.add(item.id)) {
+                                resultSongs.add(item)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                com.rawsmusic.core.common.utils.AppLogger.e("QQMusicSource", "获取 QQ 音乐猜你喜欢推荐异常: ${e.message}", e)
+            }
+        }
+
+        if (numericPairs.isNotEmpty()) {
+            com.rawsmusic.module.online.recommend.GuessLikeOptimizer.recordNumericSongIds(numericPairs)
         }
 
         if (resultSongs.isEmpty()) {
-            com.rawsmusic.core.common.utils.AppLogger.i("QQMusicSource", "GetRadarSong 未返回曲目，使用官方热歌榜兜底推荐流")
+            com.rawsmusic.core.common.utils.AppLogger.i("QQMusicSource", "MbTrackRadioSvr/GetRadarSong 均未返回曲目，使用官方热歌榜兜底推荐流")
             try {
                 val fallback = getLeaderboardDetailInternal(26).second
                 if (fallback.isNotEmpty()) {
@@ -1933,6 +2014,11 @@ class QQMusicSource(
                     val songMid = songObj.optString("mid")
                         .ifEmpty { songObj.optString("songmid") }
                         .ifEmpty { songObj.optLong("id").toString() }
+                    val numericSongId = songObj.optLong("id", 0L).takeIf { it > 0L }
+                        ?: songObj.optLong("songid", 0L)
+                    if (songMid.isNotBlank() && numericSongId > 0L) {
+                        com.rawsmusic.module.online.recommend.GuessLikeOptimizer.recordNumericSongId(songMid, numericSongId)
+                    }
                     val songName = songObj.optString("name")
                         .ifEmpty { songObj.optString("title") }
                         .ifEmpty { songObj.optString("songname") }
@@ -2011,18 +2097,33 @@ class QQMusicSource(
     }
 
     /**
-     * 获取 QQ 音乐“你的私荐歌单”（包含个性化推荐、编辑推荐与换一批）。
+     * QQ 音乐私荐歌单批次结果（含服务端动态轮换的官方货架标题：你的私荐歌单 / 你的歌单补给站 / 你的歌单宝藏库）。
+     */
+    data class PrivateRecommendBatch(
+        val title: String,
+        val playlists: List<OnlinePlaylist>,
+    )
+
+    /**
+     * 获取 QQ 音乐“你的私荐歌单”（包含个性化推荐、单货架精准刷新与换一批）。
      *
      * @param refreshSeed 刷新种子/偏移，用于连续点击“换一批”时轮换不同的私荐歌单。
      */
-    // QTMusic 推荐流会话状态（按 uin 隔离），用于传递 v_cache / v_uniq / s_num，实现真正换一批而非重复返回固定货架
+    // QTMusic 推荐流会话状态（按 uin 隔离）：
+    // - lastPrivateShelfRefreshParam 保存私荐歌单货架下发的 refresh_param，点击刷新时作为 refresh_info 原地精准刷新该货架
+    // - seenRecommendShelfCacheIds / seenRecommendUniqIds / recentlyShownPlaylistIds 用于排重
     private var lastRecommendUin: String = ""
+    private var lastPrivateShelfRefreshParam: JSONObject? = null
+    private var lastPrivateShelfTitle: String = ""
     private val seenRecommendShelfCacheIds = linkedSetOf<String>()
     private val seenRecommendUniqIds = linkedSetOf<String>()
     private val recentlyShownPlaylistIds = linkedSetOf<String>()
     private var accumulatedRecommendShelfCount: Int = 0
 
-    suspend fun getPrivateRecommendPlaylists(refreshSeed: Int = 0): List<OnlinePlaylist> = withContext(Dispatchers.IO) {
+    suspend fun getPrivateRecommendPlaylists(refreshSeed: Int = 0): List<OnlinePlaylist> =
+        getPrivateRecommendBatch(refreshSeed).playlists
+
+    suspend fun getPrivateRecommendBatch(refreshSeed: Int = 0): PrivateRecommendBatch = withContext(Dispatchers.IO) {
         val qqAccount = com.rawsmusic.module.online.auth.PlatformAccountManager.getAccount(OnlinePlatform.QQ)
         val cookieStr = cookieProvider?.invoke()?.takeIf { it.isNotBlank() } ?: qqAccount?.toCookieHeader().orEmpty()
         val rawUserId = qqAccount?.userId.orEmpty()
@@ -2042,27 +2143,23 @@ class QQMusicSource(
         // 切换账号时重置推荐流上下文
         if (cleanUin != lastRecommendUin) {
             lastRecommendUin = cleanUin
+            lastPrivateShelfRefreshParam = null
+            lastPrivateShelfTitle = ""
             seenRecommendShelfCacheIds.clear()
             seenRecommendUniqIds.clear()
             recentlyShownPlaylistIds.clear()
             accumulatedRecommendShelfCount = 0
         }
 
-        com.rawsmusic.core.common.utils.AppLogger.d(
-            "QQMusicSource",
-            "获取私荐歌单(QTMusic协议): uin=$cleanUin (uinLong=$uinLong), hasAuthst=${authst.isNotBlank()}, seed=$refreshSeed, sNum=$accumulatedRecommendShelfCount"
-        )
-
         val result = mutableListOf<OnlinePlaylist>()
+        var resolvedBatchTitle = lastPrivateShelfTitle
 
-        // 1. 对齐 QTMusic 官方客户端（n6.java / v4.java）调用 music.recommend.RecommendFeed.get_recommend_feed
+        // 1. 对齐 QTMusic 官方客户端（n6.java / m0.java / q0.java）调用 music.recommend.RecommendFeed.get_recommend_feed
         try {
             val isWxLogin = authst.startsWith("W_X_", ignoreCase = true) ||
                 cookieStr.contains("wxuin=", ignoreCase = true) ||
                 cookieStr.contains("wxopenid=", ignoreCase = true)
             val tmeLoginType = if (isWxLogin) 1 else 2
-            // 注意：u.y.qq.com/cgi-bin/musicu.fcg 在无客户端 sign 时会拒绝 ct=11（直接返回空），
-            // 必须使用 ct=24, cv=4747474 并携带 tmeLoginType + uin + authst + g_tk 才能正常下发登录用户专属推荐流。
             val commObj = JSONObject().apply {
                 put("ct", 24)
                 put("cv", 4747474)
@@ -2086,65 +2183,34 @@ class QQMusicSource(
                 }
             }
 
-            // 对齐 n6.java 的 ext 扩展参数
-            val extObj = JSONObject().apply {
-                put("has_login", if (isLoggedIn) "1" else "0")
-                put("no_need_sound_quality", "0")
-                put("is_20_style", "1")
-                put("nopack_people", "1")
-                put("first_req_time", if (refreshSeed == 0) "1" else "0")
-                put("client_time_zone", java.util.TimeZone.getDefault().id)
-            }
+            val primaryKeywords = listOf(
+                "私荐", "宝藏", "补给站", "猜你喜欢", "为你推荐", "专属", "口味",
+                "常听", "符合你", "私人", "懂你", "雷达", "歌单推荐", "听歌习惯", "相似"
+            )
+            val excludedShelfKeywords = listOf(
+                "排行榜", "飙升", "热歌榜", "新歌首发", "新碟", "播客", "有声",
+                "相声", "评书", "直播", "视频", "mv", "演出", "活动", "广告", "会员"
+            )
 
-            // 对齐 v4.java: 首次(seed=0)使用 x_page_type=1, direction=0, s_num=0；
-            // 后续刷新(seed>0)使用上拉翻页(direction=1, x_page_type=2, s_num=已拉取货架数)并携带 v_cache 与 v_uniq 排除已推内容
-            val isLoadMore = refreshSeed > 0 && accumulatedRecommendShelfCount > 0
-            val direction = if (isLoadMore) 1 else 0
-            val xPageType = if (isLoadMore) 2 else 1
-            val sNum = if (isLoadMore) accumulatedRecommendShelfCount else 0
-
-            val feedParam = JSONObject().apply {
-                put("direction", direction)
-                put("x_page_type", xPageType)
-                put("s_num", sNum)
-                put("client_time", System.currentTimeMillis() / 1000)
-                put("v_cache", org.json.JSONArray(seenRecommendShelfCacheIds.toList().takeLast(60)))
-                if (seenRecommendUniqIds.isNotEmpty()) {
-                    put("v_uniq", org.json.JSONArray(seenRecommendUniqIds.toList().takeLast(120)))
+            fun buildRefreshInfoObject(rawRefreshParam: JSONObject): JSONObject = JSONObject().apply {
+                if (rawRefreshParam.has("ModuleID")) put("ModuleID", rawRefreshParam.optString("ModuleID"))
+                put("Page", rawRefreshParam.optInt("Page", 0))
+                if (rawRefreshParam.has("LayoutTrace")) put("LayoutTrace", rawRefreshParam.optString("LayoutTrace"))
+                if (rawRefreshParam.has("LayoutSeq")) put("LayoutSeq", rawRefreshParam.optString("LayoutSeq"))
+                if (rawRefreshParam.has("ShelfID")) put("ShelfID", rawRefreshParam.optString("ShelfID"))
+                val extra = rawRefreshParam.opt("ExtraInfo")
+                if (extra != null && extra != JSONObject.NULL) {
+                    put("ExtraInfo", extra)
                 }
-                put("ext", extObj)
             }
 
-            val recomFeedReq = JSONObject().apply {
-                put("module", "music.recommend.RecommendFeed")
-                put("method", "get_recommend_feed")
-                put("param", feedParam)
-            }
-
-            val payload = JSONObject().apply {
-                put("comm", commObj)
-                put("recomFeed", recomFeedReq)
-            }
-
-            val resp = postMusicU(payload, uin = cleanUin, authKey = authst)
-            val feedData = resp.optJSONObject("recomFeed")?.optJSONObject("data")
-            val vShelf = feedData?.optJSONArray("v_shelf") ?: feedData?.optJSONArray("Shelfs")
-
-            if (vShelf != null && vShelf.length() > 0) {
-                accumulatedRecommendShelfCount += vShelf.length()
-
-                // 货架分层：优先保留 QTMusic 核心私荐货架（私荐歌单 / 你的歌单宝藏库 / 你的歌曲补给站 / 猜你喜欢等），排除大盘运营/播客/榜单货架
-                val primaryKeywords = listOf(
-                    "私荐", "宝藏", "补给站", "猜你喜欢", "为你推荐", "专属", "口味",
-                    "常听", "符合你", "私人", "懂你", "雷达", "歌单推荐", "听歌习惯", "相似"
-                )
-                val excludedShelfKeywords = listOf(
-                    "排行榜", "飙升", "热歌榜", "新歌首发", "新碟", "播客", "有声",
-                    "相声", "评书", "直播", "视频", "mv", "演出", "活动", "广告", "会员"
-                )
-
+            fun extractPlaylistsFromShelves(
+                vShelf: JSONArray,
+                isSingleShelfRefresh: Boolean,
+            ): Triple<LinkedHashMap<String, MutableList<OnlinePlaylist>>, LinkedHashMap<String, MutableList<OnlinePlaylist>>, String> {
                 val primaryBuckets = linkedMapOf<String, MutableList<OnlinePlaylist>>()
                 val secondaryBuckets = linkedMapOf<String, MutableList<OnlinePlaylist>>()
+                var matchedPrimaryTitle = ""
 
                 for (s in 0 until vShelf.length()) {
                     val shelfObj = vShelf.optJSONObject(s) ?: continue
@@ -2156,16 +2222,16 @@ class QQMusicSource(
                     }
 
                     val shelfTitle = shelfObj.optString("title_content").ifBlank {
-                        shelfObj.optString("title_template").ifBlank { "专属私荐 ${s + 1}" }
-                    }
+                        shelfObj.optString("title_template").ifBlank { "" }
+                    }.trim()
                     val lowerShelfTitle = shelfTitle.lowercase()
-                    if (excludedShelfKeywords.any { it in lowerShelfTitle }) continue
+                    if (!isSingleShelfRefresh && excludedShelfKeywords.any { it in lowerShelfTitle }) continue
 
-                    val isPrimaryShelf = primaryKeywords.any { it in lowerShelfTitle }
+                    val isPrimaryShelf = isSingleShelfRefresh || primaryKeywords.any { it in lowerShelfTitle }
                     val targetMap = if (isPrimaryShelf) primaryBuckets else secondaryBuckets
-                    val currentShelfList = targetMap.getOrPut(shelfTitle) { mutableListOf() }
+                    val bucketKey = shelfTitle.ifBlank { "专属私荐 ${s + 1}" }
+                    val currentShelfList = targetMap.getOrPut(bucketKey) { mutableListOf() }
 
-                    // 收集该 Shelf 下的所有卡片
                     val cards = mutableListOf<JSONObject>()
                     val vCardDirect = shelfObj.optJSONArray("v_card")
                     if (vCardDirect != null) {
@@ -2186,17 +2252,14 @@ class QQMusicSource(
                         }
                     }
 
+                    val beforeCount = currentShelfList.size
                     for (card in cards) {
-                        // 0. 严格对齐 QTMusic CardModel.java 官方协议：
-                        //    - 单曲卡片包含 "track" 字段（@SerializedName("track")），直接过滤；
-                        //    - 歌单卡片的官方唯一标识是 jumptype == 10014（10002 为专辑，其余为单曲/歌手/MV/电台/活动等）。
                         if (card.has("track") || card.has("song_info") || card.has("songinfo") ||
                             card.has("song_id") || card.has("songid") || card.has("songmid")
                         ) {
                             continue
                         }
                         val jumpType = card.optInt("jumptype", -1)
-                        val cardType = card.optInt("type", -1)
                         val cardSubType = card.optInt("subType", -1)
                         val candidateJump = card.optString("scheme").ifBlank {
                             card.optString("jump_url").ifBlank {
@@ -2209,14 +2272,12 @@ class QQMusicSource(
                             lowerJump.contains("diss") ||
                             lowerJump.contains("songlist")
 
-                        // 只允许官方歌单类型（jumptype == 10014）；若服务端未下发 jumptype，则必须有明确歌单跳转协议
                         if (jumpType != -1) {
                             if (jumpType != 10014) continue
                         } else if (!isExplicitPlaylistJump) {
                             continue
                         }
 
-                        // 1. 提取歌单唯一 ID
                         var dissId = card.optString("id").ifBlank {
                             card.optString("jumpID").ifBlank {
                                 card.optString("subid").ifBlank {
@@ -2225,7 +2286,6 @@ class QQMusicSource(
                             }
                         }
 
-                        // 2. 增强容错：若未直接给出数字 ID，尝试从 scheme、jump_url 或 url 中提取
                         if (dissId.isBlank() || !dissId.all { it.isDigit() }) {
                             val matched = Regex("""(?:id|dissid|disstid|tid)=(\d+)""").find(candidateJump)?.groupValues?.get(1)
                             if (!matched.isNullOrBlank()) {
@@ -2233,17 +2293,15 @@ class QQMusicSource(
                             }
                         }
 
-                        // 过滤非歌单或非法 ID
                         if (dissId.isBlank() || dissId == "0" || !dissId.all { it.isDigit() }) continue
 
                         val title = card.optString("title")
                         if (title.isBlank()) continue
 
                         val subTitle = card.optString("subtitle").ifBlank {
-                            card.optString("subTitle").ifBlank { shelfTitle }
+                            card.optString("subTitle").ifBlank { bucketKey }
                         }
 
-                        // 明确过滤“每日30首”等日推单曲集（注意：正常歌单卡片的 type 就是 500，切勿按 type==500 误杀！）
                         val textForDaily = "$title $subTitle".lowercase()
                         val isDaily30 = listOf("每日30首", "每日三十首", "今日私享30首", "今日私享 30 首", "每日推荐30首", "今日30首").any { it in textForDaily } ||
                                 cardSubType == 510 ||
@@ -2254,7 +2312,6 @@ class QQMusicSource(
                         val cover = formatQQImg(card.optString("cover"))
                         val playCount = card.optLong("cnt", card.optLong("count", 0L))
 
-                        // 创建者
                         var creator = ""
                         val users = card.optJSONArray("v_user")
                         if (users != null && users.length() > 0) {
@@ -2275,9 +2332,95 @@ class QQMusicSource(
                             )
                         )
                     }
+
+                    // 只要当前核心私荐歌单货架确实产出了歌单，记录其官方动态标题与下一次局部刷新所需的 refresh_param
+                    if (isPrimaryShelf && currentShelfList.size > beforeCount) {
+                        val nextRefreshParam = shelfObj.optJSONObject("refresh_param")
+                            ?: shelfObj.optJSONObject("refresh_info")
+                        if (nextRefreshParam != null) {
+                            lastPrivateShelfRefreshParam = nextRefreshParam
+                        }
+                        if (matchedPrimaryTitle.isBlank() && shelfTitle.isNotBlank()) {
+                            matchedPrimaryTitle = shelfTitle
+                        }
+                    }
+                }
+                return Triple(primaryBuckets, secondaryBuckets, matchedPrimaryTitle)
+            }
+
+            suspend fun requestRecommendFeed(refreshInfo: JSONObject?): JSONArray? {
+                val feedParam = if (refreshInfo != null) {
+                    // 对齐 QTMusic n6.java:152-167 单货架精准刷新协议（仅传 refresh_info）
+                    JSONObject().apply {
+                        put("refresh_info", buildRefreshInfoObject(refreshInfo))
+                    }
+                } else {
+                    val extObj = JSONObject().apply {
+                        put("has_login", if (isLoggedIn) "1" else "0")
+                        put("no_need_sound_quality", "0")
+                        put("is_20_style", "1")
+                        put("nopack_people", "1")
+                        put("first_req_time", if (refreshSeed == 0) "1" else "0")
+                        put("client_time_zone", java.util.TimeZone.getDefault().id)
+                    }
+                    val isLoadMore = refreshSeed > 0 && accumulatedRecommendShelfCount > 0
+                    JSONObject().apply {
+                        put("direction", if (isLoadMore) 1 else 0)
+                        put("x_page_type", if (isLoadMore) 2 else 1)
+                        put("s_num", if (isLoadMore) accumulatedRecommendShelfCount else 0)
+                        put("client_time", System.currentTimeMillis() / 1000)
+                        put("v_cache", org.json.JSONArray(seenRecommendShelfCacheIds.toList().takeLast(60)))
+                        if (seenRecommendUniqIds.isNotEmpty()) {
+                            put("v_uniq", org.json.JSONArray(seenRecommendUniqIds.toList().takeLast(120)))
+                        }
+                        put("ext", extObj)
+                    }
                 }
 
-                // 优先从 Tier 1 核心私荐货架中跨货架轮询抽取“未近期展示过”的新鲜歌单，不足再从 Tier 2 补充
+                val payload = JSONObject().apply {
+                    put("comm", commObj)
+                    put("recomFeed", JSONObject().apply {
+                        put("module", "music.recommend.RecommendFeed")
+                        put("method", "get_recommend_feed")
+                        put("param", feedParam)
+                    })
+                }
+                val resp = postMusicU(payload, uin = cleanUin, authKey = authst)
+                val feedData = resp.optJSONObject("recomFeed")?.optJSONObject("data")
+                return feedData?.optJSONArray("v_shelf") ?: feedData?.optJSONArray("Shelfs")
+            }
+
+            // A. 用户点击刷新且已缓存私荐货架 refresh_param 时，优先走官方单货架精准刷新（标题会在 你的私荐歌单 / 你的歌单补给站 / 你的歌单宝藏库 之间自动轮换）
+            var vShelf: JSONArray? = null
+            var usedSingleShelfRefresh = false
+            val savedRefreshParam = lastPrivateShelfRefreshParam
+            if (refreshSeed > 0 && savedRefreshParam != null) {
+                vShelf = requestRecommendFeed(refreshInfo = savedRefreshParam)
+                if (vShelf != null && vShelf.length() > 0) {
+                    usedSingleShelfRefresh = true
+                } else {
+                    // refresh_param 过期或服务端未返回时清空并回落整页刷新以重新获取新 refresh_param
+                    lastPrivateShelfRefreshParam = null
+                }
+            }
+
+            // B. 首次加载或单货架刷新未命中时，走首页推荐流获取核心私荐货架及其 refresh_param
+            if (vShelf == null || vShelf.length() == 0) {
+                vShelf = requestRecommendFeed(refreshInfo = null)
+                if (vShelf != null && vShelf.length() > 0) {
+                    accumulatedRecommendShelfCount += vShelf.length()
+                }
+            }
+
+            if (vShelf != null && vShelf.length() > 0) {
+                val (primaryBuckets, secondaryBuckets, matchedTitle) =
+                    extractPlaylistsFromShelves(vShelf, isSingleShelfRefresh = usedSingleShelfRefresh)
+
+                if (matchedTitle.isNotBlank()) {
+                    resolvedBatchTitle = matchedTitle
+                    lastPrivateShelfTitle = matchedTitle
+                }
+
                 val diversified = mutableListOf<OnlinePlaylist>()
                 val existingIds = mutableSetOf<String>()
 
@@ -2287,7 +2430,9 @@ class QQMusicSource(
                     for (round in 0 until maxItems) {
                         for ((_, bucket) in buckets) {
                             if (bucket.isEmpty()) continue
-                            val index = (round + refreshSeed) % bucket.size
+                            // 单货架精准刷新时服务端已给出全新排序，按原始顺序取；整页兜底时按 refreshSeed 偏移
+                            val index = if (usedSingleShelfRefresh) round else (round + refreshSeed) % bucket.size
+                            if (index >= bucket.size) continue
                             val candidate = bucket[index]
                             if (skipRecentlyShown && candidate.id in recentlyShownPlaylistIds) continue
                             if (existingIds.add(candidate.id)) {
@@ -2298,30 +2443,29 @@ class QQMusicSource(
                     }
                 }
 
-                // 第一轮：优先核心私荐货架的新鲜歌单
                 pickFromBuckets(primaryBuckets, skipRecentlyShown = true)
-                // 第二轮：核心私荐货架若不足，补充次级货架的新鲜歌单
                 pickFromBuckets(secondaryBuckets, skipRecentlyShown = true)
-                // 第三轮：若本页所有货架均已展示过，清空近期展示记录并优先从核心私荐货架补齐
                 if (diversified.size < 6) {
-                    recentlyShownPlaylistIds.clear()
+                    // 不再粗暴清空全部历史，只放宽本轮过滤补齐不足 6 个的空位
                     pickFromBuckets(primaryBuckets, skipRecentlyShown = false)
                     pickFromBuckets(secondaryBuckets, skipRecentlyShown = false)
                 }
 
                 if (diversified.isNotEmpty()) {
                     diversified.forEach { item ->
+                        recentlyShownPlaylistIds.remove(item.id)
                         recentlyShownPlaylistIds.add(item.id)
                         seenRecommendUniqIds.add(item.id)
                     }
-                    // 控制内存集合规模
-                    while (recentlyShownPlaylistIds.size > 60) {
+                    while (recentlyShownPlaylistIds.size > 120) {
                         recentlyShownPlaylistIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
                     }
                     result.addAll(diversified)
-                    com.rawsmusic.core.common.utils.AppLogger.d(
+                    com.rawsmusic.core.common.utils.AppLogger.i(
                         "QQMusicSource",
-                        "QTMusic 私荐采样成功: 核心货架=${primaryBuckets.size}, 次级货架=${secondaryBuckets.size}, 提取=${result.size}, 累计货架=$accumulatedRecommendShelfCount"
+                        "QTMusic 私荐采样成功: singleShelfRefresh=$usedSingleShelfRefresh, title=$resolvedBatchTitle, " +
+                            "hasNextRefreshParam=${lastPrivateShelfRefreshParam != null}, 核心货架=${primaryBuckets.size}, " +
+                            "次级货架=${secondaryBuckets.size}, 提取=${result.size}"
                     )
                 }
             }
@@ -2455,7 +2599,10 @@ class QQMusicSource(
             }
         }
 
-        result
+        PrivateRecommendBatch(
+            title = resolvedBatchTitle,
+            playlists = result,
+        )
     }
 }
 

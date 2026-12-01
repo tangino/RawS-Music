@@ -159,28 +159,24 @@ class OnlineMusicRepository private constructor() {
             var currentSeedList = seedSongMids
             val usedSeedMids = HashSet<String>()
 
-            // 最多执行 5 轮动态召回补齐，每轮更换不同种子组合与锚点，彻底打破固定小曲池循环
+            // 最多执行 5 轮动态召回补齐：每轮拿到新曲后立即写入曝光池，使下一轮请求携带最新数字 song_ids 给服务端从源头排重
             var attempt = 0
             while (collected.size < pageSize && attempt < 5) {
                 attempt++
                 val dynamicFavSeeds = if (favSongMids.isNotEmpty() && attempt == 1) {
                     favSongMids
                 } else {
-                    GuessLikeOptimizer.getDynamicFavoriteSeeds(count = 6, excludeMids = usedSeedMids)
+                    GuessLikeOptimizer.getDynamicFavoriteSeeds(count = 10, excludeMids = usedSeedMids)
                 }
                 usedSeedMids.addAll(dynamicFavSeeds)
 
-                // 第 2 轮起若仍复用静态入口种子，改用动态抽样种子作为锚点扩散，防止云端锁死在同一首歌的邻域
-                val effectiveSeeds = if (attempt == 1) {
-                    currentSeedList
-                } else {
-                    currentSeedList.ifEmpty { dynamicFavSeeds.take(2) }
-                }
+                // 仅当调用方显式指定单曲锚点（如“以此歌开启电台”）时才传 EntranceSongs，避免常规猜你喜欢被随机曲目拉偏画像
+                val effectiveSeeds = if (attempt == 1) currentSeedList else seedSongMids
 
                 val rawBatch = try {
                     source.getRecommendSongs(
                         page = page + attempt - 1,
-                        pageSize = pageSize,
+                        pageSize = (pageSize - collected.size).coerceIn(10, pageSize),
                         seedSongMids = effectiveSeeds,
                         favSongMids = dynamicFavSeeds,
                     )
@@ -199,24 +195,27 @@ class OnlineMusicRepository private constructor() {
                     allowRelaxFallback = false,
                 )
 
+                val roundAdded = mutableListOf<OnlineSongItem>()
                 for (song in optimized) {
                     if (collectedIds.add(song.id)) {
                         collected.add(song)
+                        roundAdded.add(song)
                         if (collected.size >= pageSize) break
                     }
                 }
-
-                // 为下一轮尝试切换新锚点（优先从未用过的新歌或新的收藏种子中随机抽取）
-                currentSeedList = when {
-                    collected.isNotEmpty() -> listOf(collected.random().id)
-                    dynamicFavSeeds.isNotEmpty() -> listOf(dynamicFavSeeds.random())
-                    else -> emptyList()
+                // 关键：立刻将本轮返回的所有候选写入曝光滑窗，下一轮请求 MbTrackRadioSvr 时服务端即可直接通过 song_ids 排重
+                if (rawBatch.isNotEmpty()) {
+                    GuessLikeOptimizer.recordSongsExposed(rawBatch)
+                }
+                if (roundAdded.isEmpty() && rawBatch.isNotEmpty() && attempt >= 3) {
+                    // 连续多轮无新增时，适度切换收藏种子探索，避免空转
+                    currentSeedList = dynamicFavSeeds.take(2)
                 }
             }
 
-            // 兜底：若 5 轮双引擎召回后仍不足一半，才放宽已曝光限制补齐余量
+            // 兜底：若 5 轮召回后仍不足一半，才放宽已曝光限制补齐余量
             if (collected.size < pageSize / 2) {
-                val fallbackRaw = source.getRecommendSongs(page + 5, pageSize, emptyList(), GuessLikeOptimizer.getDynamicFavoriteSeeds(6))
+                val fallbackRaw = source.getRecommendSongs(page + 5, pageSize, emptyList(), GuessLikeOptimizer.getDynamicFavoriteSeeds(10))
                 val fallbackOptimized = GuessLikeOptimizer.optimizeRecommendations(
                     candidates = fallbackRaw,
                     currentSeedId = seedSongMids.firstOrNull(),
@@ -231,7 +230,7 @@ class OnlineMusicRepository private constructor() {
                 }
             }
 
-            // 自动将本批次确认为已曝光，防止下一次“换一批”或自动追加时出现重复
+            // 再次确认本批次展示结果均已落盘曝光
             GuessLikeOptimizer.recordSongsExposed(collected)
             collected
         }

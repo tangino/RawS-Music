@@ -197,6 +197,7 @@ fun PlaylistScreen(
     // QQ 音乐私荐歌单
     val qqPrivateRepo = remember { QQPrivateRecommendRepository.getInstance() }
     val privatePlaylists by qqPrivateRepo.playlists.collectAsState()
+    val privateSectionTitle by qqPrivateRepo.sectionTitle.collectAsState()
     val isPrivateRefreshing by qqPrivateRepo.isRefreshing.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -762,6 +763,42 @@ fun PlaylistScreen(
                             )
                         }
                         is PlaylistVirtualItem.OnlinePlaylistRow -> {
+                            val addOnlineToQueue: (OnlinePlaylistFavoriteEntity) -> Unit = { fav ->
+                                scope.launch {
+                                    AppNoticeBus.post("正在获取在线歌单...", AppNoticeIcon.PLAYLIST)
+                                    val repo = OnlineMusicRepository.getInstance()
+                                    val platform = OnlinePlatform.fromId(fav.platform) ?: item.platform
+                                    repo.getPlaylistDetail(fav.remoteId, platform).onSuccess { (_, songs) ->
+                                        if (songs.isNotEmpty()) {
+                                            val appendResult = OnlinePlaybackLauncher.appendToQueue(context, songs)
+                                            when {
+                                                appendResult.startedPlayback -> {
+                                                    val first = songs.first()
+                                                    PlayedPlaylistManager.recordPlayedPlaylist(
+                                                        id = fav.remoteId,
+                                                        name = fav.title,
+                                                        isOnline = true,
+                                                        platformId = platform.id,
+                                                        coverUrl = fav.coverUrl.orEmpty(),
+                                                        trackCount = songs.size,
+                                                        lastPlayedSongTitle = first.title,
+                                                        lastPlayedSongArtist = first.artist,
+                                                    )
+                                                    AppNoticeBus.post("已添加 ${appendResult.addedCount} 首并开始播放", AppNoticeIcon.PLAYLIST)
+                                                }
+                                                appendResult.addedCount > 0 ->
+                                                    AppNoticeBus.post("已添加 ${appendResult.addedCount} 首到播放队列", AppNoticeIcon.PLAYLIST)
+                                                else ->
+                                                    AppNoticeBus.post("歌单歌曲均已在播放队列中", AppNoticeIcon.PLAYLIST)
+                                            }
+                                        } else {
+                                            AppNoticeBus.error("在线歌单曲目为空")
+                                        }
+                                    }.onFailure {
+                                        AppNoticeBus.error("获取歌单失败: ${it.localizedMessage}")
+                                    }
+                                }
+                            }
                             if (useTabletLayout) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -772,6 +809,7 @@ fun PlaylistScreen(
                                         entity = op1,
                                         brandColor = item.brandColor,
                                         onClick = { onOnlinePlaylistClick(item.platform, op1.remoteId) },
+                                        onAddToQueue = { addOnlineToQueue(op1) },
                                         onPlay = { onPlayOnlinePlaylist(op1) },
                                         onShowActions = { groupChrome.onlinePlaylistActionsTarget = op1 },
                                         modifier = Modifier.weight(1f)
@@ -782,6 +820,7 @@ fun PlaylistScreen(
                                             entity = op2,
                                             brandColor = item.brandColor,
                                             onClick = { onOnlinePlaylistClick(item.platform, op2.remoteId) },
+                                            onAddToQueue = { addOnlineToQueue(op2) },
                                             onPlay = { onPlayOnlinePlaylist(op2) },
                                             onShowActions = { groupChrome.onlinePlaylistActionsTarget = op2 },
                                             modifier = Modifier.weight(1f)
@@ -796,6 +835,7 @@ fun PlaylistScreen(
                                     entity = op,
                                     brandColor = item.brandColor,
                                     onClick = { onOnlinePlaylistClick(item.platform, op.remoteId) },
+                                    onAddToQueue = { addOnlineToQueue(op) },
                                     onPlay = { onPlayOnlinePlaylist(op) },
                                     onShowActions = { groupChrome.onlinePlaylistActionsTarget = op },
                                     modifier = Modifier.fillMaxWidth()
@@ -804,6 +844,7 @@ fun PlaylistScreen(
                         }
                         is PlaylistVirtualItem.PrivateRecommendHeader -> {
                             PrivateRecommendSectionHeader(
+                                title = privateSectionTitle.ifBlank { stringResource(R.string.playlist_private_recommend_title) },
                                 isRefreshing = item.isRefreshing,
                                 isCollapsed = item.isCollapsed,
                                 onToggleCollapse = {
@@ -846,6 +887,41 @@ fun PlaylistScreen(
                                     }
                                 }
                             }
+                            val addPrivateToQueue: (OnlinePlaylist) -> Unit = { pl ->
+                                scope.launch {
+                                    AppNoticeBus.post("正在获取在线歌单...", AppNoticeIcon.PLAYLIST)
+                                    val repo = OnlineMusicRepository.getInstance()
+                                    repo.getPlaylistDetail(pl.id, OnlinePlatform.QQ).onSuccess { (_, songs) ->
+                                        if (songs.isNotEmpty()) {
+                                            val appendResult = OnlinePlaybackLauncher.appendToQueue(context, songs)
+                                            when {
+                                                appendResult.startedPlayback -> {
+                                                    val first = songs.first()
+                                                    PlayedPlaylistManager.recordPlayedPlaylist(
+                                                        id = pl.id,
+                                                        name = pl.title,
+                                                        isOnline = true,
+                                                        platformId = "qq",
+                                                        coverUrl = pl.coverUrl,
+                                                        trackCount = songs.size,
+                                                        lastPlayedSongTitle = first.title,
+                                                        lastPlayedSongArtist = first.artist,
+                                                    )
+                                                    AppNoticeBus.post("已添加 ${appendResult.addedCount} 首并开始播放", AppNoticeIcon.PLAYLIST)
+                                                }
+                                                appendResult.addedCount > 0 ->
+                                                    AppNoticeBus.post("已添加 ${appendResult.addedCount} 首到播放队列", AppNoticeIcon.PLAYLIST)
+                                                else ->
+                                                    AppNoticeBus.post("歌单歌曲均已在播放队列中", AppNoticeIcon.PLAYLIST)
+                                            }
+                                        } else {
+                                            AppNoticeBus.error("在线歌单曲目为空")
+                                        }
+                                    }.onFailure {
+                                        AppNoticeBus.error("获取歌单失败: ${it.localizedMessage}")
+                                    }
+                                }
+                            }
                             if (useTabletLayout) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -855,6 +931,7 @@ fun PlaylistScreen(
                                     PrivateRecommendPlaylistItemCard(
                                         playlist = pl1,
                                         onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl1.id) },
+                                        onAddToQueue = { addPrivateToQueue(pl1) },
                                         onPlay = { playPrivate(pl1) },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -863,6 +940,7 @@ fun PlaylistScreen(
                                         PrivateRecommendPlaylistItemCard(
                                             playlist = pl2,
                                             onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl2.id) },
+                                            onAddToQueue = { addPrivateToQueue(pl2) },
                                             onPlay = { playPrivate(pl2) },
                                             modifier = Modifier.weight(1f)
                                         )
@@ -875,6 +953,7 @@ fun PlaylistScreen(
                                 PrivateRecommendPlaylistItemCard(
                                     playlist = pl,
                                     onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl.id) },
+                                    onAddToQueue = { addPrivateToQueue(pl) },
                                     onPlay = { playPrivate(pl) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -2060,6 +2139,7 @@ private fun OnlinePlaylistItemCard(
     entity: OnlinePlaylistFavoriteEntity,
     brandColor: Color,
     onClick: () -> Unit,
+    onAddToQueue: () -> Unit,
     onPlay: () -> Unit,
     onShowActions: () -> Unit,
     modifier: Modifier = Modifier
@@ -2184,6 +2264,19 @@ private fun OnlinePlaylistItemCard(
             }
         }
 
+        // 添加到播放队列按钮
+        IconButton(
+            onClick = onAddToQueue,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_play_list_add_fill),
+                contentDescription = stringResource(R.string.playlist_action_add_to_queue),
+                tint = colors.primary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+
         // 快捷播放按钮
         IconButton(
             onClick = onPlay,
@@ -2214,6 +2307,7 @@ private fun OnlinePlaylistItemCard(
 
 @Composable
 private fun PrivateRecommendSectionHeader(
+    title: String,
     isRefreshing: Boolean,
     isCollapsed: Boolean,
     onToggleCollapse: () -> Unit,
@@ -2259,7 +2353,7 @@ private fun PrivateRecommendSectionHeader(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = stringResource(R.string.playlist_private_recommend_title),
+                text = title,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
                 color = colors.onSurface,
@@ -2325,6 +2419,7 @@ private fun PrivateRecommendSectionHeader(
 private fun PrivateRecommendPlaylistItemCard(
     playlist: OnlinePlaylist,
     onClick: () -> Unit,
+    onAddToQueue: () -> Unit,
     onPlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2419,6 +2514,19 @@ private fun PrivateRecommendPlaylistItemCard(
                     fontFamily = appFontFamily()
                 )
             }
+        }
+
+        // 添加到播放队列按钮
+        IconButton(
+            onClick = onAddToQueue,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_play_list_add_fill),
+                contentDescription = stringResource(R.string.playlist_action_add_to_queue),
+                tint = colors.primary,
+                modifier = Modifier.size(21.dp)
+            )
         }
 
         // 快捷播放按钮

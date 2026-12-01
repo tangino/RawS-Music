@@ -16,8 +16,13 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.provider.MediaStore
 import com.rawsmusic.R
+import com.rawsmusic.core.common.model.AudioFile
+import com.rawsmusic.core.common.model.LyricData
 import com.rawsmusic.core.common.utils.AppLogger
+import com.rawsmusic.module.online.lyric.OnlineLyricFetcher
 import com.rawsmusic.module.online.sync.OnlineArtworkResolver
+import com.rawsmusic.module.scanner.LyricReader
+import com.rawsmusic.module.scanner.webdav.WebDavPlaybackCredentialResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,7 +30,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileNotFoundException
+import java.nio.charset.Charset
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -609,6 +616,8 @@ class PowerampTrackProvider : DocumentsProvider() {
         row.addIfRequested(cols, Document.COLUMN_SIZE, track.sizeBytes.coerceAtLeast(0L))
         // 所有曲目统一声明支持缩略图：即使数据库里暂缺封面，openDocumentThumbnail 也会触发玹音网络封面自愈
         row.addIfRequested(cols, Document.COLUMN_FLAGS, Document.FLAG_SUPPORTS_THUMBNAIL)
+        // 声明支持歌词，Poweramp 会在播放界面点亮歌词按钮并在用户查看歌词时按需查询 lyrics / lyrics_synced 列
+        row.addIfRequested(cols, PowerampTrackProviderConsts.COLUMN_FLAGS, PowerampTrackProviderConsts.FLAG_HAS_LYRICS)
 
         // 只要提供了 TITLE / DURATION，Poweramp 即信任 Provider 元数据，不会在扫描期打开文件读标签
         row.addIfRequested(cols, MediaStore.MediaColumns.TITLE, track.title)
@@ -634,6 +643,152 @@ class PowerampTrackProvider : DocumentsProvider() {
             // 不再返回 COLUMN_URL=DYNAMIC_URL，统一由 Poweramp 在播放时走 openDocument -> openProxyFileDescriptor。
             row.addIfRequested(cols, PowerampTrackProviderConsts.COLUMN_TRACK_WAVE, ByteArray(0))
         }
+
+        val wantsLyrics = cols.any {
+            it == PowerampTrackProviderConsts.COLUMN_TRACK_LYRICS ||
+                it == PowerampTrackProviderConsts.COLUMN_TRACK_LYRICS_SYNCED
+        }
+        if (wantsLyrics) {
+            val resolvedLyrics = resolveLyricsForTrack(track)
+            if (!resolvedLyrics.isNullOrBlank()) {
+                row.addIfRequested(cols, PowerampTrackProviderConsts.COLUMN_TRACK_LYRICS, resolvedLyrics)
+                row.addIfRequested(cols, PowerampTrackProviderConsts.COLUMN_TRACK_LYRICS_SYNCED, resolvedLyrics)
+            }
+        }
+    }
+
+    /**
+     * 按需解析单曲歌词（仅在 Poweramp 打开歌词或标签信息、显式请求 lyrics/lyrics_synced 列时触发）。
+     *
+     * 优先级：本地同目录 .lrc -> 本地内嵌标签歌词 -> WebDAV 侧车 .lrc -> 玹音在线多平台歌词抓取（带 LRU 缓存）。
+     */
+    private fun resolveLyricsForTrack(track: PowerampLibraryCatalog.CatalogTrack): String? {
+        // 1. 本地文件优先读取同目录同名 .lrc 或音频内嵌歌词
+        if (track.sourceKind == PowerampLibraryCatalog.TrackSourceKind.LOCAL_FILE && track.rawPath.isNotBlank()) {
+            readLocalSidecarLrc(track.rawPath)?.let { lrc ->
+                AppLogger.i(TAG, "Poweramp 歌词命中本地 .lrc: title=${track.title} len=${lrc.length}")
+                return lrc
+            }
+            val embedded = runCatching {
+                LyricReader.readLyrics(
+                    AudioFile(
+                        path = track.rawPath,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                    ),
+                )
+            }.getOrNull()
+            if (embedded != null && !embedded.isEmpty) {
+                val serialized = serializeLyricDataToLrc(embedded)
+                if (serialized.isNotBlank()) {
+                    AppLogger.i(TAG, "Poweramp 歌词命中本地内嵌标签: title=${track.title} len=${serialized.length}")
+                    return serialized
+                }
+            }
+        }
+
+        // 2. WebDAV 远端曲目优先尝试同目录侧车 .lrc
+        if (track.sourceKind == PowerampLibraryCatalog.TrackSourceKind.WEBDAV_DYNAMIC &&
+            (track.rawPath.startsWith("http://", ignoreCase = true) || track.rawPath.startsWith("https://", ignoreCase = true))
+        ) {
+            val sidecar = runCatching {
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(WEBDAV_LYRIC_TIMEOUT_MS) {
+                        WebDavPlaybackCredentialResolver.fetchSidecarLrc(track.rawPath)
+                    }
+                }
+            }.getOrNull()
+            if (!sidecar.isNullOrBlank()) {
+                AppLogger.i(TAG, "Poweramp 歌词命中 WebDAV .lrc: title=${track.title} len=${sidecar.length}")
+                return sidecar.trim()
+            }
+        }
+
+        // 3. 在线曲目或本地无歌词时走玹音多平台网络歌词抓取（内部已自带 80 首 LRU 缓存）
+        if (track.title.isBlank() && track.artist.isBlank()) return null
+        val onlineLrc = runCatching {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(LYRIC_FETCH_TIMEOUT_MS) {
+                    OnlineLyricFetcher.fetchLyric(
+                        title = track.title,
+                        artist = track.artist,
+                        platform = track.onlinePlatformId.ifBlank { null },
+                        songId = track.onlineSongId.ifBlank { null },
+                    )
+                }
+            }
+        }.getOrNull()?.trim()
+
+        if (!onlineLrc.isNullOrBlank()) {
+            AppLogger.i(TAG, "Poweramp 歌词命中网络自愈: title=${track.title} artist=${track.artist} len=${onlineLrc.length}")
+            return onlineLrc
+        }
+        AppLogger.d(TAG, "Poweramp 歌词未命中: title=${track.title} artist=${track.artist}")
+        return null
+    }
+
+    private fun readLocalSidecarLrc(audioPath: String): String? {
+        val audioFile = File(audioPath)
+        val parent = audioFile.parentFile ?: return null
+        val baseName = audioFile.nameWithoutExtension
+        if (baseName.isBlank()) return null
+        val lrcFile = File(parent, "$baseName.lrc").takeIf { it.isFile && it.length() in 1L..512_000L }
+            ?: return null
+        return runCatching {
+            val bytes = lrcFile.readBytes()
+            val text = decodeTextBytes(bytes).trim()
+            text.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun decodeTextBytes(bytes: ByteArray): String {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        val utf8 = String(bytes, Charsets.UTF_8)
+        return if (utf8.contains('\uFFFD')) {
+            runCatching { String(bytes, Charset.forName("GB18030")) }.getOrDefault(utf8)
+        } else {
+            utf8
+        }
+    }
+
+    private fun serializeLyricDataToLrc(data: LyricData): String {
+        if (data.lines.isEmpty()) return ""
+        val sb = StringBuilder()
+        val hasTimedLines = data.lines.any { it.timeStamp > 0L }
+        data.lines.forEach { line ->
+            val main = line.text.trim()
+            val trans = line.translation.trim()
+            if (main.isEmpty() && trans.isEmpty()) return@forEach
+            val tag = if (hasTimedLines) formatLrcTimestamp(line.timeStamp) else ""
+            if (main.isNotEmpty()) {
+                sb.append(tag).append(main).append('\n')
+            }
+            if (trans.isNotEmpty() && !trans.equals(main, ignoreCase = true)) {
+                sb.append(tag).append(trans).append('\n')
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun formatLrcTimestamp(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val minutes = safe / 60_000L
+        val seconds = (safe % 60_000L) / 1_000L
+        val centiseconds = (safe % 1_000L) / 10L
+        return String.format(Locale.US, "[%02d:%02d.%02d]", minutes, seconds, centiseconds)
     }
 
     private fun MatrixCursor.RowBuilder.addIfRequested(
@@ -655,7 +810,9 @@ class PowerampTrackProvider : DocumentsProvider() {
         private const val TAG = "PowerampProvider"
         private const val DEFAULT_DYNAMIC_TRACK_DURATION_MS = 180_000L
         private const val COVER_HEAL_TIMEOUT_MS = 6_000L
-        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 8_000L
+        private const val WEBDAV_LYRIC_TIMEOUT_MS = 4_000L
+        private const val LYRIC_FETCH_TIMEOUT_MS = 7_000L
+        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 9_000L
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,
