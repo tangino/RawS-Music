@@ -68,6 +68,8 @@ import com.rawsmusic.core.ui.widget.player.PlayerPlaylistBackOwner
 import com.rawsmusic.core.ui.widget.predictiveBottomSheetMotion
 import com.rawsmusic.core.ui.widget.predictiveBottomSheetScrim
 import com.rawsmusic.core.ui.widget.rememberPredictiveDialogProgress
+import com.rawsmusic.core.ui.scene.pages.QuickSongPlatformBindingDialog
+import com.rawsmusic.module.data.source.SourcePlatformBindingStore
 import com.rawsmusic.module.data.prefs.PlaylistStore
 import com.rawsmusic.module.data.repository.SongAttitudeRepository
 import com.rawsmusic.module.data.source.playback.MUSIC_SOURCE_ONLINE_ENCODING_MARKER
@@ -137,6 +139,25 @@ class SongActionSheetHelper(
 
     var pendingSongsAreDisliked by mutableStateOf(false)
         private set
+
+    /** 当前正在进行快捷寻源平台绑定的单曲（非空时展示绑定弹窗）。 */
+    var pendingBindingSong by mutableStateOf<AudioFile?>(null)
+        private set
+
+    fun singlePendingSongOrNull(): AudioFile? {
+        val targets = attitudeTargets()
+        return if (targets.size == 1) targets.first() else null
+    }
+
+    fun openPlatformBindingForPendingSong() {
+        val song = singlePendingSongOrNull() ?: return
+        hidePlaylistPicker()
+        pendingBindingSong = song
+    }
+
+    fun hidePlatformBindingDialog() {
+        pendingBindingSong = null
+    }
 
     var onEditMetadata: (() -> Unit)? = null
     var onOpenMetadataDetail: (() -> Unit)? = null
@@ -527,6 +548,13 @@ fun SongActionSheetOverlay(
         helper = helper,
         modifier = modifier.zIndex(1_000f),
     )
+    helper.pendingBindingSong?.let { song ->
+        QuickSongPlatformBindingDialog(
+            title = song.title,
+            artist = song.artist,
+            onDismiss = helper::hidePlatformBindingDialog,
+        )
+    }
 }
 
 @Composable
@@ -777,6 +805,25 @@ private fun PlaylistPickerOverlay(
                                         onClick = { helper.toggleDislikeForSongs() }
                                     )
                                 }
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                            val singleSong = helper.singlePendingSongOrNull()
+                            if (singleSong != null) {
+                                val songTitle = singleSong.title
+                                val boundId = SourcePlatformBindingStore.resolveBoundPlatformId(songTitle, singleSong.artist)
+                                val bindingSubtitle = if (boundId != null) {
+                                    "当前优先平台：${SourcePlatformBindingStore.platformDisplayName(boundId)}（点击修改或取消）"
+                                } else {
+                                    "为当前单曲或该歌手指定优先寻源平台"
+                                }
+                                PlaylistPickerRow(
+                                    title = "绑定寻源平台",
+                                    subtitle = bindingSubtitle,
+                                    iconRes = com.rawsmusic.core.ui.R.drawable.ic_cloud,
+                                    accent = scheme.primary,
+                                    selected = boundId != null,
+                                    onClick = { helper.openPlatformBindingForPendingSong() },
+                                )
                                 Spacer(modifier = Modifier.height(10.dp))
                             }
                             PlaylistPickerRow(

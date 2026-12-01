@@ -48,6 +48,7 @@ import com.rawsmusic.module.online.sync.CloudPlaylistBackup
 import com.rawsmusic.module.online.sync.CloudPlaylistDto
 import com.rawsmusic.module.online.sync.CloudPlaylistJson
 import com.rawsmusic.module.online.sync.CloudPlaylistSyncService
+import com.rawsmusic.module.online.sync.CloudSettingsSyncService
 import com.rawsmusic.module.online.sync.CloudSourceSyncService
 import com.rawsmusic.module.online.sync.CloudSyncClient
 import com.rawsmusic.module.online.sync.CloudSyncResult
@@ -80,6 +81,8 @@ private enum class CloudSyncTask {
     DELETE_SELECTED,
     SOURCE_UPLOAD,
     SOURCE_RESTORE,
+    SETTINGS_UPLOAD,
+    SETTINGS_RESTORE,
     CLEAR,
 }
 
@@ -304,6 +307,104 @@ fun CloudSyncScreen(onBack: () -> Unit) {
                     CloudSyncProgressRow(context.getString(R.string.cloud_sync_state_source_uploading))
                 CloudSyncTask.SOURCE_RESTORE ->
                     CloudSyncProgressRow(context.getString(R.string.cloud_sync_state_source_restoring))
+                else -> Unit
+            }
+        }
+
+        SectionHeader(stringResource(R.string.cloud_sync_section_settings))
+        SettingsCard {
+            Text(
+                text = stringResource(R.string.cloud_sync_settings_summary),
+                color = colors.secondaryText,
+                fontSize = 11.5.sp,
+                fontFamily = appFontFamily(),
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        resultMessage = ""
+                        running = CloudSyncTask.SETTINGS_UPLOAD
+                        scope.launch {
+                            try {
+                                when (val result = CloudSettingsSyncService.upload(context)) {
+                                    is CloudSyncResult.Success -> {
+                                        refreshTimestamps()
+                                        resultMessage = context.getString(
+                                            R.string.cloud_sync_settings_uploaded,
+                                            result.data.artistBindingCount,
+                                            result.data.songBindingCount,
+                                        )
+                                        AppNoticeBus.post(resultMessage, icon = AppNoticeIcon.INFO)
+                                    }
+                                    is CloudSyncResult.Failure -> {
+                                        AppLogger.e(TAG, "上传设置备份失败：${result.message}")
+                                        resultMessage = context.getString(
+                                            R.string.cloud_sync_settings_upload_failed,
+                                            result.message,
+                                        )
+                                        AppNoticeBus.error(resultMessage)
+                                    }
+                                }
+                            } finally {
+                                running = null
+                            }
+                        }
+                    },
+                    enabled = !busy && configured,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.cloud_sync_action_settings_upload))
+                }
+                Button(
+                    onClick = {
+                        resultMessage = ""
+                        running = CloudSyncTask.SETTINGS_RESTORE
+                        scope.launch {
+                            try {
+                                when (val result = CloudSettingsSyncService.restore(context)) {
+                                    is CloudSyncResult.Success -> {
+                                        refreshTimestamps()
+                                        resultMessage = context.getString(
+                                            R.string.cloud_sync_settings_restored,
+                                            result.data.artistBindingCount,
+                                            result.data.songBindingCount,
+                                        )
+                                        AppNoticeBus.post(resultMessage, icon = AppNoticeIcon.INFO)
+                                    }
+                                    is CloudSyncResult.Failure -> {
+                                        if (result.code == HTTP_NOT_FOUND) {
+                                            resultMessage = context.getString(R.string.cloud_sync_settings_empty)
+                                            AppNoticeBus.post(resultMessage, icon = AppNoticeIcon.INFO)
+                                        } else {
+                                            AppLogger.e(TAG, "恢复设置备份失败：${result.message}")
+                                            resultMessage = context.getString(
+                                                R.string.cloud_sync_settings_restore_failed,
+                                                result.message,
+                                            )
+                                            AppNoticeBus.error(resultMessage)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                running = null
+                            }
+                        }
+                    },
+                    enabled = !busy && configured,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.cloud_sync_action_settings_restore))
+                }
+            }
+            when (running) {
+                CloudSyncTask.SETTINGS_UPLOAD ->
+                    CloudSyncProgressRow(context.getString(R.string.cloud_sync_state_settings_uploading))
+                CloudSyncTask.SETTINGS_RESTORE ->
+                    CloudSyncProgressRow(context.getString(R.string.cloud_sync_state_settings_restoring))
                 else -> Unit
             }
         }

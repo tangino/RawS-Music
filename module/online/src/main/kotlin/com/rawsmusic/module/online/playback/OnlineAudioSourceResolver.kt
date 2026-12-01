@@ -12,6 +12,7 @@ import com.rawsmusic.module.data.source.InstalledLxSource
 import com.rawsmusic.module.data.source.LxSourcePluginStore
 import com.rawsmusic.module.data.source.MusicSourcePluginStore
 import com.rawsmusic.module.data.source.ResolveStrategy
+import com.rawsmusic.module.data.source.SourcePlatformBindingStore
 import com.rawsmusic.module.data.source.playback.MusicSourceAudioResolver
 import com.rawsmusic.module.data.source.runtime.MusicSourceRuntimeClient
 import com.rawsmusic.module.data.source.runtime.MusicSourceSearchCoordinator
@@ -126,6 +127,25 @@ object OnlineAudioSourceResolver {
         MusicSourceAudioResolver.quickJsLxAudioResolver = MusicSourceAudioResolver.QuickJsLxAudioResolver { context, source, item, quality ->
             resolveViaQuickJs(context, source, item, quality)
         }
+        // 歌手/单曲寻源平台绑定发生变更时，立即清空直链内存缓存
+        SourcePlatformBindingStore.addOnChangedListener {
+            memoryUrlCache.evictAll()
+        }
+    }
+
+    private fun resolveBoundPlatform(title: String, artist: String): OnlinePlatform? {
+        val boundId = SourcePlatformBindingStore.resolveBoundPlatformId(title, artist) ?: return null
+        return OnlinePlatform.fromId(boundId)
+    }
+
+    private fun buildUrlCacheKey(
+        platform: OnlinePlatform,
+        songId: String,
+        explicitQuality: String?,
+        boundPlatform: OnlinePlatform?,
+    ): String {
+        val base = if (explicitQuality != null) "${platform.id}:$songId:$explicitQuality" else "${platform.id}:$songId"
+        return if (boundPlatform != null) "$base:bind=${boundPlatform.id}" else base
     }
 
     /**
@@ -622,7 +642,8 @@ object OnlineAudioSourceResolver {
         expectedDurationMs: Long = 0L,
         explicitQuality: String? = null,
     ): ResolvedAudioSource? = withContext(Dispatchers.IO) {
-        val cacheKey = if (explicitQuality != null) "${platform.id}:$songId:$explicitQuality" else "${platform.id}:$songId"
+        val boundPlatform = resolveBoundPlatform(title, artist)
+        val cacheKey = buildUrlCacheKey(platform, songId, explicitQuality, boundPlatform)
         val now = System.currentTimeMillis()
 
         // 1. 查内存缓存 (15 分钟有效期)
@@ -631,8 +652,8 @@ object OnlineAudioSourceResolver {
             AppLogger.d(TAG, "[ClassicPolling] Hit memory cache for $title: ${cached.url}")
             return@withContext ResolvedAudioSource(
                 url = cached.url,
-                platform = platform,
-                sourceName = platform.displayName,
+                platform = boundPlatform ?: platform,
+                sourceName = (boundPlatform ?: platform).displayName,
                 durationMs = expectedDurationMs,
                 quality = explicitQuality ?: cached.quality,
             )
@@ -640,9 +661,13 @@ object OnlineAudioSourceResolver {
 
         val qualityTryList = OnlineQualityLadder.qualityTryList(explicitQuality)
 
-        // 2. 候选平台列表：原声平台永远第一优先（使用精确原始 songId，绝不串版）；原声平台未命中时再按序跨平台严格匹配搜救
+        // 2. 候选平台列表：若命中用户绑定的歌手/单曲寻源平台则排首位，其次原声平台，再按序跨平台严格匹配搜救
         val candidatePlatforms = buildList {
-            add(platform)
+            if (boundPlatform != null) {
+                add(boundPlatform)
+                AppLogger.i(TAG, "[ClassicPolling] Apply bound platform ${boundPlatform.displayName} for $title - $artist")
+            }
+            if (platform !in this) add(platform)
             CLASSIC_POLLING_PLATFORMS.forEach { p ->
                 if (p !in this) add(p)
             }
@@ -938,7 +963,8 @@ object OnlineAudioSourceResolver {
         expectedDurationMs: Long = 0L,
         explicitQuality: String? = null,
     ): ResolvedAudioSource? = withContext(Dispatchers.IO) {
-        val cacheKey = if (explicitQuality != null) "${platform.id}:$songId:$explicitQuality" else "${platform.id}:$songId"
+        val boundPlatform = resolveBoundPlatform(title, artist)
+        val cacheKey = buildUrlCacheKey(platform, songId, explicitQuality, boundPlatform)
         val now = System.currentTimeMillis()
 
         // 1. 查内存缓存 (0ms 秒开)
@@ -947,8 +973,8 @@ object OnlineAudioSourceResolver {
             AppLogger.d(TAG, "[Concurrent] Hit memory cache for $title: ${cached.url}")
             return@withContext ResolvedAudioSource(
                 url = cached.url,
-                platform = platform,
-                sourceName = platform.displayName,
+                platform = boundPlatform ?: platform,
+                sourceName = (boundPlatform ?: platform).displayName,
                 durationMs = expectedDurationMs,
                 quality = explicitQuality ?: cached.quality,
             )
@@ -960,8 +986,12 @@ object OnlineAudioSourceResolver {
 
         val qualityTryList = OnlineQualityLadder.qualityTryList(explicitQuality)
 
-        // 3. 第一阶段：原声平台优先寻源通道（使用原始精确 songId，0 搜索误差，杜绝双语/Live 串版）
-        val firstPlatform = platform
+        // 3. 第一阶段：优先走用户绑定的寻源平台（如有），否则走原声平台（原始精确 songId，0 搜索误差）
+        val firstPlatform = boundPlatform ?: platform
+        val isFirstOriginal = (firstPlatform == platform)
+        if (boundPlatform != null) {
+            AppLogger.i(TAG, "[Concurrent] Apply bound platform ${boundPlatform.displayName} for $title - $artist")
+        }
         var resolvedResult = resolveSinglePlatformSource(
             context = context,
             targetPlatform = firstPlatform,
@@ -970,10 +1000,34 @@ object OnlineAudioSourceResolver {
             artist = artist,
             album = album,
             expectedDurationMs = expectedDurationMs,
-            isOriginal = true,
+            isOriginal = isFirstOriginal,
             lxSource = primarySource,
             qualityTryList = qualityTryList,
         )
+
+        // 3.5 若用户显式绑定了平台但主音源在该平台未命中，优先使用备用音源在绑定平台上再尝试一次
+        if (resolvedResult == null && boundPlatform != null && backupSources.isNotEmpty()) {
+            for (holder in backupSources) {
+                val boundBackup = resolveSinglePlatformSource(
+                    context = context,
+                    targetPlatform = boundPlatform,
+                    songId = songId,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    expectedDurationMs = expectedDurationMs,
+                    isOriginal = (boundPlatform == platform),
+                    lxSource = holder,
+                    qualityTryList = qualityTryList,
+                )
+                if (boundBackup != null) {
+                    resolvedResult = boundBackup.copy(
+                        sourceName = "${boundPlatform.displayName} (${holder.name})",
+                    )
+                    break
+                }
+            }
+        }
 
         // 4. 第二阶段：主音源跨平台并发搜救寻源（原声平台未命中时，对其他候选平台发起严格版本/语种/5秒时长匹配搜救）
         if (resolvedResult == null) {
@@ -1151,8 +1205,10 @@ object OnlineAudioSourceResolver {
     ): ResolvedAudioSource? = withContext(Dispatchers.IO) {
         kotlinx.coroutines.withTimeoutOrNull(15_000L) {
             val targetQuality = explicitQuality ?: AppPreferences.Source.preferredQuality
+            val boundPlatform = resolveBoundPlatform(title, artist)
+            val effectiveSkipKuwoCar = skipKuwoCarPrimary || (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO)
             // 0. 优先尝试酷我车载非加密直链（对齐 HotDownloader：支持多 RID + 全明文音质降级 + 逐条探活防版权提示音），未命中再沿用原有寻源策略
-            if (!skipKuwoCarPrimary && title.isNotBlank()) {
+            if (!effectiveSkipKuwoCar && title.isNotBlank()) {
                 val kwResolved = runCatching {
                     val requestedQuality = com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.qualityFromSourcePreference(
                         AppPreferences.Source.preferredQuality
@@ -1260,16 +1316,19 @@ object OnlineAudioSourceResolver {
         }
 
         // 🌟 对齐 OrBitPlayer：优先查内存 LRU 直链缓存 (0ms 秒开)
-        val cacheKey = "${platform.id}:$songId:$qualityStr"
+        val artistText = item.artists.joinToString("/")
+        val boundPlatform = resolveBoundPlatform(item.title, artistText)
+        val cacheKey = buildUrlCacheKey(platform, songId, qualityStr, boundPlatform)
+        val fallbackCacheKey = buildUrlCacheKey(platform, songId, null, boundPlatform)
         val now = System.currentTimeMillis()
-        val cached = memoryUrlCache.get(cacheKey) ?: memoryUrlCache.get("${platform.id}:$songId")
+        val cached = memoryUrlCache.get(cacheKey) ?: memoryUrlCache.get(fallbackCacheKey)
         if (cached != null && cached.expireAtMs > now) {
             AppLogger.d(TAG, "Hit memoryUrlCache for ${item.title}: ${cached.url}")
             return RawResolvedAudioSource(
                 url = cached.url,
                 quality = requestedQuality,
                 headers = emptyMap(),
-                platform = platform.displayName,
+                platform = (boundPlatform ?: platform).displayName,
                 sourceName = "内存缓存",
             )
         }
@@ -1319,15 +1378,17 @@ object OnlineAudioSourceResolver {
             RawSourceQuality.Super, RawSourceQuality.High -> "320k"
             else -> "128k"
         }
-        val cacheKey = "${platform.id}:$songId:$qualityStr"
+        val boundPlatform = resolveBoundPlatform(item.title, item.artists.joinToString("/"))
+        val cacheKey = buildUrlCacheKey(platform, songId, qualityStr, boundPlatform)
+        val fallbackCacheKey = buildUrlCacheKey(platform, songId, null, boundPlatform)
         val now = System.currentTimeMillis()
-        val cached = memoryUrlCache.get(cacheKey) ?: memoryUrlCache.get("${platform.id}:$songId")
+        val cached = memoryUrlCache.get(cacheKey) ?: memoryUrlCache.get(fallbackCacheKey)
         if (cached != null && cached.expireAtMs > now) {
             return RawResolvedAudioSource(
                 url = cached.url,
                 quality = requestedQuality,
                 headers = emptyMap(),
-                platform = platform.displayName,
+                platform = (boundPlatform ?: platform).displayName,
                 sourceName = "内存缓存",
             )
         }

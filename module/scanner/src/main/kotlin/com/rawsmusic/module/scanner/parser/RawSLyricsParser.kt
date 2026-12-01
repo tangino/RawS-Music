@@ -19,7 +19,9 @@ object RawSLyricsParser {
             isLrc(trimmed) -> parseLrc(content)
             else -> LyricData()
         }
-        return LyricParserBase.applyLineBreakProtection(LyricTextNormalizer.normalize(data))
+        val normalized = LyricTextNormalizer.normalize(data)
+        val deduplicated = deduplicateAdjacentLines(normalized)
+        return LyricParserBase.applyLineBreakProtection(deduplicated)
     }
 
     private fun isTtml(content: String): Boolean {
@@ -119,7 +121,9 @@ object RawSLyricsParser {
 
         if (rawData.isEmpty()) return LyricData()
 
-        val mergedLines = mergeRawLines(rawData)
+        // 稳定按时间戳升序排列：确保多时间戳 LRC 与拼接在尾部的翻译块对齐到同一时间戳后再合并
+        rawData.sortBy { it.ts }
+        val mergedLines = deduplicateAdjacentLineList(mergeRawLines(rawData))
         val finalLines = mergeCloseTimestampTranslations(mergedLines)
         fillEndTimes(finalLines)
 
@@ -342,7 +346,9 @@ object RawSLyricsParser {
         if (rawData.isEmpty()) return LyricData()
 
         val mergedLines = mergeRawLines(rawData)
-        val finalLines = mergeCloseTimestampTranslations(mergeSeparatedTranslationBlock(mergedLines))
+        val finalLines = mergeCloseTimestampTranslations(
+            deduplicateAdjacentLineList(mergeSeparatedTranslationBlock(mergedLines))
+        )
         fillEndTimes(finalLines)
 
         return LyricData(lines = finalLines, offset = offset)
@@ -1137,7 +1143,7 @@ object RawSLyricsParser {
                     LyricParserBase.isRomajiText(extraText) && !LyricParserBase.isRomajiText(base.text) -> {
                         romanization = extraText
                     }
-                    extraText != base.text && extraText != romanization -> {
+                    !isSameLyricText(extraText, base.text) && !isSameLyricText(extraText, romanization) -> {
                         if (translation.isEmpty()) translation = extraText
                     }
                 }
@@ -1185,7 +1191,7 @@ object RawSLyricsParser {
                 val gapToPrev = nextLine.timeStamp - current.timeStamp
                 val gapToNext = nextNextLine.timeStamp - nextLine.timeStamp
                 if (gapToPrev > 500 && gapToNext in 0..100) {
-                    val mergedLine = if (current.translation.isEmpty()) {
+                    val mergedLine = if (current.translation.isEmpty() && !isSameLyricText(nextLine.text, current.text)) {
                         current.copy(translation = nextLine.text)
                     } else {
                         current
@@ -1225,6 +1231,58 @@ object RawSLyricsParser {
                 lines[lines.lastIndex] = last.copy(endTime = last.timeStamp + 5000L, endTimeIsEstimated = true)
             }
         }
+    }
+
+    private fun isSameLyricText(a: String, b: String): Boolean {
+        val na = a.trim().replace(Regex("\\s+"), " ")
+        val nb = b.trim().replace(Regex("\\s+"), " ")
+        return na.isNotEmpty() && na.equals(nb, ignoreCase = true)
+    }
+
+    /**
+     * 统一去重：
+     * 1. 若某行的翻译文本与主歌词完全相同，清空冗余翻译，避免同一句歌词上下重复显示；
+     * 2. 若相邻两行主歌词文本相同且时间戳间隔 <= 600ms（常见于双轨/源站重复时间戳行），合并为单行并保留更完整的逐字/结束时间/翻译信息。
+     */
+    private fun deduplicateAdjacentLines(data: LyricData): LyricData {
+        if (data.lines.isEmpty()) return data
+        val result = deduplicateAdjacentLineList(data.lines)
+        return if (result.size == data.lines.size && result == data.lines) {
+            data
+        } else {
+            data.copy(lines = result)
+        }
+    }
+
+    private fun deduplicateAdjacentLineList(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        val result = ArrayList<LyricLine>(lines.size)
+        for (rawLine in lines) {
+            val cleaned = if (rawLine.translation.isNotBlank() && isSameLyricText(rawLine.translation, rawLine.text)) {
+                rawLine.copy(translation = "")
+            } else {
+                rawLine
+            }
+            val prev = result.lastOrNull()
+            if (prev != null &&
+                isSameLyricText(prev.text, cleaned.text) &&
+                kotlin.math.abs(cleaned.timeStamp - prev.timeStamp) <= 600L
+            ) {
+                val merged = prev.copy(
+                    endTime = maxOf(prev.endTime, cleaned.endTime),
+                    translation = prev.translation.ifBlank { cleaned.translation },
+                    romanization = prev.romanization.ifBlank { cleaned.romanization },
+                    words = if (prev.words.isNotEmpty()) prev.words else cleaned.words,
+                    backgroundText = prev.backgroundText ?: cleaned.backgroundText,
+                    backgroundTranslation = prev.backgroundTranslation ?: cleaned.backgroundTranslation,
+                    backgroundWords = if (prev.backgroundWords.isNotEmpty()) prev.backgroundWords else cleaned.backgroundWords,
+                )
+                result[result.lastIndex] = merged
+            } else {
+                result.add(cleaned)
+            }
+        }
+        return result
     }
 
     private fun parseTimestamp(match: MatchResult): Long? {

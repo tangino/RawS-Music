@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /** 统一的云同步结果。UI 只依赖它，不直接看 HTTP 码。 */
@@ -117,6 +118,36 @@ private data class SourceRestoreResponse(
 data class CloudSourceBackup(
     val sourcesJson: String,
     val sourceCount: Int,
+    val updatedAt: Long,
+)
+
+private data class SettingsSyncResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("message") val message: String = "",
+    @SerializedName("updatedAt") val updatedAt: Long = 0L,
+    @SerializedName("error") val error: String = "",
+)
+
+private data class SettingsPullData(
+    @SerializedName("user_id") val userId: String = "",
+    @SerializedName("preferred_quality") val preferredQuality: String? = null,
+    @SerializedName("equalizer_preset") val equalizerPreset: String? = null,
+    @SerializedName("settings_json") val settingsJson: String? = null,
+    @SerializedName("updated_at") val updatedAt: Long = 0L,
+)
+
+private data class SettingsPullResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("data") val data: SettingsPullData? = null,
+    @SerializedName("message") val message: String = "",
+    @SerializedName("error") val error: String = "",
+)
+
+/** 云端取回的用户偏好与寻源绑定设置备份。 */
+data class CloudSettingsBackup(
+    val preferredQuality: String,
+    val equalizerPreset: String,
+    val settingsJson: String,
     val updatedAt: Long,
 )
 
@@ -452,6 +483,71 @@ object CloudSyncClient {
         )
     }
 
+    /**
+     * 上传用户偏好与寻源平台绑定设置（复用服务端 `POST /api/settings/sync`）。
+     */
+    suspend fun syncSettings(
+        context: Context,
+        preferredQuality: String,
+        equalizerPreset: String = "Default",
+        settingsJson: String,
+    ): CloudSyncResult<Long> {
+        val config = resolveConfig() ?: return notConfigured()
+        return post(
+            path = "/api/settings/sync",
+            body = mapOf(
+                "userId" to config.username,
+                "preferredQuality" to preferredQuality,
+                "equalizerPreset" to equalizerPreset,
+                "settingsJson" to settingsJson,
+            ),
+            decode = { json ->
+                val parsed = gson.fromJson(json, SettingsSyncResponse::class.java)
+                if (parsed.success) {
+                    val ts = parsed.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    AppPreferences.CloudSync.lastBackupAtMs = ts
+                    CloudSyncResult.Success(ts, parsed.message)
+                } else {
+                    preferredFailure(parsed.error, parsed.message) { "设置上传失败" }
+                }
+            },
+            fallbackError = "设置上传失败",
+        )
+    }
+
+    /**
+     * 拉取云端用户偏好与寻源平台绑定设置（复用服务端 `GET /api/settings/pull?userId=...`）。
+     *
+     * 服务端在无记录时仍返回 HTTP 200 且 `data = null`，这里统一映射为 `code = 404` 便于 UI 提示。
+     */
+    suspend fun pullSettings(context: Context): CloudSyncResult<CloudSettingsBackup> {
+        val config = resolveConfig() ?: return notConfigured()
+        val encodedUserId = URLEncoder.encode(config.username, Charsets.UTF_8.name())
+        return get(
+            path = "/api/settings/pull?userId=$encodedUserId",
+            decode = { json ->
+                val parsed = gson.fromJson(json, SettingsPullResponse::class.java)
+                val data = parsed.data
+                if (parsed.success && data != null) {
+                    AppPreferences.CloudSync.lastRestoreAtMs = System.currentTimeMillis()
+                    CloudSyncResult.Success(
+                        CloudSettingsBackup(
+                            preferredQuality = data.preferredQuality.orEmpty(),
+                            equalizerPreset = data.equalizerPreset.orEmpty(),
+                            settingsJson = data.settingsJson.orEmpty(),
+                            updatedAt = data.updatedAt,
+                        ),
+                    )
+                } else if (parsed.success) {
+                    CloudSyncResult.Failure("云端还没有设置备份", code = 404)
+                } else {
+                    preferredFailure(parsed.error, parsed.message) { "设置下载失败" }
+                }
+            },
+            fallbackError = "设置下载失败",
+        )
+    }
+
     const val MODE_MERGE = "merge"
     const val MODE_OVERWRITE = "overwrite"
 
@@ -514,6 +610,47 @@ object CloudSyncClient {
                         CloudSyncResult.Failure(override, response.code)
                     } else {
                         // 服务端错误体是 {"success":false,"error":"..."} 或 {"success":false,"message":"..."}
+                        val fromBody = extractError(text)
+                        CloudSyncResult.Failure(
+                            fromBody.ifBlank { "$fallbackError（HTTP ${response.code}）" },
+                            response.code,
+                        )
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            AppLogger.e(TAG, "云同步请求失败：$path", error)
+            CloudSyncResult.Failure(error.message.orEmpty().ifBlank { fallbackError })
+        }
+    }
+
+    /** 发一个 JSON GET 并解析响应。 */
+    private suspend fun <T> get(
+        path: String,
+        decode: (String) -> CloudSyncResult<T>,
+        fallbackError: String,
+        codeOverrides: Map<Int, String> = emptyMap(),
+    ): CloudSyncResult<T> = withContext(Dispatchers.IO) {
+        val config = resolveConfig() ?: return@withContext notConfigured()
+        val url = "${config.baseUrl}$path"
+        AppLogger.d(TAG, "GET $path")
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    decode(text)
+                } else {
+                    val override = codeOverrides[response.code]
+                    if (override != null) {
+                        CloudSyncResult.Failure(override, response.code)
+                    } else {
                         val fromBody = extractError(text)
                         CloudSyncResult.Failure(
                             fromBody.ifBlank { "$fallbackError（HTTP ${response.code}）" },

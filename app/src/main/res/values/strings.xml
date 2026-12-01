@@ -2709,6 +2709,17 @@ When disabled, the system tries to output at the original sample rate; some devi
     <string name="cloud_sync_source_empty">No source backup in the cloud yet</string>
     <string name="cloud_sync_state_source_uploading">Uploading sources…</string>
     <string name="cloud_sync_state_source_restoring">Restoring sources…</string>
+    <string name="cloud_sync_section_settings">Source &amp; Preferences Sync</string>
+    <string name="cloud_sync_settings_summary">Sync default audio quality, resolve strategy, preload toggle, and artist/song platform bindings</string>
+    <string name="cloud_sync_action_settings_upload">Upload Settings</string>
+    <string name="cloud_sync_action_settings_restore">Restore Settings</string>
+    <string name="cloud_sync_settings_uploaded">Uploaded settings (%1$d artists, %2$d songs bound)</string>
+    <string name="cloud_sync_settings_upload_failed">Settings upload failed: %1$s</string>
+    <string name="cloud_sync_settings_restored">Restored settings (%1$d artists, %2$d songs bound)</string>
+    <string name="cloud_sync_settings_restore_failed">Settings restore failed: %1$s</string>
+    <string name="cloud_sync_settings_empty">No settings backup in the cloud yet</string>
+    <string name="cloud_sync_state_settings_uploading">Uploading settings…</string>
+    <string name="cloud_sync_state_settings_restoring">Restoring settings…</string>
 
     <!-- Playlist Transfer (Export / Import) -->
     <string name="playlist_export_title">Export Playlist</string>

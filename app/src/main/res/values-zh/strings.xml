@@ -2686,6 +2686,17 @@
     <string name="cloud_sync_source_empty">云端尚无音源备份</string>
     <string name="cloud_sync_state_source_uploading">正在备份音源…</string>
     <string name="cloud_sync_state_source_restoring">正在还原音源…</string>
+    <string name="cloud_sync_section_settings">寻源与偏好设置同步</string>
+    <string name="cloud_sync_settings_summary">同步默认解析音质、寻源策略、预加载开关及歌手/单曲寻源平台绑定规则</string>
+    <string name="cloud_sync_action_settings_upload">上传设置</string>
+    <string name="cloud_sync_action_settings_restore">恢复设置</string>
+    <string name="cloud_sync_settings_uploaded">已上传设置（含 %1$d 位歌手、%2$d 首单曲绑定）</string>
+    <string name="cloud_sync_settings_upload_failed">设置上传失败：%1$s</string>
+    <string name="cloud_sync_settings_restored">已恢复设置（含 %1$d 位歌手、%2$d 首单曲绑定）</string>
+    <string name="cloud_sync_settings_restore_failed">设置恢复失败：%1$s</string>
+    <string name="cloud_sync_settings_empty">云端尚无设置备份</string>
+    <string name="cloud_sync_state_settings_uploading">正在上传设置…</string>
+    <string name="cloud_sync_state_settings_restoring">正在恢复设置…</string>
 
     <!-- 歌单导入导出 -->
     <string name="playlist_export_title">导出歌单</string>

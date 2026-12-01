@@ -205,7 +205,10 @@ object OnlinePlaybackLauncher {
 
         // 0. 🌟 对齐 OrBitPlayer 核心机制：检查本地磁盘是否已存在有效缓存文件
         // 若已命中完整缓存，直接以离线本地文件起播，跳过寻源（正在寻源...）阶段，实现 0 延时离线秒开！
-        val cachedHit = OnlineAudioFileCache.findValidCachedFile(
+        // 若该曲目命中了用户显式绑定的寻源平台，则跳过未按平台隔离的旧本地缓存，确保严格走绑定平台寻源。
+        val hasExplicitBinding = com.rawsmusic.module.data.source.SourcePlatformBindingStore
+            .resolveBoundPlatformId(item.title, item.artist) != null
+        val cachedHit = if (hasExplicitBinding) null else OnlineAudioFileCache.findValidCachedFile(
             context = context,
             item = targetMediaItem,
             preferredQuality = OnlineAudioSourceResolver.stringToRawSourceQuality(AppPreferences.Source.preferredQuality),
@@ -276,6 +279,8 @@ object OnlinePlaybackLauncher {
                 } else {
                     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                 },
+                platform = resolved.platform.displayName,
+                sourceName = resolved.sourceName,
             )
             MusicSourcePlaybackController.playResolved(
                 context = context,

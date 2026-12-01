@@ -129,6 +129,16 @@ internal fun SourceConfigurationPage(
                     AppNoticeBus.post(if (checked) "已开启歌曲预加载" else "已关闭歌曲预加载")
                 },
             )
+            Spacer(Modifier.height(14.dp))
+
+            var showPlatformBindingManager by remember { mutableStateOf(false) }
+            SourcePlatformBindingSummaryCard(
+                onClick = { showPlatformBindingManager = true },
+            )
+            SourcePlatformBindingManagerDialog(
+                show = showPlatformBindingManager,
+                onDismiss = { showPlatformBindingManager = false },
+            )
             Spacer(Modifier.height(20.dp))
 
             SourceProtocolHeader(

@@ -285,7 +285,8 @@ object LyricParser {
 
         val mergedLines = mergeSameTimeStamp(filteredLines)
         val translatedLines = mergeCloseTimestampTranslations(mergedLines)
-        val finalLines = fillEndTimes(translatedLines)
+        val deduplicatedLines = deduplicateAdjacentLines(translatedLines)
+        val finalLines = fillEndTimes(deduplicatedLines)
         return LyricData(lines = finalLines, offset = offset)
     }
 
@@ -414,6 +415,38 @@ object LyricParser {
     private fun isRomajiText(text: String): Boolean {
         if (text.isBlank()) return false
         return Regex("^[a-zA-Z\\s'.\\-]+$").matches(text)
+    }
+
+    private fun deduplicateAdjacentLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.isEmpty()) return lines
+        fun sameText(a: String, b: String): Boolean {
+            val na = a.trim().replace(Regex("\\s+"), " ")
+            val nb = b.trim().replace(Regex("\\s+"), " ")
+            return na.isNotEmpty() && na.equals(nb, ignoreCase = true)
+        }
+        val result = ArrayList<LyricLine>(lines.size)
+        for (raw in lines) {
+            val cleaned = if (raw.translation.isNotBlank() && sameText(raw.translation, raw.text)) {
+                raw.copy(translation = "")
+            } else {
+                raw
+            }
+            val prev = result.lastOrNull()
+            if (prev != null &&
+                sameText(prev.text, cleaned.text) &&
+                kotlin.math.abs(cleaned.timeStamp - prev.timeStamp) <= 600L
+            ) {
+                result[result.lastIndex] = prev.copy(
+                    endTime = maxOf(prev.endTime, cleaned.endTime),
+                    translation = prev.translation.ifBlank { cleaned.translation },
+                    romanization = prev.romanization.ifBlank { cleaned.romanization },
+                    words = if (prev.words.isNotEmpty()) prev.words else cleaned.words,
+                )
+            } else {
+                result.add(cleaned)
+            }
+        }
+        return result
     }
 
     private fun mergeCloseTimestampTranslations(lines: List<LyricLine>): List<LyricLine> {

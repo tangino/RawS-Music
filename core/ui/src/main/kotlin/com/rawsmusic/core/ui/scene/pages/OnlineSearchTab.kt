@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -36,11 +38,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +51,7 @@ import androidx.compose.ui.res.painterResource
 import com.rawsmusic.core.common.source.RawSourceQuality
 import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.module.data.prefs.AppPreferences
+import com.rawsmusic.module.data.source.SourcePlatformBindingStore
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadController
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadStatus
 import com.rawsmusic.module.online.playback.OnlineSourceMediaMapper
@@ -80,24 +79,90 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Playlist
 
 /** 单次请求条数。与仓库 `searchSongs` / `searchSongsAllPlatforms` 的默认值保持一致。 */
 private const val PAGE_SIZE = 20
 
-/** 搜索历史上限。只做内存态（`rememberSaveable`），持久化由后续按 `SearchHistoryEntity` 统一做。 */
-private const val HISTORY_LIMIT = 10
+/** 最近搜索历史上限（MMKV 持久化，跨重启保留）。 */
+private const val HISTORY_LIMIT = 20
 
 /**
- * 搜索历史上限用 `listSaver` 而不是 autoSaver。
+ * 全网搜歌页进程级状态仓库（同时将输入、平台选择与最近搜索记录落盘至 MMKV）。
  *
- * 原因：`SnapshotStateList` 不是 `Parcelable`，autoSaver 会把它整体丢给 Bundle，
- * 在不同 Compose 版本上对「可保存类型」的判定并不稳定；显式声明成 `List<String>` 才是确定可保存的。
+ * 退出「在线音乐」页或切换 Tab 后 Compose 组合树会被销毁，将搜索输入、平台模式、
+ * 最近搜索记录、上次搜索结果列表、分页与滚动位置托管在此，再次进入时即可完整还原。
  */
-private val SEARCH_HISTORY_SAVER = listSaver<SnapshotStateList<String>, String>(
-    save = { it.toList() },
-    restore = { it.toMutableStateList() },
-)
+private object OnlineSearchTabStateStore {
+    var initialized = false
+    var titleInput by mutableStateOf("")
+    var artistInput by mutableStateOf("")
+    var searchAllPlatforms by mutableStateOf(true)
+    var hasSearched by mutableStateOf(false)
+    val history = mutableStateListOf<String>()
+
+    var groups by mutableStateOf<List<PlatformSearchGroup>>(emptyList())
+    var page by mutableIntStateOf(1)
+    var endReached by mutableStateOf(false)
+    var errorText by mutableStateOf<String?>(null)
+    var activeKeyword by mutableStateOf("")
+    var resultListFirstVisibleIndex: Int = 0
+    var resultListFirstVisibleOffset: Int = 0
+
+    fun ensureInitialized(repository: OnlineMusicRepository) {
+        if (initialized) return
+        initialized = true
+        titleInput = AppPreferences.OnlineSearch.lastTitleInput
+        artistInput = AppPreferences.OnlineSearch.lastArtistInput
+        searchAllPlatforms = AppPreferences.OnlineSearch.lastSearchAllPlatforms
+        val savedPlatformId = AppPreferences.OnlineSearch.lastPlatformId
+        if (!searchAllPlatforms && savedPlatformId.isNotBlank()) {
+            OnlinePlatform.fromId(savedPlatformId)?.let { repository.switchPlatform(it) }
+        }
+        history.clear()
+        history.addAll(AppPreferences.OnlineSearch.readHistory())
+    }
+
+    fun updateTitleInput(value: String) {
+        titleInput = value
+        AppPreferences.OnlineSearch.lastTitleInput = value
+    }
+
+    fun updateArtistInput(value: String) {
+        artistInput = value
+        AppPreferences.OnlineSearch.lastArtistInput = value
+    }
+
+    fun updateSearchAllPlatforms(all: Boolean, selectedPlatform: OnlinePlatform? = null) {
+        searchAllPlatforms = all
+        AppPreferences.OnlineSearch.lastSearchAllPlatforms = all
+        if (selectedPlatform != null) {
+            AppPreferences.OnlineSearch.lastPlatformId = selectedPlatform.id
+        }
+    }
+
+    fun recordKeyword(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        history.removeAll { it.equals(clean, ignoreCase = true) }
+        history.add(0, clean)
+        while (history.size > HISTORY_LIMIT) {
+            history.removeAt(history.lastIndex)
+        }
+        AppPreferences.OnlineSearch.writeHistory(history.toList())
+    }
+
+    fun removeHistoryItem(keyword: String) {
+        history.remove(keyword)
+        AppPreferences.OnlineSearch.writeHistory(history.toList())
+    }
+
+    fun clearHistory() {
+        history.clear()
+        AppPreferences.OnlineSearch.writeHistory(emptyList())
+    }
+}
 
 /**
  * 一个平台的搜索结果分组。
@@ -138,8 +203,10 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
 
     val context = LocalContext.current
     val playbackSnapshot by MusicSourcePlaybackController.snapshot.collectAsState()
+    val bindingSnapshot by SourcePlatformBindingStore.bindings.collectAsState()
     var resolvingSongKey by remember { mutableStateOf<String?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<OnlineSongItem?>(null) }
+    var bindingSong by remember { mutableStateOf<OnlineSongItem?>(null) }
 
     LaunchedEffect(playbackSnapshot.status, playbackSnapshot.currentItem?.remoteId) {
         if (playbackSnapshot.status == MusicSourcePlaybackStatus.Playing ||
@@ -228,25 +295,36 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         }?.status
     }
 
-    var titleInput by rememberSaveable { mutableStateOf("") }
-    var artistInput by rememberSaveable { mutableStateOf("") }
+    OnlineSearchTabStateStore.ensureInitialized(repository)
+
+    val titleInput = OnlineSearchTabStateStore.titleInput
+    val artistInput = OnlineSearchTabStateStore.artistInput
     // 「全部」是本 tab 自己的聚合开关：true 时忽略 currentPlatform 走 searchSongsAllPlatforms（分组展示），
     // false 时走 searchSongs(platform = 仓库当前平台)。
-    var searchAllPlatforms by rememberSaveable { mutableStateOf(true) }
-    var hasSearched by rememberSaveable { mutableStateOf(false) }
-    val history = rememberSaveable(saver = SEARCH_HISTORY_SAVER) { mutableStateListOf<String>() }
+    val searchAllPlatforms = OnlineSearchTabStateStore.searchAllPlatforms
+    val hasSearched = OnlineSearchTabStateStore.hasSearched
+    val history = OnlineSearchTabStateStore.history
+    val groups = OnlineSearchTabStateStore.groups
+    val page = OnlineSearchTabStateStore.page
+    val endReached = OnlineSearchTabStateStore.endReached
+    val errorText = OnlineSearchTabStateStore.errorText
+    val activeKeyword = OnlineSearchTabStateStore.activeKeyword
 
-    var groups by remember { mutableStateOf<List<PlatformSearchGroup>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
-    var page by remember { mutableIntStateOf(1) }
-    var endReached by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    // 实际发起搜索的关键词。分页与重试都以它为准，而不是以输入框的当前内容为准 ——
-    // 用户可能在结果出来之后又改了输入框但没点搜索。
-    var activeKeyword by remember { mutableStateOf("") }
     // 重试令牌：自增即触发下面的 LaunchedEffect 重新搜索（照 `OnlinePlazaTab` 的 reloadToken 设计，不引入 ViewModel）。
     var reloadToken by remember { mutableIntStateOf(0) }
+
+    val resultListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = OnlineSearchTabStateStore.resultListFirstVisibleIndex,
+        initialFirstVisibleItemScrollOffset = OnlineSearchTabStateStore.resultListFirstVisibleOffset,
+    )
+    androidx.compose.runtime.DisposableEffect(resultListState) {
+        onDispose {
+            OnlineSearchTabStateStore.resultListFirstVisibleIndex = resultListState.firstVisibleItemIndex
+            OnlineSearchTabStateStore.resultListFirstVisibleOffset = resultListState.firstVisibleItemScrollOffset
+        }
+    }
 
     /** 歌名 + 歌手拼成一个查询串；`searchSongsAggregated` 内部也是这么组合的，保持一致。 */
     fun buildKeyword(rawTitle: String, rawArtist: String): String {
@@ -259,13 +337,9 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         }
     }
 
-    /** 记录历史：去重后置顶，并裁到上限（最近 10 条）。 */
+    /** 记录历史：去重后置顶，并持久化到 MMKV（最近 20 条）。 */
     fun rememberKeyword(keyword: String) {
-        history.remove(keyword)
-        history.add(0, keyword)
-        while (history.size > HISTORY_LIMIT) {
-            history.removeAt(history.lastIndex)
-        }
+        OnlineSearchTabStateStore.recordKeyword(keyword)
     }
 
     /**
@@ -292,17 +366,19 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
      * 避免把同一段四态转换写五遍。
      */
     suspend fun fetch(keyword: String, reset: Boolean) {
-        val targetPage = if (reset) 1 else page + 1
+        val targetPage = if (reset) 1 else OnlineSearchTabStateStore.page + 1
         if (reset) {
             searching = true
-            errorText = null
-            page = 1
-            endReached = false
+            OnlineSearchTabStateStore.errorText = null
+            OnlineSearchTabStateStore.page = 1
+            OnlineSearchTabStateStore.endReached = false
+            OnlineSearchTabStateStore.resultListFirstVisibleIndex = 0
+            OnlineSearchTabStateStore.resultListFirstVisibleOffset = 0
         } else {
             loadingMore = true
         }
         try {
-            if (searchAllPlatforms) {
+            if (OnlineSearchTabStateStore.searchAllPlatforms) {
                 // 仓库内部已经对每个平台各包一层 runCatching，所以这里拿到的是「每个平台各自成败」，
                 // 天然满足错误隔离：一个平台挂掉不影响其它四个。
                 val results = repository.searchSongsAllPlatforms(
@@ -327,9 +403,9 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                 if (fresh.any { it.failure != null }) {
                     AppNoticeBus.error(loadFailedMessage)
                 }
-                groups = if (reset) fresh else mergeGroups(groups, fresh)
+                OnlineSearchTabStateStore.groups = if (reset) fresh else mergeGroups(OnlineSearchTabStateStore.groups, fresh)
                 // 只有当**所有**平台都不足一页时才算到底，否则最后一个满页的平台会让其它平台永远拉不到后续页。
-                endReached = fresh.all { it.songs.size < PAGE_SIZE }
+                OnlineSearchTabStateStore.endReached = fresh.all { it.songs.size < PAGE_SIZE }
             } else {
                 val platform = currentPlatform
                 val result = repository.searchSongs(
@@ -346,20 +422,20 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                         failure = if (result.isFailure) platformFailedMessage else null,
                     ),
                 )
-                groups = if (reset) fresh else mergeGroups(groups, fresh)
-                endReached = songs.isEmpty() || songs.size < PAGE_SIZE
+                OnlineSearchTabStateStore.groups = if (reset) fresh else mergeGroups(OnlineSearchTabStateStore.groups, fresh)
+                OnlineSearchTabStateStore.endReached = songs.isEmpty() || songs.size < PAGE_SIZE
                 if (result.isFailure) {
                     // 单平台模式下失败就是「这一页什么都没有」，直接整屏错误态 + 重试。
-                    errorText = loadFailedMessage
+                    OnlineSearchTabStateStore.errorText = loadFailedMessage
                     AppNoticeBus.error(loadFailedMessage)
                 }
             }
-            if (!reset) page = targetPage
+            if (!reset) OnlineSearchTabStateStore.page = targetPage
         } catch (e: CancellationException) {
             // 协程取消不是错误，必须原样抛出，否则会被下面的 catch 误报成搜索失败。
             throw e
         } catch (e: Exception) {
-            errorText = loadFailedMessage
+            OnlineSearchTabStateStore.errorText = loadFailedMessage
             AppNoticeBus.error(loadFailedMessage)
         } finally {
             searching = false
@@ -376,34 +452,34 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         }
         keyboard?.hide()
         // 顺手把输入框规范化（去首尾空格），避免下次 buildKeyword 结果与历史里那条不一致。
-        titleInput = rawTitle.trim()
-        artistInput = rawArtist.trim()
-        activeKeyword = keyword
-        hasSearched = true
+        OnlineSearchTabStateStore.updateTitleInput(rawTitle.trim())
+        OnlineSearchTabStateStore.updateArtistInput(rawArtist.trim())
+        OnlineSearchTabStateStore.activeKeyword = keyword
+        OnlineSearchTabStateStore.hasSearched = true
         rememberKeyword(keyword)
         scope.launch { fetch(keyword, reset = true) }
     }
 
     /** 点历史项：回填并立刻搜索。历史只存了一个查询串，无法可靠拆回歌名/歌手，整体放进歌名框。 */
     fun repeatSearch(keyword: String) {
-        titleInput = keyword
-        artistInput = ""
-        activeKeyword = keyword
-        hasSearched = true
+        OnlineSearchTabStateStore.updateTitleInput(keyword)
+        OnlineSearchTabStateStore.updateArtistInput("")
+        OnlineSearchTabStateStore.activeKeyword = keyword
+        OnlineSearchTabStateStore.hasSearched = true
         rememberKeyword(keyword)
         scope.launch { fetch(keyword, reset = true) }
     }
 
     fun loadMore() {
-        if (searching || loadingMore || endReached || activeKeyword.isBlank()) return
-        scope.launch { fetch(activeKeyword, reset = false) }
+        if (searching || loadingMore || OnlineSearchTabStateStore.endReached || OnlineSearchTabStateStore.activeKeyword.isBlank()) return
+        scope.launch { fetch(OnlineSearchTabStateStore.activeKeyword, reset = false) }
     }
 
     // 重试：走令牌自增，保证「重试」用的仍然是上次真正执行过的关键词。
     LaunchedEffect(reloadToken) {
-        if (reloadToken > 0 && activeKeyword.isNotBlank()) {
-            hasSearched = true
-            fetch(activeKeyword, reset = true)
+        if (reloadToken > 0 && OnlineSearchTabStateStore.activeKeyword.isNotBlank()) {
+            OnlineSearchTabStateStore.hasSearched = true
+            fetch(OnlineSearchTabStateStore.activeKeyword, reset = true)
         }
     }
 
@@ -411,21 +487,24 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         OnlineSearchInputPanel(
             titleInput = titleInput,
             artistInput = artistInput,
-            onTitleChange = { titleInput = it },
-            onArtistChange = { artistInput = it },
+            onTitleChange = { OnlineSearchTabStateStore.updateTitleInput(it) },
+            onArtistChange = { OnlineSearchTabStateStore.updateArtistInput(it) },
             onSearch = { startSearch(titleInput, artistInput) },
             onClearInputs = {
-                titleInput = ""
-                artistInput = ""
+                OnlineSearchTabStateStore.updateTitleInput("")
+                OnlineSearchTabStateStore.updateArtistInput("")
+                // 清空输入时回到初始态，方便用户直接查看与点击最近搜索记录
+                OnlineSearchTabStateStore.hasSearched = false
+                OnlineSearchTabStateStore.errorText = null
             },
         )
 
         OnlineSearchPlatformRow(
             searchAllPlatforms = searchAllPlatforms,
             currentPlatform = currentPlatform,
-            onSelectAll = { searchAllPlatforms = true },
+            onSelectAll = { OnlineSearchTabStateStore.updateSearchAllPlatforms(true) },
             onSelectPlatform = { platform ->
-                searchAllPlatforms = false
+                OnlineSearchTabStateStore.updateSearchAllPlatforms(false, platform)
                 // 同步给仓库：门户顶部 chip 行、以及「单平台搜索」都以它为当前平台。
                 // 注意这里**只**切平台，不清空 groups —— 结果保留到下一次搜索（需求 §7）。
                 repository.switchPlatform(platform)
@@ -442,13 +521,15 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                 !hasSearched -> OnlineSearchInitialState(
                     history = history,
                     onHistoryClick = { repeatSearch(it) },
-                    onClearHistory = { history.clear() },
+                    onRemoveHistory = { OnlineSearchTabStateStore.removeHistoryItem(it) },
+                    onClearHistory = { OnlineSearchTabStateStore.clearHistory() },
                 )
                 // 单平台且一首都没有 → 空态；全部平台模式即使全空也走列表，
                 // 因为逐平台分组行要负责说明「每个平台到底是失败还是无结果」。
                 !searchAllPlatforms && groups.all { it.songs.isEmpty() } -> OnlineSearchEmpty()
                 groups.isEmpty() -> OnlineSearchEmpty()
                 else -> OnlineSearchResultList(
+                    listState = resultListState,
                     groups = groups,
                     platformEmptyMessage = platformEmptyMessage,
                     loadingMore = loadingMore,
@@ -469,6 +550,15 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                     onAddToPlaylist = { song ->
                         addToPlaylistSong = song
                     },
+                    getBoundPlatformId = { song ->
+                        // 读取 bindingSnapshot 以确保绑定变化时列表项实时重组刷新高亮状态
+                        bindingSnapshot.let {
+                            SourcePlatformBindingStore.resolveBoundPlatformId(song.title, song.artist)
+                        }
+                    },
+                    onBindPlatform = { song ->
+                        bindingSong = song
+                    },
                     getDownloadStatus = { song -> getDownloadStatus(song) },
                     onDownloadSong = { song -> downloadSong(song) },
                 )
@@ -479,6 +569,13 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
             song = addToPlaylistSong,
             onDismiss = { addToPlaylistSong = null },
         )
+        bindingSong?.let { song ->
+            QuickSongPlatformBindingDialog(
+                title = song.title,
+                artist = song.artist,
+                onDismiss = { bindingSong = null },
+            )
+        }
     }
 }
 
@@ -635,12 +732,14 @@ private fun OnlineSearchChip(
 }
 
 /**
- * 初始态：提示语 + 搜索历史（含清空）。历史只做内存态，不碰数据库。
+ * 初始态：提示语 + 持久化最近搜索记录（支持点击重搜、单条删除与全部清空）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnlineSearchInitialState(
     history: List<String>,
     onHistoryClick: (String) -> Unit,
+    onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
 ) {
     val colors = themeColors()
@@ -680,20 +779,46 @@ private fun OnlineSearchInitialState(
                 )
             }
         } else {
-            items(history, key = { "history_$it" }) { keyword ->
-                Text(
-                    text = keyword,
-                    color = colors.onSurface,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .clickable { onHistoryClick(keyword) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+            item(key = "history_flow") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    history.forEach { keyword ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.surface)
+                                .clickable { onHistoryClick(keyword) }
+                                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = keyword,
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onRemoveHistory(keyword) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Regular.Close,
+                                    contentDescription = null,
+                                    tint = colors.secondaryText,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -707,6 +832,7 @@ private fun OnlineSearchInitialState(
  */
 @Composable
 private fun OnlineSearchResultList(
+    listState: LazyListState,
     groups: List<PlatformSearchGroup>,
     platformEmptyMessage: String,
     loadingMore: Boolean,
@@ -715,11 +841,14 @@ private fun OnlineSearchResultList(
     isSongLoading: (OnlineSongItem) -> Boolean = { false },
     onSongClick: (songs: List<OnlineSongItem>, song: OnlineSongItem, index: Int) -> Unit,
     onAddToPlaylist: (OnlineSongItem) -> Unit = {},
+    getBoundPlatformId: (OnlineSongItem) -> String? = { null },
+    onBindPlatform: (OnlineSongItem) -> Unit = {},
     getDownloadStatus: (OnlineSongItem) -> MusicSourceDownloadStatus? = { null },
     onDownloadSong: (OnlineSongItem) -> Unit = {},
 ) {
     val colors = themeColors()
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().bottomChromeNestedScroll(),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -742,8 +871,10 @@ private fun OnlineSearchResultList(
                     OnlineSearchSongRow(
                         song = song,
                         isLoading = isSongLoading(song),
+                        boundPlatformId = getBoundPlatformId(song),
                         downloadStatus = getDownloadStatus(song),
                         onClick = { onSongClick(group.songs, song, index) },
+                        onBindPlatform = { onBindPlatform(song) },
                         onAddToPlaylist = { onAddToPlaylist(song) },
                         onDownload = { onDownloadSong(song) },
                     )
@@ -765,7 +896,9 @@ private fun OnlineSearchResultList(
 private fun OnlineSearchSongRow(
     song: OnlineSongItem,
     isLoading: Boolean = false,
+    boundPlatformId: String? = null,
     downloadStatus: MusicSourceDownloadStatus? = null,
+    onBindPlatform: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -878,6 +1011,24 @@ private fun OnlineSearchSongRow(
             if (duration.isNotEmpty()) {
                 Spacer(Modifier.height(3.dp))
                 Text(text = duration, color = colors.secondaryText, fontSize = 11.sp, maxLines = 1)
+            }
+        }
+        if (onBindPlatform != null) {
+            val isBound = !boundPlatformId.isNullOrBlank()
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBindPlatform),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_cloud),
+                    contentDescription = "绑定寻源平台",
+                    tint = if (isBound) colors.primary else colors.secondaryText,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         }
         if (onDownload != null) {

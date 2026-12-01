@@ -2488,6 +2488,11 @@ object AppPreferences {
         var preloadNextSongEnabled: Boolean
             get() = kv.decodeBool("source_preload_next_song_enabled", true)
             set(value) { kv.encode("source_preload_next_song_enabled", value) }
+
+        /** 歌手/单曲寻源平台绑定规则 JSON（MMKV 持久化，支持云端设置同步） */
+        var platformBindingsJson: String
+            get() = kv.decodeString("source_platform_bindings_json", "").orEmpty()
+            set(value) { kv.encode("source_platform_bindings_json", value) }
     }
 
     object FloatingWindow {
@@ -2541,6 +2546,57 @@ object AppPreferences {
         var defaultQuality: String
             get() = kv.decodeString("music_download_default_quality", "Lossless").orEmpty()
             set(value) { kv.encode("music_download_default_quality", value) }
+    }
+
+    /**
+     * 在线搜歌页持久化配置（MMKV 落盘，退出页面及冷重启后保留）。
+     */
+    object OnlineSearch {
+        private const val MAX_HISTORY = 20
+
+        var historyJson: String
+            get() = kv.decodeString("online_search_history_json", "").orEmpty()
+            set(value) { kv.encode("online_search_history_json", value) }
+
+        var lastTitleInput: String
+            get() = kv.decodeString("online_search_last_title", "").orEmpty()
+            set(value) { kv.encode("online_search_last_title", value) }
+
+        var lastArtistInput: String
+            get() = kv.decodeString("online_search_last_artist", "").orEmpty()
+            set(value) { kv.encode("online_search_last_artist", value) }
+
+        var lastSearchAllPlatforms: Boolean
+            get() = kv.decodeBool("online_search_all_platforms", true)
+            set(value) { kv.encode("online_search_all_platforms", value) }
+
+        var lastPlatformId: String
+            get() = kv.decodeString("online_search_last_platform_id", "").orEmpty()
+            set(value) { kv.encode("online_search_last_platform_id", value) }
+
+        fun readHistory(): List<String> {
+            val raw = historyJson
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = org.json.JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty() && item !in this) add(item)
+                    }
+                }.take(MAX_HISTORY)
+            }.getOrDefault(emptyList())
+        }
+
+        fun writeHistory(items: List<String>) {
+            val arr = org.json.JSONArray()
+            items.map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(MAX_HISTORY)
+                .forEach { arr.put(it) }
+            historyJson = arr.toString()
+        }
     }
 }
 

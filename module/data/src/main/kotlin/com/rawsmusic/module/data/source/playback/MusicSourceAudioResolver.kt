@@ -10,6 +10,7 @@ import android.os.SystemClock
 import com.rawsmusic.module.data.source.InstalledLxSource
 import com.rawsmusic.module.data.source.LxSourcePluginStore
 import com.rawsmusic.module.data.source.MusicSourcePluginStore
+import com.rawsmusic.module.data.source.SourcePlatformBindingStore
 import com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine
 import com.rawsmusic.module.data.source.runtime.LxCatalogSearchService
 import com.rawsmusic.module.data.source.runtime.MusicSourceRuntimeClient
@@ -98,10 +99,21 @@ object MusicSourceAudioResolver {
     private data class CachedResolvedSource(val source: RawResolvedAudioSource, val expireAtMs: Long)
     private val memorySourceCache = android.util.LruCache<String, CachedResolvedSource>(200)
 
+    init {
+        // 歌手/单曲寻源平台绑定发生变更时，立即失效内存解析缓存，保证下次播放立刻按新平台寻源
+        SourcePlatformBindingStore.addOnChangedListener {
+            memorySourceCache.evictAll()
+        }
+    }
+
     private fun buildCacheKey(item: RawSourceMediaItem, quality: RawSourceQuality): String {
         val identity = item.remoteId.ifBlank { item.stableIdentity }
         val pref = com.rawsmusic.module.data.prefs.AppPreferences.Source.preferredQuality
-        return "${item.sourceId}:$identity:${quality.name}:$pref"
+        val boundPlatform = SourcePlatformBindingStore.resolveBoundPlatformId(
+            title = item.title,
+            artist = item.artists.joinToString("/"),
+        ).orEmpty()
+        return "${item.sourceId}:$identity:${quality.name}:$pref:$boundPlatform"
     }
 
     fun peekMemoryCache(item: RawSourceMediaItem, quality: RawSourceQuality): RawResolvedAudioSource? {
@@ -145,8 +157,15 @@ object MusicSourceAudioResolver {
             }
         }
 
+        val boundPlatformId = SourcePlatformBindingStore.resolveBoundPlatformId(
+            title = item.title,
+            artist = item.artists.joinToString("/"),
+        )
+        // 若用户为该单曲/歌手显式绑定了非酷我平台，则跳过默认酷我车载抢跑，交由绑定平台优先寻源
+        val effectiveSkipKuwoCar = skipKuwoCar || (boundPlatformId != null && boundPlatformId != "kw")
+
         // 1. 优先尝试酷我车载非加密直链引擎（音质统一由 Configure Sources 页面偏好控制）；未命中或明确跳过时沿用原平台/多源寻源规则
-        if (!skipKuwoCar && item.mediaType == com.rawsmusic.core.common.source.RawSourceMediaType.Music) {
+        if (!effectiveSkipKuwoCar && item.mediaType == com.rawsmusic.core.common.source.RawSourceMediaType.Music) {
             val configuredQuality = KuwoCarAudioEngine.qualityFromSourcePreference()
             resolveViaKuwoCarEngine(item, configuredQuality)?.let { kwResolved ->
                 memorySourceCache.put(cacheKey, CachedResolvedSource(kwResolved, now + 15 * 60 * 1000L))

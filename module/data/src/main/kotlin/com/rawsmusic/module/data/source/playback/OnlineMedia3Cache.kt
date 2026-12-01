@@ -64,10 +64,20 @@ object OnlineMedia3Cache {
     }
 
     /**
-     * 生成与上游临时直链解耦的稳定缓存键。
+     * 生成与上游临时直链解耦的稳定缓存键（按实际寻源平台/音源隔离，避免切换绑定平台后命中旧平台音频缓存）。
      */
-    fun cacheKey(item: RawSourceMediaItem, quality: RawSourceQuality): String =
-        sha256("${item.stableIdentity}|${quality.name}")
+    fun cacheKey(
+        item: RawSourceMediaItem,
+        quality: RawSourceQuality,
+        platformScope: String = "",
+    ): String {
+        val normalizedScope = platformScope.trim().lowercase()
+        return if (normalizedScope.isEmpty()) {
+            sha256("${item.stableIdentity}|${quality.name}")
+        } else {
+            sha256("${item.stableIdentity}|${quality.name}|$normalizedScope")
+        }
+    }
 
     /**
      * 创建支持自定义请求头（Referer / User-Agent / Cookie 等）的边播边缓存 DataSource.Factory。
@@ -100,11 +110,16 @@ object OnlineMedia3Cache {
     /**
      * 精准驱逐某首歌在某个音质（或全部音质）下的分块缓存，用于拦截坏流/短试听后立即清理。
      */
-    fun evict(context: Context, item: RawSourceMediaItem, quality: RawSourceQuality? = null) {
+    fun evict(
+        context: Context,
+        item: RawSourceMediaItem,
+        quality: RawSourceQuality? = null,
+        platformScope: String = "",
+    ) {
         val cache = runCatching { getCache(context) }.getOrNull() ?: return
         val targets = if (quality != null) listOf(quality) else RawSourceQuality.entries
         targets.forEach { q ->
-            val key = cacheKey(item, q)
+            val key = cacheKey(item, q, platformScope)
             runCatching { cache.removeResource(key) }
                 .onFailure { AppLogger.w(TAG, "evict cache key=$key failed: ${it.message}") }
         }

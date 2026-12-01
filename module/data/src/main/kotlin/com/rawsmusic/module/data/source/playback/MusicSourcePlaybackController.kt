@@ -152,6 +152,13 @@ object MusicSourcePlaybackController {
     private var mediaFallbackJob: Job? = null
     private var preloadJob: Job? = null
     private val preloadedResolvedMap = java.util.concurrent.ConcurrentHashMap<String, RawResolvedAudioSource>()
+
+    init {
+        // 歌手/单曲寻源平台绑定发生变更时，立即清理预加载缓存，避免下一首继续命中旧平台直链
+        com.rawsmusic.module.data.source.SourcePlatformBindingStore.addOnChangedListener {
+            preloadedResolvedMap.clear()
+        }
+    }
     private var plannedNextShuffleIndex: Int? = null
     private val playHistory = ArrayDeque<Int>()
     private const val MAX_HISTORY_SIZE = 50
@@ -997,8 +1004,13 @@ object MusicSourcePlaybackController {
             return
         }
 
-        // 若本地磁盘已有历史完整离线缓存（如旧版缓存），依然可以直接秒开（并保留酷我时长核验）
-        if (isHttpSource) {
+        // 若本地磁盘已有历史完整离线缓存（如旧版缓存），依然可以直接秒开（并保留酷我时长核验）；
+        // 若该曲目命中了用户显式绑定的寻源平台，则跳过未按平台隔离的旧本地缓存，改走按平台隔离的 Media3 流缓存
+        val boundPlatformId = com.rawsmusic.module.data.source.SourcePlatformBindingStore.resolveBoundPlatformId(
+            title = item.title,
+            artist = item.artists.joinToString("/"),
+        )
+        if (isHttpSource && boundPlatformId == null) {
             val cachedHit = OnlineAudioFileCache.findValidCachedFile(context, item, source.quality)
             val activeBackend = backend
             if (cachedHit != null && activeBackend != null) {
@@ -1351,11 +1363,12 @@ object MusicSourcePlaybackController {
                 }
             }
 
-        val cacheKey = OnlineMedia3Cache.cacheKey(item, source.quality)
+        val platformScope = resolveMedia3CachePlatformScope(item, source)
+        val cacheKey = OnlineMedia3Cache.cacheKey(item, source.quality, platformScope)
         AppLogger.i(
             TAG,
             "${OnlinePlaybackDiagnostics.PREFIX} EXO_OPEN_START generation=$generation reason=$reason " +
-                "cacheKey=${cacheKey.take(12)} headers=${OnlinePlaybackDiagnostics.headerNames(requestHeaders)} " +
+                "cacheKey=${cacheKey.take(12)} scope=$platformScope headers=${OnlinePlaybackDiagnostics.headerNames(requestHeaders)} " +
                 "url=${OnlinePlaybackDiagnostics.safeUrl(source.url)}"
         )
 
@@ -1436,7 +1449,7 @@ object MusicSourcePlaybackController {
                                     )
                                     prepared = false
                                     releaseExoPlayer()
-                                    OnlineMedia3Cache.evict(context, currentItem, source.quality)
+                                    OnlineMedia3Cache.evict(context, currentItem, source.quality, platformScope)
                                     fallbackFromKuwoMismatch(
                                         context = context,
                                         generation = generation,
@@ -1696,6 +1709,30 @@ object MusicSourcePlaybackController {
 
     @Volatile
     private var kuwoMismatchFallbackGeneration: Long = Long.MIN_VALUE
+
+    private fun resolveMedia3CachePlatformScope(
+        item: RawSourceMediaItem,
+        source: RawResolvedAudioSource,
+    ): String {
+        val normalizedPlatform = source.platform?.trim().orEmpty()
+        val normalizedSourceName = source.sourceName?.trim().orEmpty()
+        val boundId = com.rawsmusic.module.data.source.SourcePlatformBindingStore.resolveBoundPlatformId(
+            title = item.title,
+            artist = item.artists.joinToString("/"),
+        ).orEmpty()
+        val host = runCatching { java.net.URI(source.url).host.orEmpty() }.getOrDefault("")
+        val effectiveTag = when {
+            normalizedSourceName.contains("酷我车载") -> "kuwo_car"
+            normalizedPlatform.isNotEmpty() -> normalizedPlatform
+            host.contains("kuwo", ignoreCase = true) -> "kuwo"
+            host.contains("126.net", ignoreCase = true) || host.contains("163.com", ignoreCase = true) -> "netease"
+            host.contains("qq.com", ignoreCase = true) -> "qq"
+            host.contains("kugou", ignoreCase = true) -> "kugou"
+            host.contains("migu", ignoreCase = true) -> "migu"
+            else -> item.sourceId
+        }
+        return if (boundId.isNotEmpty()) "$effectiveTag|bind=$boundId" else effectiveTag
+    }
 
     private fun isKuwoCarSource(source: RawResolvedAudioSource): Boolean =
         source.platform.equals("kuwo_car", ignoreCase = true) ||

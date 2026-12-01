@@ -69,6 +69,7 @@ internal object MusicSourcePersistenceJson {
         if (id.isBlank() || scriptPath.isBlank() || scriptSha256.isBlank()) return null
         val installedAt = long("installedAtMs", 0L)
         val parsedActions = stringSet("actions")
+        val enabled = boolean("enabled", true)
         return InstalledLxSource(
             id = id,
             name = string("name", id),
@@ -80,7 +81,8 @@ internal object MusicSourcePersistenceJson {
             scriptPath = scriptPath,
             scriptSha256 = scriptSha256,
             origin = origin("origin"),
-            enabled = boolean("enabled", true),
+            enabled = enabled,
+            isPrimary = enabled && boolean("isPrimary", false),
             format = string("format", "userApi"),
             platforms = platformMap("platforms"),
             actions = parsedActions.ifEmpty { linkedSetOf("musicUrl") },
@@ -120,6 +122,7 @@ internal object MusicSourcePersistenceJson {
         addProperty("scriptSha256", scriptSha256)
         addProperty("origin", origin.name)
         addProperty("enabled", enabled)
+        addProperty("isPrimary", isPrimary)
         addProperty("format", format)
         add("platforms", JsonObject().apply {
             platforms.toSortedMap().forEach { (platform, qualities) ->
