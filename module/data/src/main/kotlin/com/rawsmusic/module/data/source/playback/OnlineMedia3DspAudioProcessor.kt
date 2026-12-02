@@ -17,6 +17,8 @@ import kotlin.math.roundToInt
  */
 interface ExternalPcmDspHook {
     fun onConfigure(sampleRate: Int, channels: Int)
+    /** 当前底层原生 DSP 引擎是否处于已初始化可用状态；若被本地停播释放则触发自动重配。 */
+    fun isEngineReady(): Boolean = true
     fun hasActiveEffects(): Boolean = true
     fun processFloat(samples: FloatArray, sampleCount: Int, channels: Int, sampleRate: Int)
     /** 当 Media3 ExoPlayer 音频会话 ID 创建/变化或释放（0）时回调，用于对齐系统级音效会话。 */
@@ -39,6 +41,7 @@ internal class OnlineMedia3DspAudioProcessor(
     private var scratchFloats = FloatArray(0)
     // 轻量级 xorshift32 伪随机数状态，用于整型回写时的零分配 TPDF 抖动
     private var ditherSeed: Int = 0x5A17_9C3D
+    private var loggedActiveFrameForConfig: Boolean = false
 
     private fun nextTpdfDither(): Float {
         var x = ditherSeed
@@ -63,11 +66,18 @@ internal class OnlineMedia3DspAudioProcessor(
         if (!supported || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount <= 0) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        loggedActiveFrameForConfig = false
+        val hook = hookProvider()
         runCatching {
-            hookProvider()?.onConfigure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+            hook?.onConfigure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
         }.onFailure { err ->
             AppLogger.w(TAG, "onConfigure DSP hook failed: ${err.message}")
         }
+        AppLogger.i(
+            TAG,
+            "onConfigure: sr=${inputAudioFormat.sampleRate}, ch=${inputAudioFormat.channelCount}, " +
+                "enc=$encoding, hookAttached=${hook != null}, activeEffects=${hook?.hasActiveEffects() == true}"
+        )
         // 保持与输入完全一致的编码格式输出，避免 Media3 下游 AudioProcessor 拒收 ENCODING_PCM_FLOAT
         return inputAudioFormat
     }
@@ -77,12 +87,34 @@ internal class OnlineMedia3DspAudioProcessor(
         if (remaining <= 0) return
 
         val hook = hookProvider()
-        // 未挂载 DSP 或用户未开启任何效果器时，原样字节直通（Bit-exact Bypass），杜绝无谓的整型↔浮点往返失真
-        if (hook == null || !hook.hasActiveEffects()) {
+        if (hook == null) {
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
             return
+        }
+        // 若原生 DSP 引擎被本地停播异步释放，先自动重建并恢复均衡器参数，防止 hasActiveEffects() 永久返回 false 导致直通死锁
+        if (!hook.isEngineReady() && inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount > 0) {
+            runCatching {
+                hook.onConfigure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+            }.onFailure { err ->
+                AppLogger.w(TAG, "lazy reconfigure DSP hook failed: ${err.message}")
+            }
+        }
+        // 用户未开启任何效果器时，原样字节直通（Bit-exact Bypass），杜绝无谓的整型↔浮点往返失真
+        if (!hook.hasActiveEffects()) {
+            val out = replaceOutputBuffer(remaining)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+        if (!loggedActiveFrameForConfig) {
+            loggedActiveFrameForConfig = true
+            AppLogger.i(
+                TAG,
+                "DSP active processing started: sr=${inputAudioFormat.sampleRate}, " +
+                    "ch=${inputAudioFormat.channelCount}, enc=${inputAudioFormat.encoding}"
+            )
         }
 
         val encoding = inputAudioFormat.encoding

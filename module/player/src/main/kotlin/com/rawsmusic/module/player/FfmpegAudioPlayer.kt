@@ -1426,13 +1426,16 @@ class FfmpegAudioPlayer(private val context: Context) {
     private val externalDspLock = Any()
     private var externalDspDoubleScratch = DoubleArray(0)
 
+    /** 当前外部桥接所依赖的原生 DSP 引擎是否已初始化可用。 */
+    fun isExternalDspReady(): Boolean = playbackDspProcessor.engine?.isInitialized() == true
+
     /**
      * 供外部解码器（Media3 ExoPlayer）在采样率/声道数就绪时初始化或重配原生 DSP 引擎。
      */
     fun configureExternalDsp(sampleRate: Int, channels: Int) {
         if (sampleRate <= 0 || channels <= 0) return
         synchronized(externalDspLock) {
-            if (playbackDspProcessor.engine != null &&
+            if (playbackDspProcessor.engine?.isInitialized() == true &&
                 externalDspSampleRate == sampleRate &&
                 externalDspChannels == channels
             ) {

@@ -634,7 +634,8 @@ class PlaylistStore private constructor(private val context: Context) {
                     dao.deleteSongs(favorite.id, matchedKeys.toList())
                 } else {
                     if (duplicateKeys.isNotEmpty()) dao.deleteSongs(favorite.id, duplicateKeys.toList())
-                    dao.insertSongs(listOf(songs.last().toEntity(favorite.id, favorite.songs.size)))
+                    val nextSortOrder = dao.maxSortOrderForPlaylist(favorite.id) + 1
+                    dao.insertSongs(listOf(songs.last().toEntity(favorite.id, nextSortOrder)))
                 }
                 dao.touchPlaylist(favorite.id, now)
             }
@@ -913,10 +914,13 @@ class PlaylistStore private constructor(private val context: Context) {
             if (additions.isEmpty()) return@withLock emptySet<String>()
 
             val now = System.currentTimeMillis()
-            dao.insertSongs(additions.mapIndexed { index, song ->
-                song.toEntity(playlistId, playlist.songs.size + index)
-            })
-            dao.touchPlaylist(playlistId, now)
+            MusicDatabase.getInstance(context).withTransaction {
+                val startSortOrder = dao.maxSortOrderForPlaylist(playlistId) + 1
+                dao.insertSongs(additions.mapIndexed { index, song ->
+                    song.toEntity(playlistId, startSortOrder + index)
+                })
+                dao.touchPlaylist(playlistId, now)
+            }
             _playlists.value = _playlists.value.map { current ->
                 if (current.id == playlistId) {
                     current.copy(songs = current.songs + additions, updatedAt = now)
@@ -1855,8 +1859,11 @@ class PlaylistStore private constructor(private val context: Context) {
             if (disliked.songs.any { isIdenticalPlaylistSong(it, songRow) }) return@withLock
             val finalSongs = disliked.songs + songRow
             val now = System.currentTimeMillis()
-            dao.insertSongs(listOf(songRow.toEntity(disliked.id, disliked.songs.size)))
-            dao.touchPlaylist(disliked.id, now)
+            MusicDatabase.getInstance(context).withTransaction {
+                val nextSortOrder = dao.maxSortOrderForPlaylist(disliked.id) + 1
+                dao.insertSongs(listOf(songRow.toEntity(disliked.id, nextSortOrder)))
+                dao.touchPlaylist(disliked.id, now)
+            }
             val updated = disliked.copy(songs = finalSongs, updatedAt = now)
             _playlists.value = _playlists.value.map { if (it.id == disliked.id) updated else it }
         }

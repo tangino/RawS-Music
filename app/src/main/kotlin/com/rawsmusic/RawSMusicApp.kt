@@ -46,6 +46,7 @@ class RawSMusicApp : Application() {
         DataModule.init(this)
         com.rawsmusic.module.online.playback.OnlineAudioSourceResolver.init(this)
         com.rawsmusic.module.online.sync.OnlineArtworkResolver.install(this)
+        com.rawsmusic.poweramp.PowerampGuessLikeSyncManager.install(this)
         BitmapProvider.localOnlineFallbackDelegate = object : BitmapProvider.LocalArtworkOnlineFallbackDelegate {
             override fun lookupCachedOnlineCoverUrl(audioPath: String): String? =
                 com.rawsmusic.module.online.sync.OnlineArtworkResolver.lookupCachedOnlineCoverForLocalPath(audioPath)

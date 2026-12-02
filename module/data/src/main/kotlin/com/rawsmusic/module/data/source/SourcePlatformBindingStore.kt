@@ -56,13 +56,91 @@ object SourcePlatformBindingStore {
         BindableSourcePlatform(id = "mg", displayName = "咪咕音乐"),
     )
 
-    private val artistSplitRegex = Regex("\\s*[/、,&×;；]+\\s*")
+    private val artistSplitRegex = Regex("\\s*(?:[/\\\\、,，&×;；|+]+|\\b(?:feat\\.?|ft\\.?)(?=\\s|$))\\s*", RegexOption.IGNORE_CASE)
+    private val bracketContentRegex = Regex("[（(]([^()（）]+)[）)]")
     private val multiSpaceRegex = Regex("\\s+")
+
+    /** 常用华语歌手/曲目繁简高频字兜底表（覆盖 JVM 单测与低版本 Android 无 ICU Transliterator 场景）。 */
+    private val traditionalToSimplifiedFallback: Map<Char, Char> = mapOf(
+        '詠' to '咏', '陳' to '陈', '倫' to '伦', '張' to '张', '學' to '学',
+        '鄧' to '邓', '國' to '国', '榮' to '荣', '憶' to '忆', '蓮' to '莲',
+        '劉' to '刘', '華' to '华', '孫' to '孙', '楊' to '杨', '謝' to '谢',
+        '鋒' to '锋', '譚' to '谭', '麟' to '麟', '葉' to '叶', '蒨' to '倩',
+        '蘇' to '苏', '綠' to '绿', '傑' to '杰', '盧' to '卢', '廣' to '广',
+        '許' to '许', '謙' to '谦', '榮' to '荣', '趙' to '赵', '傳' to '传',
+        '齊' to '齐', '鄭' to '郑', '秀' to '秀', '黃' to '黄', '貫' to '贯',
+        '駒' to '驹', '萬' to '万', '麗' to '丽', '愛' to '爱', '夢' to '梦',
+        '風' to '风', '雲' to '云', '雨' to '雨', '淚' to '泪', '歡' to '欢',
+        '樂' to '乐', '聲' to '声', '聽' to '听', '說' to '说', '話' to '话',
+        '時' to '时', '間' to '间', '過' to '过', '這' to '这', '個' to '个',
+        '來' to '来', '還' to '还', '點' to '点', '開' to '开', '關' to '关',
+        '門' to '门', '問' to '问', '題' to '题', '無' to '无', '與' to '与',
+        '為' to '为', '對' to '对', '錯' to '错', '誰' to '谁', '讓' to '让',
+        '給' to '给', '邊' to '边', '遠' to '远', '離' to '离', '別' to '别',
+        '戀' to '恋', '傷' to '伤', '痛' to '痛', '飛' to '飞', '鳥' to '鸟',
+        '魚' to '鱼', '龍' to '龙', '馬' to '马', '車' to '车', '東' to '东',
+        '書' to '书', '畫' to '画', '詩' to '诗', '詞' to '词', '歌' to '歌',
+        '曲' to '曲', '舊' to '旧', '新' to '新', '鮮' to '鲜', '紅' to '红',
+        '藍' to '蓝', '黑' to '黑', '白' to '白', '夜' to '夜', '星' to '星',
+        '陽' to '阳', '陰' to '阴', '晴' to '晴', '霧' to '雾', '電' to '电',
+        '影' to '影', '劇' to '剧', '戲' to '戏', '場' to '场', '燈' to '灯',
+        '火' to '火', '煙' to '烟', '酒' to '酒', '歲' to '岁', '年' to '年',
+        '雙' to '双', '單' to '单', '獨' to '独', '孤' to '孤', '寂' to '寂',
+        '寞' to '寞', '溫' to '温', '柔' to '柔', '輕' to '轻', '重' to '重',
+        '長' to '长', '短' to '短', '頭' to '头', '髮' to '发', '臉' to '脸',
+        '眼' to '眼', '睛' to '睛', '心' to '心', '靈' to '灵', '魂' to '魂',
+        '體' to '体', '氣' to '气', '機' to '机', '會' to '会', '見' to '见',
+        '親' to '亲', '覺' to '觉', '記' to '记', '忘' to '忘', '懷' to '怀',
+        '念' to '念', '願' to '愿', '望' to '望', '實' to '实', '現' to '现',
+        '發' to '发', '覺' to '觉', '變' to '变', '轉' to '转', '動' to '动',
+        '靜' to '静', '響' to '响', '終' to '终', '結' to '结', '續' to '续',
+        '線' to '线', '網' to '网', '絡' to '络', '銀' to '银', '鐵' to '铁',
+        '鐘' to '钟', '鋼' to '钢', '琴' to '琴', '節' to '节', '奏' to '奏',
+    )
+
+    private val icuTraditionalToSimplified: Any? by lazy {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                val clazz = Class.forName("android.icu.text.Transliterator")
+                val getInstance = clazz.getMethod("getInstance", String::class.java)
+                getInstance.invoke(null, "Traditional-Simplified")
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    private val icuTransliterateMethod by lazy {
+        icuTraditionalToSimplified?.let { instance ->
+            runCatching {
+                instance.javaClass.getMethod("transliterate", String::class.java)
+            }.getOrNull()
+        }
+    }
 
     private val changeListeners = CopyOnWriteArrayList<() -> Unit>()
 
+    @Volatile
+    private var loadedFromPrefs = false
+
     private val mutableBindings = MutableStateFlow(loadFromPreferences())
-    val bindings: StateFlow<SourcePlatformBindingsSnapshot> = mutableBindings.asStateFlow()
+    val bindings: StateFlow<SourcePlatformBindingsSnapshot>
+        get() {
+            ensureLoadedFromPreferences()
+            return mutableBindings.asStateFlow()
+        }
+
+    /** 防止进程极早期（MMKV 初始化前）首次访问读到空快照后不再补载。 */
+    private fun ensureLoadedFromPreferences() {
+        if (loadedFromPrefs) return
+        synchronized(this) {
+            if (loadedFromPrefs) return
+            val loaded = loadFromPreferences()
+            if (loadedFromPrefs && (loaded.artistBindings.isNotEmpty() || loaded.songBindings.isNotEmpty())) {
+                mutableBindings.value = loaded
+            }
+        }
+    }
 
     fun addOnChangedListener(listener: () -> Unit) {
         if (!changeListeners.contains(listener)) {
@@ -166,27 +244,45 @@ object SourcePlatformBindingStore {
 
     /** 查询指定单曲是否直接绑定了寻源平台（不含歌手继承）。 */
     fun findSongBinding(title: String, artist: String): SongPlatformBinding? {
+        ensureLoadedFromPreferences()
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return null
         val snapshot = mutableBindings.value
+        if (snapshot.songBindings.isEmpty()) return null
         val exactKey = songMatchKey(cleanTitle, artist)
         snapshot.songBindings.firstOrNull { songMatchKey(it.title, it.artist) == exactKey }?.let { return it }
+        // 兼容歌名一致且歌手名带括号别名/联合歌手/繁简体差异的场景
+        val targetTitleKeys = extractCandidateKeys(cleanTitle)
+        val targetArtistKeys = extractArtistCandidateKeys(artist)
+        if (targetTitleKeys.isNotEmpty() && targetArtistKeys.isNotEmpty()) {
+            snapshot.songBindings.firstOrNull { binding ->
+                binding.artist.isNotBlank() &&
+                    extractCandidateKeys(binding.title).any { it in targetTitleKeys } &&
+                    extractArtistCandidateKeys(binding.artist).any { it in targetArtistKeys }
+            }?.let { return it }
+        }
         // 若单曲绑定时未填歌手，则允许仅按歌名命中
         val titleOnlyKey = songMatchKey(cleanTitle, "")
-        return snapshot.songBindings.firstOrNull { songMatchKey(it.title, it.artist) == titleOnlyKey }
+        snapshot.songBindings.firstOrNull { songMatchKey(it.title, it.artist) == titleOnlyKey }?.let { return it }
+        return snapshot.songBindings.firstOrNull { binding ->
+            binding.artist.isBlank() && extractCandidateKeys(binding.title).any { it in targetTitleKeys }
+        }
     }
 
-    /** 查询指定歌手串命中的歌手绑定规则（支持联合歌手拆分匹配）。 */
+    /** 查询指定歌手串命中的歌手绑定规则（支持联合歌手拆分、括号别名剥离与繁简归一化匹配）。 */
     fun findArtistBinding(artist: String): ArtistPlatformBinding? {
+        ensureLoadedFromPreferences()
         val cleanArtist = artist.trim()
         if (cleanArtist.isEmpty()) return null
         val snapshot = mutableBindings.value
         if (snapshot.artistBindings.isEmpty()) return null
         val fullKey = normalizeKey(cleanArtist)
         snapshot.artistBindings.firstOrNull { normalizeKey(it.artist) == fullKey }?.let { return it }
-        val individualKeys = splitArtistNames(cleanArtist).map { normalizeKey(it) }.toSet()
-        if (individualKeys.isEmpty()) return null
-        return snapshot.artistBindings.firstOrNull { normalizeKey(it.artist) in individualKeys }
+        val candidateKeys = extractArtistCandidateKeys(cleanArtist)
+        if (candidateKeys.isEmpty()) return null
+        return snapshot.artistBindings.firstOrNull { binding ->
+            extractArtistCandidateKeys(binding.artist).any { it in candidateKeys }
+        }
     }
 
     /**
@@ -296,7 +392,9 @@ object SourcePlatformBindingStore {
     }
 
     private fun loadFromPreferences(): SourcePlatformBindingsSnapshot = runCatching {
-        decodeSnapshot(AppPreferences.Source.platformBindingsJson)
+        val raw = AppPreferences.Source.platformBindingsJson
+        loadedFromPrefs = true
+        decodeSnapshot(raw)
     }.getOrDefault(SourcePlatformBindingsSnapshot())
 
     private fun sanitizeArtists(list: List<ArtistPlatformBinding>): List<ArtistPlatformBinding> {
@@ -330,8 +428,60 @@ object SourcePlatformBindingStore {
         return map.values.sortedByDescending { it.updatedAtMs }
     }
 
-    private fun normalizeKey(raw: String): String =
-        raw.trim().lowercase(Locale.ROOT).replace(multiSpaceRegex, " ")
+    private fun normalizeKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val simplified = toSimplifiedChinese(trimmed)
+        return simplified.lowercase(Locale.ROOT).replace(multiSpaceRegex, " ")
+    }
+
+    /** 提取文本的规范化匹配键集合（含原文本、去括号主名与括号内别名）。 */
+    private fun extractCandidateKeys(raw: String): Set<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val keys = LinkedHashSet<String>()
+        normalizeKey(trimmed).takeIf { it.isNotEmpty() }?.let { keys.add(it) }
+        val withoutBracket = bracketContentRegex.replace(trimmed, " ").trim()
+        normalizeKey(withoutBracket).takeIf { it.isNotEmpty() }?.let { keys.add(it) }
+        bracketContentRegex.findAll(trimmed).forEach { match ->
+            val inner = match.groupValues.getOrNull(1).orEmpty().trim()
+            normalizeKey(inner).takeIf { it.isNotEmpty() }?.let { keys.add(it) }
+        }
+        return keys
+    }
+
+    /** 提取联合歌手串的全部候选键（先拆分多歌手，再为每个歌手提取原名/去括号主名/括号别名）。 */
+    private fun extractArtistCandidateKeys(artist: String): Set<String> {
+        val trimmed = artist.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val keys = LinkedHashSet<String>()
+        keys.addAll(extractCandidateKeys(trimmed))
+        splitArtistNames(trimmed).forEach { part ->
+            keys.addAll(extractCandidateKeys(part))
+        }
+        return keys
+    }
+
+    private fun toSimplifiedChinese(text: String): String {
+        val icuInstance = icuTraditionalToSimplified
+        val method = icuTransliterateMethod
+        if (icuInstance != null && method != null) {
+            val converted = runCatching { method.invoke(icuInstance, text) as? String }.getOrNull()
+            if (!converted.isNullOrEmpty()) return converted
+        }
+        var changed = false
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            val mapped = traditionalToSimplifiedFallback[ch]
+            if (mapped != null) {
+                sb.append(mapped)
+                changed = true
+            } else {
+                sb.append(ch)
+            }
+        }
+        return if (changed) sb.toString() else text
+    }
 
     private fun songMatchKey(title: String, artist: String): String {
         val normTitle = normalizeKey(title)

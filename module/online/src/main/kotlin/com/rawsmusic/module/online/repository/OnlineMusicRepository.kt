@@ -31,6 +31,10 @@ class OnlineMusicRepository private constructor() {
         @Volatile
         private var instance: OnlineMusicRepository? = null
 
+        /** 当「猜你喜欢」成功拉取到新一批推荐歌曲时回调（供 Poweramp Track Provider 同步刷新）。 */
+        @Volatile
+        var onGuessLikeBatchLoaded: ((List<OnlineSongItem>) -> Unit)? = null
+
         fun getInstance(): OnlineMusicRepository {
             return instance ?: synchronized(this) {
                 instance ?: OnlineMusicRepository().also { instance = it }
@@ -232,6 +236,9 @@ class OnlineMusicRepository private constructor() {
 
             // 再次确认本批次展示结果均已落盘曝光
             GuessLikeOptimizer.recordSongsExposed(collected)
+            if (collected.isNotEmpty()) {
+                runCatching { onGuessLikeBatchLoaded?.invoke(collected) }
+            }
             collected
         }
     }

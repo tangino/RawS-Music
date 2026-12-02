@@ -705,7 +705,10 @@ object MusicSourcePlaybackController {
         }
 
         // 3. 对齐 OrBitPlayer 核心机制：检查本地磁盘是否已存在有效缓存文件 (0ms 秒开起播)
-        val cachedHit = OnlineAudioFileCache.findValidCachedFile(
+        // 若该曲目命中了用户显式绑定的寻源平台，则跳过未按平台隔离的旧本地缓存，确保严格走绑定平台寻源
+        val explicitBoundPlatform = com.rawsmusic.module.data.source.SourcePlatformBindingStore
+            .resolveBoundPlatformId(item.title, item.artists.joinToString("/"))
+        val cachedHit = if (explicitBoundPlatform != null) null else OnlineAudioFileCache.findValidCachedFile(
             context = context,
             item = item,
             preferredQuality = targetPreferredQuality,
@@ -910,8 +913,10 @@ object MusicSourcePlaybackController {
                 "nextIndex=$nextIndex nextTitle=${nextItem.title} nextSourceId=${nextItem.sourceId}"
         )
 
-        // 若下一首在本地磁盘已拥有有效缓存，直接装载到 preloadedResolvedMap 并跳过网络预热
-        val nextCached = OnlineAudioFileCache.findValidCachedFile(context, nextItem)
+        // 若下一首在本地磁盘已拥有有效缓存且未配置显式寻源平台绑定，直接装载到 preloadedResolvedMap 并跳过网络预热
+        val nextBoundPlatform = com.rawsmusic.module.data.source.SourcePlatformBindingStore
+            .resolveBoundPlatformId(nextItem.title, nextItem.artists.joinToString("/"))
+        val nextCached = if (nextBoundPlatform != null) null else OnlineAudioFileCache.findValidCachedFile(context, nextItem)
         if (nextCached != null) {
             val (cachedFile, cachedQuality) = nextCached
             val origPlatform = resolvePlatformDisplayName(nextItem.sourceId)
@@ -1379,7 +1384,10 @@ object MusicSourcePlaybackController {
                 userAgent = source.userAgent,
             )
             val mediaSourceFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
-            // 挂载高精度 32-bit Float AudioProcessor，单次直连 RawS 原生 NativeDSPEngine（避免 16-bit 截断与叠跑失真）
+            // 挂载高精度 32-bit Float AudioProcessor，单次直连 RawS 原生 NativeDSPEngine（避免 16-bit 截断与叠跑失真）。
+            // 注意：Media3 DefaultAudioSink 在 enableFloatOutput=true 且输入为高解析度 PCM（24/32-bit/Float，如 FLAC 无损）时，
+            // 会硬编码走 toFloatPcmAvailableAudioProcessors 并完全跳过 audioProcessorChain，导致所有均衡器与 DSP 失效；
+            // 因此此处必须强制关闭 enableFloatOutput，保证 OnlineMedia3DspAudioProcessor 对全部网络音质 100% 生效。
             val renderersFactory = object : DefaultRenderersFactory(context) {
                 override fun buildAudioSink(
                     context: Context,
@@ -1388,7 +1396,7 @@ object MusicSourcePlaybackController {
                 ): AudioSink {
                     return DefaultAudioSink.Builder(context)
                         .setAudioProcessors(arrayOf(OnlineMedia3DspAudioProcessor { externalPcmDspHook }))
-                        .setEnableFloatOutput(true)
+                        .setEnableFloatOutput(false)
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                         .build()
                 }

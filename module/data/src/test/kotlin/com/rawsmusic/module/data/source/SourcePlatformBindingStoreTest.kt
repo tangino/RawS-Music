@@ -54,4 +54,32 @@ class SourcePlatformBindingStoreTest {
         assertEquals(1, decoded.songBindings.size)
         assertEquals("kg", decoded.songBindings[0].platformId)
     }
+
+    @Test
+    fun `artist binding matches bracket alias traditional chinese and extra separators`() {
+        SourcePlatformBindingStore.bindArtist("梁咏琪", "wy")
+        SourcePlatformBindingStore.bindArtist("陈奕迅 (Eason Chan)", "tx")
+
+        // 括号英文别名、繁简体、中文逗号、feat. 分隔符均应准确命中
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("新鲜", "梁咏琪 (Gigi Leung)"),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("短发", "梁詠琪"),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("合唱", "郑伊健，梁咏琪"),
+        )
+        assertEquals(
+            "tx",
+            SourcePlatformBindingStore.resolveBoundPlatformId("浮夸", "陳奕迅"),
+        )
+        assertEquals(
+            "tx",
+            SourcePlatformBindingStore.resolveBoundPlatformId("因为爱情", "王菲 feat. Eason Chan"),
+        )
+    }
 }

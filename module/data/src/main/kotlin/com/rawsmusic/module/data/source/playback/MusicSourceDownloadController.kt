@@ -403,6 +403,13 @@ object MusicSourceDownloadController {
         val artist = task.item.artists.joinToString(" & ")
         val durationMs = task.item.durationMs
 
+        val boundPlatformId = com.rawsmusic.module.data.source.SourcePlatformBindingStore
+            .resolveBoundPlatformId(title = title, artist = task.item.artists.joinToString("/"))
+        if (boundPlatformId != null && boundPlatformId != "kw") {
+            AppLogger.i("MusicSourceDownload", "KW_ENGINE: Skipped due to bound platform=$boundPlatformId for '$title' - '$artist'")
+            return false
+        }
+
         AppLogger.i("MusicSourceDownload", "KW_ENGINE: Matching best song for '$title' - '$artist' (duration=${durationMs}ms)")
         val match = KuwoCarAudioEngine.matchBestSong(title, artist, durationMs) ?: run {
             AppLogger.w("MusicSourceDownload", "KW_ENGINE: No match found for '$title' - '$artist'")

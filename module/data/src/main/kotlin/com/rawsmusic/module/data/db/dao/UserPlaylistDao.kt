@@ -19,6 +19,10 @@ interface UserPlaylistDao {
     @Query("SELECT COUNT(*) FROM user_playlists")
     suspend fun countPlaylists(): Int
 
+    /** 查询指定歌单当前最大 sort_order（空歌单返回 -1），用于追加新曲目时避免与历史删除留下的空洞序号冲突。 */
+    @Query("SELECT COALESCE(MAX(sort_order), -1) FROM user_playlist_songs WHERE playlist_id = :playlistId")
+    suspend fun maxSortOrderForPlaylist(playlistId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylist(playlist: UserPlaylistEntity)
 

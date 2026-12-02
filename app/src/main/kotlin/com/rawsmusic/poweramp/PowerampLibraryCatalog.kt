@@ -44,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object PowerampLibraryCatalog {
 
     private const val TAG = "PowerampProvider"
-    private const val CACHE_TTL_MS = 15_000L
+    private const val CACHE_TTL_MS = 2_000L
     private const val ONLINE_DETAIL_TIMEOUT_MS = 12_000L
     private const val RESOLVE_URL_TIMEOUT_MS = 15_000L
 
@@ -53,18 +53,22 @@ internal object PowerampLibraryCatalog {
     const val DOC_DIR_PLAYLISTS = "dir:playlists"
     const val DOC_DIR_USER_PLAYLISTS = "dir:user_playlists"
     const val DOC_DIR_ONLINE_FAVORITES = "dir:online_favorites"
+    const val DOC_DIR_GUESS_LIKE = "dir:guess_like"
 
     const val PREFIX_USER_PLAYLIST = "uplaylist:"
     const val PREFIX_ONLINE_PLAYLIST = "oplaylist:"
     const val PREFIX_USER_TRACK = "utrack:"
     const val PREFIX_ONLINE_TRACK = "otrack:"
+    const val PREFIX_GUESS_LIKE_TRACK = "gltrack:"
     const val PREFIX_USER_M3U = "m3u:user:"
     const val PREFIX_ONLINE_M3U = "m3u:online:"
+    const val DOC_M3U_GUESS_LIKE = "m3u:guess_like.m3u8"
     const val SUFFIX_M3U8 = ".m3u8"
 
     const val DISPLAY_DIR_PLAYLISTS = "Playlists"
     const val DISPLAY_DIR_USER_PLAYLISTS = "歌单"
     const val DISPLAY_DIR_ONLINE_FAVORITES = "网络歌单"
+    const val DISPLAY_DIR_GUESS_LIKE = "猜你喜欢"
 
     enum class TrackSourceKind {
         LOCAL_FILE,
@@ -81,10 +85,16 @@ internal object PowerampLibraryCatalog {
         val coverUrlOrPath: String,
         val lastModifiedMs: Long,
         val isOnlineFavorite: Boolean,
+        val isGuessLike: Boolean = false,
+        val trackCount: Int = 0,
         val userPlaylistId: String? = null,
         val onlinePlatform: OnlinePlatform? = null,
         val onlineRemoteId: String? = null,
-    )
+    ) {
+        /** 估算 `.m3u8` 字节大小（非零且随曲目数变化），辅助 Poweramp 增量扫描识别歌单变更。 */
+        val estimatedM3uSizeBytes: Long
+            get() = (trackCount.coerceAtLeast(1) * 64L)
+    }
 
     data class CatalogTrack(
         val documentId: String,
@@ -130,7 +140,7 @@ internal object PowerampLibraryCatalog {
     private val onlinePlaylistTracksCache = ConcurrentHashMap<String, Pair<Long, List<OnlineSongItem>>>()
     private val snapshotLock = Any()
 
-    /** 清空内存缓存（收到 Poweramp CALL_RESCAN 时触发）。 */
+    /** 清空内存缓存（收到 Poweramp CALL_RESCAN 或歌单变更时触发）。 */
     fun invalidateCache() {
         synchronized(snapshotLock) {
             snapshotCachedAtMs = 0L
@@ -168,10 +178,18 @@ internal object PowerampLibraryCatalog {
         ensureSnapshotLoaded(context)
         val songsById = cachedUserSongsByPlaylist
         return cachedUserPlaylists.map { entity ->
-            val firstCover = songsById[entity.playlistId]
-                ?.firstOrNull { it.albumArtPath.isNotBlank() }
+            val playlistSongs = songsById[entity.playlistId].orEmpty()
+            val firstCover = playlistSongs
+                .firstOrNull { it.albumArtPath.isNotBlank() }
                 ?.albumArtPath
                 .orEmpty()
+            val latestSongAddedAt = playlistSongs.maxOfOrNull { it.addedAt } ?: 0L
+            val effectiveLastModified = maxOf(
+                entity.updatedAt,
+                entity.createdAt,
+                latestSongAddedAt,
+                1L,
+            )
             val safeFolder = sanitizeDisplaySegment(entity.name, fallback = "歌单_${entity.playlistId.take(6)}")
             CatalogPlaylist(
                 documentId = "$PREFIX_USER_PLAYLIST${entity.playlistId}",
@@ -180,8 +198,9 @@ internal object PowerampLibraryCatalog {
                 m3uDisplayName = "$safeFolder$SUFFIX_M3U8",
                 title = entity.name,
                 coverUrlOrPath = firstCover,
-                lastModifiedMs = entity.updatedAt.takeIf { it > 0L } ?: entity.createdAt.takeIf { it > 0L } ?: 1L,
+                lastModifiedMs = effectiveLastModified,
                 isOnlineFavorite = false,
+                trackCount = playlistSongs.size,
                 userPlaylistId = entity.playlistId,
             )
         }
@@ -208,12 +227,32 @@ internal object PowerampLibraryCatalog {
         }
     }
 
+    fun getGuessLikePlaylist(): CatalogPlaylist {
+        val batch = PowerampGuessLikeSyncManager.loadCachedBatch()
+        val firstCover = batch.songs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl.orEmpty()
+        return CatalogPlaylist(
+            documentId = DOC_DIR_GUESS_LIKE,
+            m3uDocumentId = DOC_M3U_GUESS_LIKE,
+            folderDisplayName = DISPLAY_DIR_GUESS_LIKE,
+            m3uDisplayName = "$DISPLAY_DIR_GUESS_LIKE$SUFFIX_M3U8",
+            title = DISPLAY_DIR_GUESS_LIKE,
+            coverUrlOrPath = firstCover,
+            lastModifiedMs = batch.updatedAtMs.coerceAtLeast(1L),
+            isOnlineFavorite = false,
+            isGuessLike = true,
+            trackCount = batch.songs.size,
+        )
+    }
+
     fun getAllPlaylists(context: Context): List<CatalogPlaylist> {
-        return getUserPlaylists(context) + getOnlineFavoritePlaylists(context)
+        return listOf(getGuessLikePlaylist()) + getUserPlaylists(context) + getOnlineFavoritePlaylists(context)
     }
 
     fun findPlaylistByDocumentId(context: Context, documentId: String): CatalogPlaylist? {
         return when {
+            documentId == DOC_DIR_GUESS_LIKE || documentId == DOC_M3U_GUESS_LIKE -> {
+                getGuessLikePlaylist()
+            }
             documentId.startsWith(PREFIX_USER_PLAYLIST) -> {
                 getUserPlaylists(context).firstOrNull { it.documentId == documentId }
             }
@@ -231,34 +270,55 @@ internal object PowerampLibraryCatalog {
     }
 
     fun getTracksForPlaylist(context: Context, playlist: CatalogPlaylist): List<CatalogTrack> {
-        val rawTracks = if (!playlist.isOnlineFavorite) {
-            val playlistId = playlist.userPlaylistId ?: return emptyList()
-            ensureSnapshotLoaded(context)
-            val entries = cachedUserSongsByPlaylist[playlistId].orEmpty()
-            entries.mapIndexed { index, entity ->
-                buildUserTrack(
-                    playlist = playlist,
-                    entity = entity,
-                    index = index,
-                )
+        return when {
+            playlist.isGuessLike -> {
+                val batch = PowerampGuessLikeSyncManager.getOrLoadBatch(context, allowNetworkIfEmpty = true)
+                val updatedPlaylist = playlist.copy(lastModifiedMs = batch.updatedAtMs.coerceAtLeast(1L))
+                batch.songs.mapIndexed { index, item ->
+                    buildGuessLikeTrack(
+                        playlist = updatedPlaylist,
+                        item = item,
+                        index = index,
+                    )
+                }
             }
-        } else {
-            val platform = playlist.onlinePlatform ?: return emptyList()
-            val remoteId = playlist.onlineRemoteId ?: return emptyList()
-            val songs = loadOnlineFavoriteSongs(platform, remoteId)
-            songs.mapIndexed { index, item ->
-                buildOnlineTrack(
-                    playlist = playlist,
-                    item = item,
-                    index = index,
-                )
+            !playlist.isOnlineFavorite -> {
+                val playlistId = playlist.userPlaylistId ?: return emptyList()
+                ensureSnapshotLoaded(context)
+                val entries = cachedUserSongsByPlaylist[playlistId].orEmpty()
+                entries.mapIndexed { index, entity ->
+                    buildUserTrack(
+                        playlist = playlist,
+                        entity = entity,
+                        index = index,
+                    )
+                }
+            }
+            else -> {
+                val platform = playlist.onlinePlatform ?: return emptyList()
+                val remoteId = playlist.onlineRemoteId ?: return emptyList()
+                val songs = loadOnlineFavoriteSongs(platform, remoteId)
+                songs.mapIndexed { index, item ->
+                    buildOnlineTrack(
+                        playlist = playlist,
+                        item = item,
+                        index = index,
+                    )
+                }
             }
         }
-        return deduplicateDisplayNames(rawTracks)
     }
 
     fun findTrackByDocumentId(context: Context, documentId: String): CatalogTrack? {
         return when {
+            documentId.startsWith(PREFIX_GUESS_LIKE_TRACK) -> {
+                val playlist = getGuessLikePlaylist()
+                val tracks = getTracksForPlaylist(context, playlist)
+                val token = documentId.substringAfterLast(':', "")
+                tracks.firstOrNull { it.documentId == documentId }
+                    ?: tracks.firstOrNull { it.documentId.endsWith(":$token") }
+                    ?: token.toIntOrNull()?.let { tracks.getOrNull(it) }
+            }
             documentId.startsWith(PREFIX_USER_TRACK) -> {
                 val rest = documentId.removePrefix(PREFIX_USER_TRACK)
                 val lastColon = rest.lastIndexOf(':')
@@ -402,7 +462,8 @@ internal object PowerampLibraryCatalog {
             documentId.startsWith(PREFIX_ONLINE_PLAYLIST) -> arrayOf(DOC_ROOT, DOC_DIR_ONLINE_FAVORITES)
             documentId == DOC_DIR_PLAYLISTS ||
                 documentId == DOC_DIR_USER_PLAYLISTS ||
-                documentId == DOC_DIR_ONLINE_FAVORITES -> arrayOf(DOC_ROOT)
+                documentId == DOC_DIR_ONLINE_FAVORITES ||
+                documentId == DOC_DIR_GUESS_LIKE -> arrayOf(DOC_ROOT)
             else -> null
         }
     }
@@ -411,6 +472,9 @@ internal object PowerampLibraryCatalog {
         return when (documentId) {
             DOC_ROOT, DOC_DIR_PLAYLISTS -> {
                 getAllPlaylists(context).maxOfOrNull { it.lastModifiedMs } ?: 1L
+            }
+            DOC_DIR_GUESS_LIKE -> {
+                getGuessLikePlaylist().lastModifiedMs
             }
             DOC_DIR_USER_PLAYLISTS -> {
                 getUserPlaylists(context).maxOfOrNull { it.lastModifiedMs } ?: 1L
@@ -514,6 +578,41 @@ internal object PowerampLibraryCatalog {
         )
     }
 
+    private fun buildGuessLikeTrack(
+        playlist: CatalogPlaylist,
+        item: OnlineSongItem,
+        index: Int,
+    ): CatalogTrack {
+        val ext = resolveExtension(rawPath = "", format = "", sourceKind = TrackSourceKind.ONLINE_DYNAMIC)
+        val mime = mimeTypeForExtension(ext)
+        val title = item.title.ifBlank { "Track ${index + 1}" }
+        val displayName = buildTrackDisplayName(index = index, title = title, artist = item.artist, ext = ext)
+        val stableTrackToken = stableTrackHash("${item.platform.id}:${item.id}")
+        return CatalogTrack(
+            // 使用与批次号无关的稳定 documentId：续批保留当前播放曲目时，Poweramp 重扫不会认为该文件被删除而中断播放
+            documentId = "$PREFIX_GUESS_LIKE_TRACK${item.platform.id}:$stableTrackToken",
+            parentDocumentId = playlist.documentId,
+            parentDisplayName = playlist.folderDisplayName,
+            displayName = displayName,
+            mimeType = mime,
+            title = title,
+            artist = item.artist,
+            album = resolveNonCollidingAlbum(item.album, title),
+            durationMs = item.durationMs.coerceAtLeast(1L),
+            sizeBytes = 0L,
+            sampleRate = 44_100,
+            bitRate = 320_000,
+            bitsPerSample = 16,
+            trackOrder = index + 1,
+            lastModifiedMs = playlist.lastModifiedMs,
+            coverUrlOrPath = item.coverUrl.orEmpty(),
+            sourceKind = TrackSourceKind.ONLINE_DYNAMIC,
+            rawPath = OnlineSourceMediaMapper.onlineSongKey(item),
+            onlinePlatformId = item.platform.id,
+            onlineSongId = item.id,
+        )
+    }
+
     private fun buildOnlineTrack(
         playlist: CatalogPlaylist,
         item: OnlineSongItem,
@@ -587,25 +686,6 @@ internal object PowerampLibraryCatalog {
     ): String {
         val fallback = "Track ${index + 1}"
         return sanitizeDisplaySegment(title, fallback = fallback).take(96)
-    }
-
-    /**
-     * 同一歌单下如出现完全同名的歌曲，仅为后续重名项追加 ` (2)` / ` (3)`，
-     * 既保持正常歌曲只显示纯歌名，又避免 `.m3u8` 按 `父目录/显示名` 映射时发生冲突。
-     */
-    internal fun deduplicateDisplayNames(tracks: List<CatalogTrack>): List<CatalogTrack> {
-        if (tracks.size <= 1) return tracks
-        val seenCounts = HashMap<String, Int>(tracks.size)
-        return tracks.map { track ->
-            val key = track.displayName.lowercase(Locale.ROOT)
-            val count = (seenCounts[key] ?: 0) + 1
-            seenCounts[key] = count
-            if (count == 1) {
-                track
-            } else {
-                track.copy(displayName = "${track.displayName} ($count)")
-            }
-        }
     }
 
     internal fun sanitizeDisplaySegment(raw: String, fallback: String): String {

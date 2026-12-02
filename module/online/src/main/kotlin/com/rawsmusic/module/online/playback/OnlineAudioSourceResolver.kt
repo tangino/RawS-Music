@@ -1207,6 +1207,9 @@ object OnlineAudioSourceResolver {
             val targetQuality = explicitQuality ?: AppPreferences.Source.preferredQuality
             val boundPlatform = resolveBoundPlatform(title, artist)
             val effectiveSkipKuwoCar = skipKuwoCarPrimary || (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO)
+            if (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO) {
+                AppLogger.i(TAG, "[KuwoCarPrimary] Skipped due to bound platform=${boundPlatform.displayName} for $title - $artist")
+            }
             // 0. 优先尝试酷我车载非加密直链（对齐 HotDownloader：支持多 RID + 全明文音质降级 + 逐条探活防版权提示音），未命中再沿用原有寻源策略
             if (!effectiveSkipKuwoCar && title.isNotBlank()) {
                 val kwResolved = runCatching {

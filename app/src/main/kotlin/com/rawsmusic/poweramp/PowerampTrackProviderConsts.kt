@@ -42,26 +42,66 @@ internal object PowerampTrackProviderConsts {
     const val EXTRA_ANCESTORS = "ancestors"
 
     const val POWERAMP_PACKAGE = "com.maxmpz.audioplayer"
+    const val POWERAMP_API_RECEIVER = "com.maxmpz.audioplayer.player.PowerampAPIReceiver"
     const val ACTION_SCAN_DIRS = "com.maxmpz.audioplayer.ACTION_SCAN_DIRS"
+    const val ACTION_TRACK_CHANGED = "com.maxmpz.audioplayer.TRACK_CHANGED"
+    const val ACTION_TRACK_CHANGED_EXPLICIT = "com.maxmpz.audioplayer.TRACK_CHANGED_EXPLICIT"
+    const val EXTRA_TRACK = "track"
     const val EXTRA_PATH = "path"
     const val EXTRA_FAST_SCAN = "fastScan"
 
     fun authority(context: Context): String = "${context.packageName}.poweramp.provider"
 
+    /** 通知系统 SAF / Poweramp 对应虚拟文档节点已变更。 */
+    fun notifyProviderDocumentsChanged(context: Context, documentIds: List<String>) {
+        val auth = authority(context)
+        val resolver = context.contentResolver
+        documentIds.forEach { docId ->
+            runCatching {
+                val docUri = android.provider.DocumentsContract.buildDocumentUri(auth, docId)
+                resolver.notifyChange(docUri, null)
+                val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUri(auth, docId)
+                resolver.notifyChange(childrenUri, null)
+            }
+        }
+    }
+
     /**
      * 主动通知 Poweramp 增量重扫本应用的 Track Provider。
-     * 注意：Android 8+ 仅当本应用或 Poweramp 位于前台时 Poweramp 才会接收此扫描指令。
+     * 优先投递给 Poweramp 导出的显式广播接收器 `PowerampAPIReceiver`（不受 Android 8+ 后台 startService 限制），
+     * 失败时再降级尝试 `startService`。
      */
-    fun requestPowerampRescan(context: Context, fastScan: Boolean = true) {
-        runCatching {
-            val intent = Intent(ACTION_SCAN_DIRS).apply {
-                setPackage(POWERAMP_PACKAGE)
-                putExtra(EXTRA_PATH, "@${authority(context)}/")
+    fun requestPowerampRescan(context: Context, fastScan: Boolean = true, subPath: String? = null) {
+        val cleanSubPath = subPath?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
+        val scanPath = if (cleanSubPath != null) {
+            "@${authority(context)}/$cleanSubPath"
+        } else {
+            "@${authority(context)}/"
+        }
+        val broadcastSent = runCatching {
+            val broadcastIntent = Intent(ACTION_SCAN_DIRS).apply {
+                setClassName(POWERAMP_PACKAGE, POWERAMP_API_RECEIVER)
+                putExtra(EXTRA_PATH, scanPath)
                 putExtra(EXTRA_FAST_SCAN, fastScan)
             }
-            context.startService(intent)
-        }.onFailure { error ->
-            AppLogger.d("PowerampProvider", "通知 Poweramp 重扫跳过/失败: ${error.message}")
+            context.sendBroadcast(broadcastIntent)
+            AppLogger.i("PowerampProvider", "已通过 PowerampAPIReceiver 通知 Poweramp 重扫 path=$scanPath fastScan=$fastScan")
+            true
+        }.getOrElse { error ->
+            AppLogger.w("PowerampProvider", "广播通知 Poweramp 重扫失败: ${error.message}")
+            false
+        }
+        if (!broadcastSent) {
+            runCatching {
+                val serviceIntent = Intent(ACTION_SCAN_DIRS).apply {
+                    setPackage(POWERAMP_PACKAGE)
+                    putExtra(EXTRA_PATH, scanPath)
+                    putExtra(EXTRA_FAST_SCAN, fastScan)
+                }
+                context.startService(serviceIntent)
+            }.onFailure { error ->
+                AppLogger.d("PowerampProvider", "服务方式通知 Poweramp 重扫跳过/失败: ${error.message}")
+            }
         }
     }
 }

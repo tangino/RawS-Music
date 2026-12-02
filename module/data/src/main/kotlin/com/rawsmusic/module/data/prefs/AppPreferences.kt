@@ -2493,6 +2493,21 @@ object AppPreferences {
         var platformBindingsJson: String
             get() = kv.decodeString("source_platform_bindings_json", "").orEmpty()
             set(value) { kv.encode("source_platform_bindings_json", value) }
+
+        /** Poweramp 猜你喜欢虚拟歌单最近批次 JSON 快照 */
+        var powerampGuessLikeSongsJson: String
+            get() = kv.decodeString("poweramp_guess_like_songs_json", "").orEmpty()
+            set(value) { kv.encode("poweramp_guess_like_songs_json", value) }
+
+        /** Poweramp 猜你喜欢虚拟歌单批次递增版本号 */
+        var powerampGuessLikeBatchVersion: Long
+            get() = kv.decodeLong("poweramp_guess_like_batch_version", 0L)
+            set(value) { kv.encode("poweramp_guess_like_batch_version", value) }
+
+        /** Poweramp 猜你喜欢虚拟歌单最近更新时间戳（毫秒） */
+        var powerampGuessLikeUpdatedAtMs: Long
+            get() = kv.decodeLong("poweramp_guess_like_updated_at_ms", 1L)
+            set(value) { kv.encode("poweramp_guess_like_updated_at_ms", value) }
     }
 
     object FloatingWindow {

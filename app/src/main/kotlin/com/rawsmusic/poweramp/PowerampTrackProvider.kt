@@ -82,8 +82,12 @@ class PowerampTrackProvider : DocumentsProvider() {
             when (parentDocumentId) {
                 PowerampLibraryCatalog.DOC_ROOT -> documentId != PowerampLibraryCatalog.DOC_ROOT
                 PowerampLibraryCatalog.DOC_DIR_PLAYLISTS -> {
-                    documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
+                    documentId == PowerampLibraryCatalog.DOC_M3U_GUESS_LIKE ||
+                        documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
                         documentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_M3U)
+                }
+                PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE -> {
+                    documentId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK)
                 }
                 PowerampLibraryCatalog.DOC_DIR_USER_PLAYLISTS -> {
                     documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) ||
@@ -154,6 +158,18 @@ class PowerampTrackProvider : DocumentsProvider() {
                         subdirFlag = PowerampTrackProviderConsts.FLAG_HAS_SUBDIRS,
                     )
                 }
+                docId == PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE -> {
+                    val guessLike = PowerampLibraryCatalog.getGuessLikePlaylist()
+                    fillFolderRow(
+                        cols = cols,
+                        row = cursor.newRow(),
+                        documentId = guessLike.documentId,
+                        displayName = guessLike.folderDisplayName,
+                        lastModifiedMs = guessLike.lastModifiedMs,
+                        hasThumb = false,
+                        subdirFlag = PowerampTrackProviderConsts.FLAG_NO_SUBDIRS,
+                    )
+                }
                 docId == PowerampLibraryCatalog.DOC_DIR_ONLINE_FAVORITES -> {
                     fillFolderRow(
                         cols = cols,
@@ -181,14 +197,16 @@ class PowerampTrackProvider : DocumentsProvider() {
                         )
                     }
                 }
-                docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
+                docId == PowerampLibraryCatalog.DOC_M3U_GUESS_LIKE ||
+                    docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
                     docId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_M3U) -> {
                     val playlist = PowerampLibraryCatalog.findPlaylistByDocumentId(ctx, docId)
                     if (playlist != null) {
                         fillPlaylistRow(cols, cursor.newRow(), playlist)
                     }
                 }
-                docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_TRACK) ||
+                docId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK) ||
+                    docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_TRACK) ||
                     docId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_TRACK) -> {
                     val track = PowerampLibraryCatalog.findTrackByDocumentId(ctx, docId)
                     if (track != null) {
@@ -224,6 +242,16 @@ class PowerampTrackProvider : DocumentsProvider() {
                             ctx,
                             PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
                         ),
+                        hasThumb = false,
+                        subdirFlag = PowerampTrackProviderConsts.FLAG_NO_SUBDIRS,
+                    )
+                    val guessLike = PowerampLibraryCatalog.getGuessLikePlaylist()
+                    fillFolderRow(
+                        cols = cols,
+                        row = cursor.newRow(),
+                        documentId = guessLike.documentId,
+                        displayName = guessLike.folderDisplayName,
+                        lastModifiedMs = guessLike.lastModifiedMs,
                         hasThumb = false,
                         subdirFlag = PowerampTrackProviderConsts.FLAG_NO_SUBDIRS,
                     )
@@ -287,7 +315,8 @@ class PowerampTrackProvider : DocumentsProvider() {
                         )
                     }
                 }
-                parentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) ||
+                parentId == PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE ||
+                    parentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) ||
                     parentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_PLAYLIST) -> {
                     val playlist = PowerampLibraryCatalog.findPlaylistByDocumentId(ctx, parentId)
                     if (playlist != null) {
@@ -314,7 +343,8 @@ class PowerampTrackProvider : DocumentsProvider() {
         val docId = documentId ?: throw FileNotFoundException("Null documentId")
         try {
             // 1. 虚拟 .m3u8 歌单文件：实时生成并写入临时缓存文件返回只读 FD
-            if (docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
+            if (docId == PowerampLibraryCatalog.DOC_M3U_GUESS_LIKE ||
+                docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
                 docId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_M3U)
             ) {
                 val playlist = PowerampLibraryCatalog.findPlaylistByDocumentId(ctx, docId)
@@ -341,6 +371,14 @@ class PowerampTrackProvider : DocumentsProvider() {
             // 3. 在线曲目 / WebDAV 曲目：通过 StorageManager.openProxyFileDescriptor 提供可 Seek 代理流，
             // 完全避开 Poweramp native HTTP 栈在 Android 16 上的 Scudo double-free 崩溃，
             // 同时由 OkHttp 透明处理防盗链头、重定向与非音频错误页拦截。
+            if (docId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK)) {
+                PowerampGuessLikeSyncManager.onGuessLikeTrackOpened(
+                    context = ctx,
+                    trackDocumentId = docId,
+                    trackOrder = track.trackOrder,
+                    title = track.title,
+                )
+            }
             AppLogger.i(TAG, "openDocument 代理拉流 title=${track.title} source=${track.sourceKind}")
             return PowerampProxyAudioOpener.openRemoteTrack(ctx, track, signal)
         } catch (e: FileNotFoundException) {
@@ -359,7 +397,8 @@ class PowerampTrackProvider : DocumentsProvider() {
         val ctx = context ?: throw FileNotFoundException("Context unavailable")
         val docId = documentId ?: throw FileNotFoundException("Null documentId")
         try {
-            val track = if (docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_TRACK) ||
+            val track = if (docId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK) ||
+                docId.startsWith(PowerampLibraryCatalog.PREFIX_USER_TRACK) ||
                 docId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_TRACK)
             ) {
                 PowerampLibraryCatalog.findTrackByDocumentId(ctx, docId)
@@ -519,6 +558,7 @@ class PowerampTrackProvider : DocumentsProvider() {
                 PowerampTrackProviderConsts.CALL_GET_URL -> handleGetUrl(arg)
                 PowerampTrackProviderConsts.CALL_RESCAN -> {
                     PowerampLibraryCatalog.invalidateCache()
+                    context?.let { PowerampGuessLikeSyncManager.maybeRefreshOnPowerampRescan(it) }
                     Bundle()
                 }
                 PowerampTrackProviderConsts.CALL_GET_DIR_METADATA -> handleGetDirMetadata(arg)
@@ -536,6 +576,14 @@ class PowerampTrackProvider : DocumentsProvider() {
         val uri = Uri.parse(arg)
         val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
         val track = PowerampLibraryCatalog.findTrackByDocumentId(ctx, documentId) ?: return null
+        if (documentId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK)) {
+            PowerampGuessLikeSyncManager.onGuessLikeTrackOpened(
+                context = ctx,
+                trackDocumentId = documentId,
+                trackOrder = track.trackOrder,
+                title = track.title,
+            )
+        }
         val resolved = PowerampLibraryCatalog.resolveDynamicUrl(ctx, track) ?: return null
         AppLogger.i(TAG, "CALL_GET_URL 兼容返回 title=${track.title} source=${track.sourceKind}")
         return Bundle().apply {
@@ -591,7 +639,7 @@ class PowerampTrackProvider : DocumentsProvider() {
         row.addIfRequested(cols, Document.COLUMN_MIME_TYPE, "audio/mpegurl")
         row.addIfRequested(cols, Document.COLUMN_DISPLAY_NAME, playlist.m3uDisplayName)
         row.addIfRequested(cols, Document.COLUMN_LAST_MODIFIED, playlist.lastModifiedMs.coerceAtLeast(1L) + TRACK_TRANSPORT_REVISION_OFFSET_MS)
-        row.addIfRequested(cols, Document.COLUMN_SIZE, 0L)
+        row.addIfRequested(cols, Document.COLUMN_SIZE, playlist.estimatedM3uSizeBytes)
         row.addIfRequested(cols, Document.COLUMN_FLAGS, 0)
     }
 
@@ -812,7 +860,7 @@ class PowerampTrackProvider : DocumentsProvider() {
         private const val COVER_HEAL_TIMEOUT_MS = 6_000L
         private const val WEBDAV_LYRIC_TIMEOUT_MS = 4_000L
         private const val LYRIC_FETCH_TIMEOUT_MS = 7_000L
-        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 9_000L
+        private const val TRACK_TRANSPORT_REVISION_OFFSET_MS = 14_000L
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
             Root.COLUMN_ROOT_ID,

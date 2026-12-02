@@ -378,25 +378,31 @@ class PlayerController private constructor(context: Context) {
 
     init {
         ffmpegPlayer.onDspEngineReinit = {
-            androidSpatialPlaybackController.restoreSettings()
-            audioEffectsSessionCoordinator.restoreSettings()
-            ensurePEQConnected()
-            ensureGraphicEQConnected()
-            ensureExperimentalGainConnected()
-            ensureLoudnessBalanceConnected()
-            ensureMonoBassConnected()
-            ensureMonoOutputConnected()
-            ensureDynamicEqConnected()
-            ensureMoogLadderConnected()
-            ensureCompressorConnected()
-            ensureBassBoostConnected()
-            ensureTrebleBoostConnected()
-            ensureSurround360Connected()
-            ensurePanoramic360Connected()
-            ensureReverbConnected()
-            ensureFftConvolverConnected()
-            ensureSpeakerOutputElasticityConnected()
-            restoreCrossfeedSettings()
+            // 各音效模块独立容错，避免单个模块在后台线程恢复失败时阻断 PEQ/GraphicEQ 重连
+            fun restoreStep(name: String, block: () -> Unit) {
+                runCatching(block).onFailure { err ->
+                    AppLogger.w(TAG, "DSP reinit step failed: $name (${err.message})", err)
+                }
+            }
+            restoreStep("androidSpatial") { androidSpatialPlaybackController.restoreSettings() }
+            restoreStep("audioEffectsSession") { audioEffectsSessionCoordinator.restoreSettings() }
+            restoreStep("peq") { ensurePEQConnected() }
+            restoreStep("graphicEq") { ensureGraphicEQConnected() }
+            restoreStep("experimentalGain") { ensureExperimentalGainConnected() }
+            restoreStep("loudnessBalance") { ensureLoudnessBalanceConnected() }
+            restoreStep("monoBass") { ensureMonoBassConnected() }
+            restoreStep("monoOutput") { ensureMonoOutputConnected() }
+            restoreStep("dynamicEq") { ensureDynamicEqConnected() }
+            restoreStep("moogLadder") { ensureMoogLadderConnected() }
+            restoreStep("compressor") { ensureCompressorConnected() }
+            restoreStep("bassBoost") { ensureBassBoostConnected() }
+            restoreStep("trebleBoost") { ensureTrebleBoostConnected() }
+            restoreStep("surround360") { ensureSurround360Connected() }
+            restoreStep("panoramic360") { ensurePanoramic360Connected() }
+            restoreStep("reverb") { ensureReverbConnected() }
+            restoreStep("fftConvolver") { ensureFftConvolverConnected() }
+            restoreStep("speakerOutputElasticity") { ensureSpeakerOutputElasticityConnected() }
+            restoreStep("crossfeed") { restoreCrossfeedSettings() }
         }
     }
 
@@ -1387,6 +1393,8 @@ class PlayerController private constructor(context: Context) {
             override fun onConfigure(sampleRate: Int, channels: Int) {
                 ffmpegPlayer.configureExternalDsp(sampleRate, channels)
             }
+
+            override fun isEngineReady(): Boolean = ffmpegPlayer.isExternalDspReady()
 
             override fun hasActiveEffects(): Boolean = ffmpegPlayer.hasActiveExternalDspEffects()
 
