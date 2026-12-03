@@ -14,9 +14,18 @@ enum class OnlinePlatform(val id: String, val displayName: String) {
     MIGU("migu", "咪咕音乐");
 
     companion object {
-        /** 宽松查找：兼容大小写与未知取值的兜底。 */
-        fun fromId(id: String?): OnlinePlatform? =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+        /** 宽松查找：兼容大小写、洛雪短码（wy/tx/kg/kw/mg）与常见平台别名。 */
+        fun fromId(id: String?): OnlinePlatform? {
+            val normalized = id?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            return when (normalized) {
+                "netease", "wy", "163", "cloudmusic" -> NETEASE
+                "qq", "tx", "qqmusic", "tencent" -> QQ
+                "kugou", "kg" -> KUGOU
+                "kuwo", "kw" -> KUWO
+                "migu", "mg" -> MIGU
+                else -> entries.firstOrNull { it.id.equals(normalized, ignoreCase = true) }
+            }
+        }
     }
 }
 

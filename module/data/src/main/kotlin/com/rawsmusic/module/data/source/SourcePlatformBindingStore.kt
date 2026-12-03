@@ -58,6 +58,8 @@ object SourcePlatformBindingStore {
 
     private val artistSplitRegex = Regex("\\s*(?:[/\\\\、,，&×;；|+]+|\\b(?:feat\\.?|ft\\.?)(?=\\s|$))\\s*", RegexOption.IGNORE_CASE)
     private val bracketContentRegex = Regex("[（(]([^()（）]+)[）)]")
+    private val audioExtSuffixRegex = Regex("\\.(?:mp3|flac|wav|m4a|aac|ogg|opus|ape|wma|dsf|dff)$", RegexOption.IGNORE_CASE)
+    private val titleDashSplitRegex = Regex("\\s*[-—–－]+\\s*")
     private val multiSpaceRegex = Regex("\\s+")
 
     /** 常用华语歌手/曲目繁简高频字兜底表（覆盖 JVM 单测与低版本 Android 无 ICU Transliterator 场景）。 */
@@ -180,6 +182,7 @@ object SourcePlatformBindingStore {
     /** 绑定歌手到指定寻源平台（同歌手重复绑定自动覆盖更新）。 */
     @Synchronized
     fun bindArtist(artist: String, platformId: String): Boolean {
+        ensureLoadedFromPreferences()
         val cleanArtist = artist.trim()
         val normalizedPlatform = normalizePlatformId(platformId) ?: return false
         if (cleanArtist.isEmpty()) return false
@@ -208,6 +211,7 @@ object SourcePlatformBindingStore {
     /** 绑定单曲到指定寻源平台（按标准化歌名+歌手去重覆盖）。 */
     @Synchronized
     fun bindSong(title: String, artist: String, platformId: String): Boolean {
+        ensureLoadedFromPreferences()
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim()
         val normalizedPlatform = normalizePlatformId(platformId) ?: return false
@@ -251,13 +255,14 @@ object SourcePlatformBindingStore {
         if (snapshot.songBindings.isEmpty()) return null
         val exactKey = songMatchKey(cleanTitle, artist)
         snapshot.songBindings.firstOrNull { songMatchKey(it.title, it.artist) == exactKey }?.let { return it }
-        // 兼容歌名一致且歌手名带括号别名/联合歌手/繁简体差异的场景
-        val targetTitleKeys = extractCandidateKeys(cleanTitle)
+        // 兼容歌名带括号/扩展名/“歌名 - 歌手”或“歌手 - 歌名”格式，以及歌手带括号别名/联合歌手/繁简体差异的场景
+        val targetTitleKeys = extractTitleCandidateKeys(cleanTitle, artist)
         val targetArtistKeys = extractArtistCandidateKeys(artist)
+            .ifEmpty { extractEmbeddedArtistKeysFromTitle(cleanTitle) }
         if (targetTitleKeys.isNotEmpty() && targetArtistKeys.isNotEmpty()) {
             snapshot.songBindings.firstOrNull { binding ->
                 binding.artist.isNotBlank() &&
-                    extractCandidateKeys(binding.title).any { it in targetTitleKeys } &&
+                    extractTitleCandidateKeys(binding.title, binding.artist).any { it in targetTitleKeys } &&
                     extractArtistCandidateKeys(binding.artist).any { it in targetArtistKeys }
             }?.let { return it }
         }
@@ -265,7 +270,7 @@ object SourcePlatformBindingStore {
         val titleOnlyKey = songMatchKey(cleanTitle, "")
         snapshot.songBindings.firstOrNull { songMatchKey(it.title, it.artist) == titleOnlyKey }?.let { return it }
         return snapshot.songBindings.firstOrNull { binding ->
-            binding.artist.isBlank() && extractCandidateKeys(binding.title).any { it in targetTitleKeys }
+            binding.artist.isBlank() && extractTitleCandidateKeys(binding.title, "").any { it in targetTitleKeys }
         }
     }
 
@@ -433,6 +438,45 @@ object SourcePlatformBindingStore {
         if (trimmed.isEmpty()) return ""
         val simplified = toSimplifiedChinese(trimmed)
         return simplified.lowercase(Locale.ROOT).replace(multiSpaceRegex, " ")
+    }
+
+    /**
+     * 提取歌名的候选匹配键集合：
+     * 除原名与去括号主名外，自动剥离音频文件后缀（如 `.flac`）以及常见 `歌名 - 歌手` / `歌手 - 歌名` 拼接段，
+     * 解决歌单导入曲目（如 `活得好 - 郭富城`）与标准单曲绑定（`活得好` + `郭富城`）无法互认的问题。
+     */
+    private fun extractTitleCandidateKeys(title: String, artist: String): Set<String> {
+        val strippedExt = audioExtSuffixRegex.replace(title.trim(), "").trim()
+        if (strippedExt.isEmpty()) return emptySet()
+        val keys = LinkedHashSet<String>()
+        keys.addAll(extractCandidateKeys(strippedExt))
+
+        val artistKeys = extractArtistCandidateKeys(artist)
+        val dashParts = titleDashSplitRegex.split(strippedExt).map { it.trim() }.filter { it.isNotEmpty() }
+        if (dashParts.size >= 2) {
+            val first = dashParts.first()
+            val last = dashParts.last()
+            val restWithoutLast = dashParts.dropLast(1).joinToString(" - ")
+            val restWithoutFirst = dashParts.drop(1).joinToString(" - ")
+            if (artistKeys.isEmpty() || extractArtistCandidateKeys(last).any { it in artistKeys }) {
+                keys.addAll(extractCandidateKeys(restWithoutLast))
+            }
+            if (artistKeys.isEmpty() || extractArtistCandidateKeys(first).any { it in artistKeys }) {
+                keys.addAll(extractCandidateKeys(restWithoutFirst))
+            }
+        }
+        return keys
+    }
+
+    /** 当外部传入的 artist 为空时，从 `歌名 - 歌手` / `歌手 - 歌名` 形式中提取潜在歌手候选键。 */
+    private fun extractEmbeddedArtistKeysFromTitle(title: String): Set<String> {
+        val strippedExt = audioExtSuffixRegex.replace(title.trim(), "").trim()
+        val dashParts = titleDashSplitRegex.split(strippedExt).map { it.trim() }.filter { it.isNotEmpty() }
+        if (dashParts.size < 2) return emptySet()
+        val keys = LinkedHashSet<String>()
+        keys.addAll(extractArtistCandidateKeys(dashParts.first()))
+        keys.addAll(extractArtistCandidateKeys(dashParts.last()))
+        return keys
     }
 
     /** 提取文本的规范化匹配键集合（含原文本、去括号主名与括号内别名）。 */

@@ -123,6 +123,22 @@ class PlaylistStore private constructor(private val context: Context) {
         @Volatile
         private var instance: PlaylistStore? = null
 
+        private val songMutationListeners =
+            java.util.concurrent.CopyOnWriteArrayList<(playlistId: String, reason: String) -> Unit>()
+
+        /** 注册歌单歌曲新增/移除变更监听器（仅用户主动增删曲目时触发，云端还原不触发）。 */
+        fun addOnPlaylistSongsMutatedListener(listener: (playlistId: String, reason: String) -> Unit) {
+            if (!songMutationListeners.contains(listener)) {
+                songMutationListeners.add(listener)
+            }
+        }
+
+        private fun notifyPlaylistSongsMutated(playlistId: String, reason: String) {
+            songMutationListeners.forEach { listener ->
+                runCatching { listener(playlistId, reason) }
+            }
+        }
+
         fun getInstance(context: Context): PlaylistStore =
             instance ?: synchronized(this) {
                 instance ?: PlaylistStore(context.applicationContext).also { instance = it }
@@ -642,6 +658,7 @@ class PlaylistStore private constructor(private val context: Context) {
             _playlists.value = _playlists.value.map {
                 if (it.id == favorite.id) it.copy(songs = songs, updatedAt = now) else it
             }
+            notifyPlaylistSongsMutated(favorite.id, if (removing) "remove_favorite" else "add_favorite")
             !removing
         }
     }
@@ -671,6 +688,7 @@ class PlaylistStore private constructor(private val context: Context) {
             _playlists.value = _playlists.value.map {
                 if (it.id == favorite.id) it.copy(songs = remaining, updatedAt = now) else it
             }
+            notifyPlaylistSongsMutated(favorite.id, "remove_favorite")
             matchedKeys
         }
     }
@@ -928,6 +946,7 @@ class PlaylistStore private constructor(private val context: Context) {
                     current
                 }
             }
+            notifyPlaylistSongsMutated(playlistId, "add_songs")
             additions.mapTo(mutableSetOf()) { it.key }
         }
     }
@@ -950,6 +969,7 @@ class PlaylistStore private constructor(private val context: Context) {
                     current
                 }
             }
+            notifyPlaylistSongsMutated(playlistId, "remove_song")
             true
         }
     }
@@ -972,6 +992,7 @@ class PlaylistStore private constructor(private val context: Context) {
                     current
                 }
             }
+            notifyPlaylistSongsMutated(playlistId, "remove_songs")
             removedCount
         }
     }
@@ -1866,6 +1887,7 @@ class PlaylistStore private constructor(private val context: Context) {
             }
             val updated = disliked.copy(songs = finalSongs, updatedAt = now)
             _playlists.value = _playlists.value.map { if (it.id == disliked.id) updated else it }
+            notifyPlaylistSongsMutated(disliked.id, "add_disliked")
         }
     }
 
@@ -1883,6 +1905,7 @@ class PlaylistStore private constructor(private val context: Context) {
             dao.touchPlaylist(disliked.id, now)
             val updated = disliked.copy(songs = finalSongs, updatedAt = now)
             _playlists.value = _playlists.value.map { if (it.id == disliked.id) updated else it }
+            notifyPlaylistSongsMutated(disliked.id, "remove_disliked")
         }
     }
 

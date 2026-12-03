@@ -2,6 +2,8 @@ package com.rawsmusic.module.online.sync
 
 import android.content.Context
 import com.rawsmusic.core.common.model.FAVORITES_PLAYLIST_ID
+import com.rawsmusic.core.common.ui.AppNoticeBus
+import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.PlaylistGroupOpResult
@@ -10,6 +12,15 @@ import com.rawsmusic.module.data.prefs.PlaylistStore
 import com.rawsmusic.module.data.repository.SongAttitudeRepository
 import com.rawsmusic.module.online.store.OnlinePlaylistFavoriteStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 一次上传所需的三个 JSON 串 + 统计（统计用于 UI 提示与自检）。 */
 data class CloudPlaylistPayload(
@@ -57,6 +68,61 @@ data class CloudRestoreReport(
 object CloudPlaylistSyncService {
 
     private const val TAG = "CloudSync"
+    private const val AUTO_UPLOAD_DELAY_MS = 3_000L
+
+    private val autoUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val autoUploadMutex = Mutex()
+    private val autoUploadInstalled = AtomicBoolean(false)
+    private val isRestoring = AtomicBoolean(false)
+
+    @Volatile
+    private var pendingAutoUploadJob: Job? = null
+
+    /**
+     * 安装歌单歌曲增删自动同步监听：
+     * 当用户向歌单添加歌曲或从歌单移除歌曲时，防抖延迟 3 秒后自动在后台以覆盖模式（`overwrite`）上传同步至云端，
+     * 完成后通过全局 Toast（`AppNoticeBus`）提示用户。
+     */
+    fun installAutoUploadObserver(context: Context) {
+        if (!autoUploadInstalled.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        PlaylistStore.addOnPlaylistSongsMutatedListener { playlistId, reason ->
+            scheduleAutoOverwriteUpload(appContext, playlistId, reason)
+        }
+        AppLogger.i(TAG, "已启用歌单歌曲增删 3 秒延迟自动后台覆盖同步监听")
+    }
+
+    private fun scheduleAutoOverwriteUpload(
+        context: Context,
+        playlistId: String,
+        reason: String,
+    ) {
+        if (isRestoring.get()) return
+        if (!CloudSyncClient.isConfigured()) return
+
+        pendingAutoUploadJob?.cancel()
+        pendingAutoUploadJob = autoUploadScope.launch {
+            delay(AUTO_UPLOAD_DELAY_MS)
+            if (isRestoring.get() || !CloudSyncClient.isConfigured()) return@launch
+            autoUploadMutex.withLock {
+                if (isRestoring.get() || !CloudSyncClient.isConfigured()) return@withLock
+                AppLogger.i(TAG, "触发歌单自动后台覆盖同步: playlistId=$playlistId, reason=$reason")
+                when (val result = upload(context = context, mode = CloudSyncClient.MODE_OVERWRITE)) {
+                    is CloudSyncResult.Success -> {
+                        AppLogger.i(TAG, "歌单自动覆盖同步完成: count=${result.data}")
+                        AppNoticeBus.post(
+                            message = "歌单已自动同步至云端",
+                            icon = AppNoticeIcon.PLAYLIST,
+                        )
+                    }
+                    is CloudSyncResult.Failure -> {
+                        AppLogger.w(TAG, "歌单自动覆盖同步失败: ${result.message}")
+                        AppNoticeBus.error("歌单自动同步失败：${result.message}")
+                    }
+                }
+            }
+        }
+    }
 
     /** 组装上传载荷。会先刷新四个数据源，确保快照新鲜。 */
     suspend fun buildPayload(
@@ -205,6 +271,7 @@ object CloudPlaylistSyncService {
         backup: CloudPlaylistBackup? = null,
         mode: String = CloudSyncClient.MODE_MERGE,
     ): CloudSyncResult<CloudRestoreReport> = try {
+        isRestoring.set(true)
         val downloadedBackup = backup ?: when (val downloaded = CloudSyncClient.restorePlaylists(context)) {
             is CloudSyncResult.Failure -> return downloaded
             is CloudSyncResult.Success -> downloaded.data
@@ -225,6 +292,8 @@ object CloudPlaylistSyncService {
     } catch (error: Throwable) {
         AppLogger.e(TAG, "还原云端歌单失败", error)
         CloudSyncResult.Failure(error.message.orEmpty().ifBlank { "还原失败" })
+    } finally {
+        isRestoring.set(false)
     }
 
     private suspend fun applyBackup(

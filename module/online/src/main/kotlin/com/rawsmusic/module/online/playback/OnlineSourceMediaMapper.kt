@@ -116,7 +116,12 @@ object OnlineSourceMediaMapper {
         remoteId = item.id,
         mediaType = RawSourceMediaType.Music,
         title = item.title,
-        artists = splitArtistNames(item.artist),
+        // 酷我车载来源曲目保留原始歌手串不做拆分/去括号加工，确保后续原样匹配
+        artists = if (item.platform == OnlinePlatform.KUWO) {
+            listOf(item.artist.trim()).filter { it.isNotEmpty() }
+        } else {
+            splitArtistNames(item.artist)
+        },
         album = item.album,
         durationMs = item.durationMs,
         artworkUrl = item.coverUrl.orEmpty(),

@@ -82,4 +82,30 @@ class SourcePlatformBindingStoreTest {
             SourcePlatformBindingStore.resolveBoundPlatformId("因为爱情", "王菲 feat. Eason Chan"),
         )
     }
+
+    @Test
+    fun `song binding matches dash artist suffix prefix extension and bracketed titles`() {
+        SourcePlatformBindingStore.bindSong("活得好", "郭富城", "wy")
+
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("活得好", "郭富城"),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("活得好 - 郭富城", "郭富城"),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("郭富城 - 活得好", ""),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("活得好 (粤语)", "郭富城 (Aaron Kwok)"),
+        )
+        assertEquals(
+            "wy",
+            SourcePlatformBindingStore.resolveBoundPlatformId("活得好.flac", "郭富城"),
+        )
+    }
 }

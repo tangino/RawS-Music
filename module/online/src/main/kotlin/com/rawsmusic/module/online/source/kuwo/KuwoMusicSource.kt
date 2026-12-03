@@ -425,19 +425,27 @@ class KuwoMusicSource(
         pageSize: Int
     ): List<OnlineSongItem> = withContext(Dispatchers.IO) {
         try {
-            val encoded = URLEncoder.encode(keyword, "UTF-8")
-            val pn = page - 1
-            val url = "http://search.kuwo.cn/r.s?all=$encoded&ft=music&itemset=web_2013&client=kt&pn=$pn&rn=$pageSize&rformat=json&encoding=utf8"
-            val root = getApiJson(url)
-            val listArr = root.optJSONArray("abslist") ?: return@withContext emptyList()
+            // 统一走酷我车载移动端搜索线路（激活车载母带曲库，避免 Web 线路缺失/单引号破坏）
+            val listArr = com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.searchCarCatalog(
+                keyword = keyword,
+                page = page,
+                pageSize = pageSize,
+            )
+            if (listArr.isEmpty()) return@withContext emptyList()
 
             val songs = mutableListOf<OnlineSongItem>()
-            for (i in 0 until listArr.length()) {
-                val obj = listArr.optJSONObject(i) ?: continue
+            for (obj in listArr) {
                 val id = obj.optString("MUSICRID").replace("MUSIC_", "").ifEmpty { obj.optString("id") }
-                val rawTitle = obj.optString("SONGNAME").ifEmpty { obj.optString("name") }
+                val rawTitle = obj.optString("SONGNAME")
+                    .ifEmpty { obj.optString("NAME") }
+                    .ifEmpty { obj.optString("FSONGNAME").trim('"') }
+                    .ifEmpty { obj.optString("name") }
                 val title = cleanKuwoText(rawTitle)
-                val artist = cleanKuwoText(obj.optString("ARTIST").ifEmpty { obj.optString("artist") })
+                val artist = cleanKuwoText(
+                    obj.optString("ARTIST")
+                        .ifEmpty { obj.optString("AARTIST") }
+                        .ifEmpty { obj.optString("artist") }
+                )
                 val album = cleanKuwoText(obj.optString("ALBUM").ifEmpty { obj.optString("album") })
                 val duration = obj.optLong("DURATION", 0L) * 1000L
 

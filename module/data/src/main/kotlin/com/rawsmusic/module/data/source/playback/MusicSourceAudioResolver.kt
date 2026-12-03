@@ -157,12 +157,31 @@ object MusicSourceAudioResolver {
             }
         }
 
+        val isKuwoOrigin = item.sourceId.equals("kuwo", ignoreCase = true) ||
+            item.sourceId.equals("kw", ignoreCase = true)
+        val artistText = item.artists.joinToString("/")
+        val explicitSongBinding = SourcePlatformBindingStore.findSongBinding(
+            title = item.title,
+            artist = artistText,
+        )
         val boundPlatformId = SourcePlatformBindingStore.resolveBoundPlatformId(
             title = item.title,
-            artist = item.artists.joinToString("/"),
+            artist = artistText,
         )
-        // 若用户为该单曲/歌手显式绑定了非酷我平台，则跳过默认酷我车载抢跑，交由绑定平台优先寻源
-        val effectiveSkipKuwoCar = skipKuwoCar || (boundPlatformId != null && boundPlatformId != "kw")
+        // 通过酷我车载搜索添加到歌单的歌曲，默认直接走酷我车载匹配（除非用户对该单曲显式绑定了其他平台）；
+        // 其他来源歌曲若绑定了非酷我平台，则跳过默认酷我车载抢跑。
+        val effectiveSkipKuwoCar = if (isKuwoOrigin) {
+            skipKuwoCar || (explicitSongBinding != null && explicitSongBinding.platformId != "kw")
+        } else {
+            skipKuwoCar || (boundPlatformId != null && boundPlatformId != "kw")
+        }
+        if (boundPlatformId != null) {
+            AppLogger.i(
+                TAG,
+                "${OnlinePlaybackDiagnostics.PREFIX} RESOLVE_BOUND_MATCH title=${item.title} " +
+                    "artist=$artistText bound=$boundPlatformId skipKuwoCar=$effectiveSkipKuwoCar"
+            )
+        }
 
         // 1. 优先尝试酷我车载非加密直链引擎（音质统一由 Configure Sources 页面偏好控制）；未命中或明确跳过时沿用原平台/多源寻源规则
         if (!effectiveSkipKuwoCar && item.mediaType == com.rawsmusic.core.common.source.RawSourceMediaType.Music) {
@@ -295,9 +314,43 @@ object MusicSourceAudioResolver {
     ): RawResolvedAudioSource? {
         if (item.title.isBlank()) return null
         return runCatching {
-            val artist = item.artists.joinToString(" & ")
+            val isKuwoOrigin = item.sourceId.equals("kuwo", ignoreCase = true) ||
+                item.sourceId.equals("kw", ignoreCase = true)
+            val artist = if (isKuwoOrigin) {
+                item.artists.joinToString("&")
+            } else {
+                item.artists.joinToString(" & ")
+            }
             var verifiedUrl = ""
-            val pair = KuwoCarAudioEngine.resolveValidatedSongResource(
+            val validator: suspend (KuwoCarAudioEngine.KuwoSongMatch, KuwoCarAudioEngine.KuwoDownloadResource) -> Boolean =
+                { match, candidate ->
+                    val validated = KuwoCarAudioEngine.validateCarStreamUrl(
+                        match = match,
+                        resource = candidate,
+                        expectedDurationMs = item.durationMs,
+                    )
+                    if (validated != null) {
+                        verifiedUrl = validated.first
+                        true
+                    } else {
+                        false
+                    }
+                }
+            val directRid = if (isKuwoOrigin) item.remoteId.substringAfter(':', item.remoteId).trim() else ""
+            val pair = (if (directRid.isNotBlank()) {
+                KuwoCarAudioEngine.resolveValidatedByRid(
+                    rid = directRid,
+                    title = item.title,
+                    artist = artist,
+                    expectedDurationMs = item.durationMs,
+                    expectedAlbum = item.album,
+                    requestedQuality = requestedQuality,
+                    allowEncrypted = false,
+                    urlValidator = validator,
+                )
+            } else {
+                null
+            }) ?: KuwoCarAudioEngine.resolveValidatedSongResource(
                 title = item.title,
                 artist = artist,
                 expectedDurationMs = item.durationMs,
@@ -305,19 +358,9 @@ object MusicSourceAudioResolver {
                 requestedQuality = requestedQuality,
                 allowEncrypted = false,
                 maxRidCandidates = 3,
-            ) { match, candidate ->
-                val validated = KuwoCarAudioEngine.validateCarStreamUrl(
-                    match = match,
-                    resource = candidate,
-                    expectedDurationMs = item.durationMs,
-                )
-                if (validated != null) {
-                    verifiedUrl = validated.first
-                    true
-                } else {
-                    false
-                }
-            } ?: return null
+                useRawQuery = isKuwoOrigin,
+                urlValidator = validator,
+            ) ?: return null
             val resource = pair.second
             val finalUrl = verifiedUrl.ifBlank { resource.downloadUrl }
             val quality = when {

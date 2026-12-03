@@ -215,9 +215,121 @@ object KuwoCarAudioEngine {
     }
 
     /**
+     * 原样直匹配模式：对歌名与歌手名不做任何清洗/去括号/拆分加工，直接按原始文本搜索并精确匹配。
+     * 专用于通过酷我车载搜索添加到歌单的歌曲播放。
+     */
+    suspend fun matchTopSongsRaw(
+        title: String,
+        artist: String,
+        expectedDurationMs: Long = 0L,
+        expectedAlbum: String = "",
+        limit: Int = 3,
+    ): List<KuwoSongMatch> = withContext(Dispatchers.IO) {
+        val rawTitle = title.trim()
+        val rawArtist = artist.trim()
+        val rawAlbum = expectedAlbum.trim()
+        if (rawTitle.isEmpty()) return@withContext emptyList()
+
+        val rawKeyword = if (rawArtist.isNotEmpty()) "$rawTitle $rawArtist" else rawTitle
+        val candidateItems = searchApi(rawKeyword)
+        if (candidateItems.isEmpty()) {
+            AppLogger.w(TAG, "酷我原样搜索无结果: '$rawTitle' - '$rawArtist'")
+            return@withContext emptyList()
+        }
+
+        val scored = ArrayList<Pair<Int, KuwoSongMatch>>()
+        val seenRids = HashSet<String>()
+        for (item in candidateItems) {
+            val rawRid = item.optString("MUSICRID").ifBlank { item.optString("id") }
+            val rid = rawRid.replace("MUSIC_", "").trim()
+            if (rid.isBlank() || !seenRids.add(rid)) continue
+
+            val candTitle = item.optString("SONGNAME")
+                .ifEmpty { item.optString("NAME") }
+                .ifEmpty { item.optString("FSONGNAME").trim('"') }
+                .ifEmpty { item.optString("name") }
+                .trim()
+            val candArtist = item.optString("ARTIST")
+                .ifEmpty { item.optString("AARTIST") }
+                .ifEmpty { item.optString("artist") }
+                .trim()
+            val candAlbum = item.optString("ALBUM").ifEmpty { item.optString("album") }.trim()
+            val candDurSec = item.optLong("DURATION", 0L)
+            val qualities = parseMinfo(item.optString("N_MINFO").ifEmpty { item.optString("MINFO") })
+
+            var score = 0
+            if (candTitle.equals(rawTitle, ignoreCase = true)) {
+                score += 100
+            } else if (candTitle.contains(rawTitle, ignoreCase = true) || rawTitle.contains(candTitle, ignoreCase = true)) {
+                score += 40
+            } else {
+                continue
+            }
+
+            if (rawArtist.isNotEmpty()) {
+                when {
+                    candArtist.equals(rawArtist, ignoreCase = true) -> score += 100
+                    candArtist.contains(rawArtist, ignoreCase = true) || rawArtist.contains(candArtist, ignoreCase = true) -> score += 50
+                    else -> continue
+                }
+            }
+
+            if (expectedDurationMs > 0L && candDurSec > 0L) {
+                val diffMs = kotlin.math.abs(candDurSec * 1000L - expectedDurationMs)
+                if (diffMs <= 5_000L) score += 30 else if (diffMs > 20_000L) score -= 40
+            }
+            if (rawAlbum.isNotEmpty() && candAlbum.equals(rawAlbum, ignoreCase = true)) {
+                score += 20
+            }
+
+            if (score >= 40) {
+                scored.add(
+                    score to KuwoSongMatch(
+                        rid = rid,
+                        songName = candTitle,
+                        artist = candArtist,
+                        album = candAlbum,
+                        durationSec = candDurSec,
+                        qualities = qualities,
+                    )
+                )
+            }
+        }
+
+        val topMatches = scored
+            .sortedByDescending { it.first }
+            .take(limit.coerceAtLeast(1))
+            .map { it.second }
+        if (topMatches.isNotEmpty()) {
+            val lead = topMatches.first()
+            AppLogger.i(TAG, "酷我车载原样匹配成功: ${lead.songName} - ${lead.artist} (RID: ${lead.rid})")
+        } else {
+            AppLogger.w(TAG, "酷我车载原样匹配未命中: '$rawTitle' - '$rawArtist'")
+        }
+        topMatches
+    }
+
+    /**
+     * 供在线广场全网搜歌「酷我」标签直接调用的酷我车载搜索线路（分页支持，激活车载母带曲库）。
+     */
+    suspend fun searchCarCatalog(
+        keyword: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+    ): List<JSONObject> = withContext(Dispatchers.IO) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        searchApi(
+            keyword = trimmed,
+            pn = (page - 1).coerceAtLeast(0),
+            rn = pageSize.coerceIn(1, 50),
+        )
+    }
+
+    /**
      * 调用酷我移动端搜索接口（对齐 HotDownloader，携带 newver=1&vipver=1&mobi=1 激活母带资源库）。
      */
-    private fun searchApi(keyword: String): List<JSONObject> {
+    private fun searchApi(keyword: String, pn: Int = 0, rn: Int = 30): List<JSONObject> {
         try {
             val encoded = URLEncoder.encode(keyword, "UTF-8")
             val url = "http://search.kuwo.cn/r.s?" +
@@ -231,8 +343,8 @@ object KuwoCarAudioEngine {
                 "&vipver=1" +
                 "&newver=1" +
                 "&mobi=1" +
-                "&pn=0" +
-                "&rn=30"
+                "&pn=$pn" +
+                "&rn=$rn"
 
             val req = Request.Builder()
                 .url(url)
@@ -504,6 +616,38 @@ object KuwoCarAudioEngine {
     }
 
     /**
+     * 已知精确酷我 RID 时直接走酷我车载 mobi.s 直链解析与探活（用于全网搜歌「酷我」标签点播，避免二次搜索串版）。
+     */
+    suspend fun resolveValidatedByRid(
+        rid: String,
+        title: String,
+        artist: String,
+        expectedDurationMs: Long = 0L,
+        expectedAlbum: String = "",
+        requestedQuality: RawSourceQuality = qualityFromSourcePreference(),
+        allowEncrypted: Boolean = false,
+        urlValidator: suspend (KuwoSongMatch, KuwoDownloadResource) -> Boolean,
+    ): Pair<KuwoSongMatch, KuwoDownloadResource>? = withContext(Dispatchers.IO) {
+        val cleanRid = rid.replace("MUSIC_", "").trim()
+        if (cleanRid.isBlank() || !cleanRid.all { it.isDigit() }) return@withContext null
+        val match = KuwoSongMatch(
+            rid = cleanRid,
+            songName = title,
+            artist = artist,
+            album = expectedAlbum,
+            durationSec = (expectedDurationMs / 1000L).coerceAtLeast(0L),
+            qualities = emptyList(),
+        )
+        val res = resolveDownloadResource(
+            songMatch = match,
+            requestedQuality = requestedQuality,
+            allowEncrypted = allowEncrypted,
+            urlValidator = { candidate -> urlValidator(match, candidate) },
+        ) ?: return@withContext null
+        match to res
+    }
+
+    /**
      * 在 Top N 匹配曲目 × 全明文音质降级链中寻找首个通过真实流校验的完整正片资源。
      */
     suspend fun resolveValidatedSongResource(
@@ -514,9 +658,14 @@ object KuwoCarAudioEngine {
         requestedQuality: RawSourceQuality = qualityFromSourcePreference(),
         allowEncrypted: Boolean = false,
         maxRidCandidates: Int = 3,
+        useRawQuery: Boolean = false,
         urlValidator: suspend (KuwoSongMatch, KuwoDownloadResource) -> Boolean,
     ): Pair<KuwoSongMatch, KuwoDownloadResource>? = withContext(Dispatchers.IO) {
-        val matches = matchTopSongs(title, artist, expectedDurationMs, expectedAlbum, limit = maxRidCandidates)
+        val matches = if (useRawQuery) {
+            matchTopSongsRaw(title, artist, expectedDurationMs, expectedAlbum, limit = maxRidCandidates)
+        } else {
+            matchTopSongs(title, artist, expectedDurationMs, expectedAlbum, limit = maxRidCandidates)
+        }
         for (match in matches) {
             val res = resolveDownloadResource(
                 songMatch = match,

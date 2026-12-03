@@ -1205,9 +1205,16 @@ object OnlineAudioSourceResolver {
     ): ResolvedAudioSource? = withContext(Dispatchers.IO) {
         kotlinx.coroutines.withTimeoutOrNull(15_000L) {
             val targetQuality = explicitQuality ?: AppPreferences.Source.preferredQuality
+            val isKuwoOrigin = (platform == OnlinePlatform.KUWO)
+            val explicitSongBinding = SourcePlatformBindingStore.findSongBinding(title, artist)
             val boundPlatform = resolveBoundPlatform(title, artist)
-            val effectiveSkipKuwoCar = skipKuwoCarPrimary || (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO)
-            if (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO) {
+            // 通过酷我车载搜索添加到歌单的歌曲默认直接走酷我车载匹配（除非对该单曲显式绑定了其他非酷我平台）
+            val effectiveSkipKuwoCar = if (isKuwoOrigin) {
+                skipKuwoCarPrimary || (explicitSongBinding != null && explicitSongBinding.platformId != "kw")
+            } else {
+                skipKuwoCarPrimary || (boundPlatform != null && boundPlatform != OnlinePlatform.KUWO)
+            }
+            if (effectiveSkipKuwoCar && boundPlatform != null && boundPlatform != OnlinePlatform.KUWO) {
                 AppLogger.i(TAG, "[KuwoCarPrimary] Skipped due to bound platform=${boundPlatform.displayName} for $title - $artist")
             }
             // 0. 优先尝试酷我车载非加密直链（对齐 HotDownloader：支持多 RID + 全明文音质降级 + 逐条探活防版权提示音），未命中再沿用原有寻源策略
@@ -1218,7 +1225,33 @@ object OnlineAudioSourceResolver {
                     )
                     var verifiedUrl = ""
                     var verifiedDur = 0L
-                    val pair = com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.resolveValidatedSongResource(
+                    val directByRid = if (platform == OnlinePlatform.KUWO && songId.isNotBlank()) {
+                        com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.resolveValidatedByRid(
+                            rid = songId,
+                            title = title,
+                            artist = artist,
+                            expectedDurationMs = expectedDurationMs,
+                            expectedAlbum = album,
+                            requestedQuality = requestedQuality,
+                            allowEncrypted = false,
+                        ) { match, candidate ->
+                            val validated = com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.validateCarStreamUrl(
+                                match = match,
+                                resource = candidate,
+                                expectedDurationMs = expectedDurationMs,
+                            )
+                            if (validated != null) {
+                                verifiedUrl = validated.first
+                                verifiedDur = if (validated.second > 0L) validated.second else expectedDurationMs
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val pair = directByRid ?: com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.resolveValidatedSongResource(
                         title = title,
                         artist = artist,
                         expectedDurationMs = expectedDurationMs,
@@ -1226,6 +1259,7 @@ object OnlineAudioSourceResolver {
                         requestedQuality = requestedQuality,
                         allowEncrypted = false,
                         maxRidCandidates = 3,
+                        useRawQuery = isKuwoOrigin,
                     ) { match, candidate ->
                         val validated = com.rawsmusic.module.data.source.kuwo.KuwoCarAudioEngine.validateCarStreamUrl(
                             match = match,
