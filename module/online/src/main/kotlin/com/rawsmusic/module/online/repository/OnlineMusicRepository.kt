@@ -305,7 +305,14 @@ class OnlineMusicRepository private constructor() {
         pageSize: Int = 20
     ): Map<OnlinePlatform, Result<List<OnlineSongItem>>> = coroutineScope {
         if (keyword.isBlank()) return@coroutineScope emptyMap()
-        val allPlatforms = OnlinePlatform.values()
+        // 全网搜歌优先展示酷我（已走酷我车载线路），保持其余平台顺延。
+        val allPlatforms = listOf(
+            OnlinePlatform.KUWO,
+            OnlinePlatform.NETEASE,
+            OnlinePlatform.QQ,
+            OnlinePlatform.KUGOU,
+            OnlinePlatform.MIGU,
+        )
         val deferredList = allPlatforms.map { plat ->
             plat to async(Dispatchers.IO) {
                 resultOf {

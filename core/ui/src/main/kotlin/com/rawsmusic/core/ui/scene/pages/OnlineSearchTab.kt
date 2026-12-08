@@ -89,6 +89,18 @@ private const val PAGE_SIZE = 20
 private const val HISTORY_LIMIT = 20
 
 /**
+ * 全网搜歌的平台展示顺序：默认优先显示酷我（已切换为酷我车载线路）的结果分组，
+ * 平台筛选胶囊栏也与之保持一致。
+ */
+private val SEARCH_PLATFORM_DISPLAY_ORDER: List<OnlinePlatform> = listOf(
+    OnlinePlatform.KUWO,
+    OnlinePlatform.NETEASE,
+    OnlinePlatform.QQ,
+    OnlinePlatform.KUGOU,
+    OnlinePlatform.MIGU,
+)
+
+/**
  * 全网搜歌页进程级状态仓库（同时将输入、平台选择与最近搜索记录落盘至 MMKV）。
  *
  * 退出「在线音乐」页或切换 Tab 后 Compose 组合树会被销毁，将搜索输入、平台模式、
@@ -99,6 +111,7 @@ private object OnlineSearchTabStateStore {
     var titleInput by mutableStateOf("")
     var artistInput by mutableStateOf("")
     var searchAllPlatforms by mutableStateOf(true)
+    var selectedPlatform by mutableStateOf(OnlinePlatform.KUWO)
     var hasSearched by mutableStateOf(false)
     val history = mutableStateListOf<String>()
 
@@ -110,16 +123,14 @@ private object OnlineSearchTabStateStore {
     var resultListFirstVisibleIndex: Int = 0
     var resultListFirstVisibleOffset: Int = 0
 
-    fun ensureInitialized(repository: OnlineMusicRepository) {
+    fun ensureInitialized() {
         if (initialized) return
         initialized = true
         titleInput = AppPreferences.OnlineSearch.lastTitleInput
         artistInput = AppPreferences.OnlineSearch.lastArtistInput
         searchAllPlatforms = AppPreferences.OnlineSearch.lastSearchAllPlatforms
         val savedPlatformId = AppPreferences.OnlineSearch.lastPlatformId
-        if (!searchAllPlatforms && savedPlatformId.isNotBlank()) {
-            OnlinePlatform.fromId(savedPlatformId)?.let { repository.switchPlatform(it) }
-        }
+        selectedPlatform = OnlinePlatform.fromId(savedPlatformId) ?: OnlinePlatform.KUWO
         history.clear()
         history.addAll(AppPreferences.OnlineSearch.readHistory())
     }
@@ -138,6 +149,7 @@ private object OnlineSearchTabStateStore {
         searchAllPlatforms = all
         AppPreferences.OnlineSearch.lastSearchAllPlatforms = all
         if (selectedPlatform != null) {
+            this.selectedPlatform = selectedPlatform
             AppPreferences.OnlineSearch.lastPlatformId = selectedPlatform.id
         }
     }
@@ -192,9 +204,6 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val repository = OnlineMusicRepository.getInstance()
-    // 只读仓库当前平台：平台切换由门户顶部的 chip 行驱动。这里**绝不**把它当作 LaunchedEffect 的 key，
-    // 否则切平台就会清空已有结果（需求 §7 明确要求不清空，下次搜索才用新平台）。
-    val currentPlatform by repository.currentPlatform.collectAsState()
 
     val loadFailedMessage = stringResource(R.string.online_search_load_failed)
     val emptyQueryMessage = stringResource(R.string.online_search_empty_query)
@@ -295,13 +304,14 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         }?.status
     }
 
-    OnlineSearchTabStateStore.ensureInitialized(repository)
+    OnlineSearchTabStateStore.ensureInitialized()
 
     val titleInput = OnlineSearchTabStateStore.titleInput
     val artistInput = OnlineSearchTabStateStore.artistInput
-    // 「全部」是本 tab 自己的聚合开关：true 时忽略 currentPlatform 走 searchSongsAllPlatforms（分组展示），
-    // false 时走 searchSongs(platform = 仓库当前平台)。
+    // 「全部」是本 tab 自己的聚合开关：true 时走 searchSongsAllPlatforms（按酷我优先分组展示），
+    // false 时走本 tab 独立的 selectedPlatform，不覆盖歌单广场默认选中的网易云音乐。
     val searchAllPlatforms = OnlineSearchTabStateStore.searchAllPlatforms
+    val selectedSearchPlatform = OnlineSearchTabStateStore.selectedPlatform
     val hasSearched = OnlineSearchTabStateStore.hasSearched
     val history = OnlineSearchTabStateStore.history
     val groups = OnlineSearchTabStateStore.groups
@@ -386,7 +396,7 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                     page = targetPage,
                     pageSize = PAGE_SIZE,
                 )
-                val fresh = OnlinePlatform.entries.map { platform ->
+                val fresh = SEARCH_PLATFORM_DISPLAY_ORDER.map { platform ->
                     val result = results[platform]
                     when {
                         // 仓库理论上不会漏平台，但真漏了也要给用户一个明确原因而不是静默少一行。
@@ -407,7 +417,7 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                 // 只有当**所有**平台都不足一页时才算到底，否则最后一个满页的平台会让其它平台永远拉不到后续页。
                 OnlineSearchTabStateStore.endReached = fresh.all { it.songs.size < PAGE_SIZE }
             } else {
-                val platform = currentPlatform
+                val platform = OnlineSearchTabStateStore.selectedPlatform
                 val result = repository.searchSongs(
                     keyword = keyword,
                     page = targetPage,
@@ -501,13 +511,11 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
 
         OnlineSearchPlatformRow(
             searchAllPlatforms = searchAllPlatforms,
-            currentPlatform = currentPlatform,
+            currentPlatform = selectedSearchPlatform,
             onSelectAll = { OnlineSearchTabStateStore.updateSearchAllPlatforms(true) },
             onSelectPlatform = { platform ->
+                // 仅更新全网搜歌自身的单平台选择，不修改仓库全局平台，保证歌单广场默认保持网易云音乐。
                 OnlineSearchTabStateStore.updateSearchAllPlatforms(false, platform)
-                // 同步给仓库：门户顶部 chip 行、以及「单平台搜索」都以它为当前平台。
-                // 注意这里**只**切平台，不清空 groups —— 结果保留到下一次搜索（需求 §7）。
-                repository.switchPlatform(platform)
             },
         )
 
@@ -699,7 +707,7 @@ private fun OnlineSearchPlatformRow(
             selected = searchAllPlatforms,
             onClick = onSelectAll,
         )
-        OnlinePlatform.entries.forEach { platform ->
+        SEARCH_PLATFORM_DISPLAY_ORDER.forEach { platform ->
             OnlineSearchChip(
                 label = platform.displayName,
                 selected = !searchAllPlatforms && platform == currentPlatform,
