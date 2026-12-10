@@ -837,7 +837,7 @@ object AppPreferences {
 
         /**
          * 音频可视化样式。取值对应 `AudioVisualizerStyle` 的 `value`：
-         * 0=频谱，1=粒子，2=粒子拖尾，3=脉冲环，4=能量丝带，5=涟漪，6..13=移植新增的 8 种形态。
+         * 0=频谱，1=粒子，2=粒子拖尾，3=脉冲环，4=能量丝带，5=涟漪，7=极光山脉。
          *
          * ⚠️ **这里刻意不做 `coerceIn` 夹取**（原先写的是 `.coerceIn(0, 5)`）。原因：
          * - `:module:data` **看不到** `core:ui` 的 `AudioVisualizerStyle`（依赖方向是 core:ui → module:data），

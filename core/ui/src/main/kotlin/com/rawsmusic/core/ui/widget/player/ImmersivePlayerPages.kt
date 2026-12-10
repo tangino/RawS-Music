@@ -962,7 +962,7 @@ internal fun ImmersivePlayerMainPage(
                                 onClick = onAudioQuality,
                                 onLongClick = onAudioQualityLongPress,
                                 overrideBackgroundColor = capsuleSoftCoverColor,
-                                overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                                overrideContentColor = capsuleSoftCoverColor.toBrightCapsuleContentColor(),
                                 overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
                             )
                         }
@@ -1271,7 +1271,7 @@ internal fun ImmersivePlayerMainPage(
                                 onClick = onAudioQuality,
                                 onLongClick = onAudioQualityLongPress,
                                 overrideBackgroundColor = capsuleSoftCoverColor,
-                                overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                                overrideContentColor = capsuleSoftCoverColor.toBrightCapsuleContentColor(),
                                 overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
                             )
                         }

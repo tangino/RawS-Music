@@ -6993,6 +6993,7 @@ class PlayerController private constructor(context: Context) {
 
     fun playPause() {
         if (MusicSourcePlaybackController.isMedia3Active()) {
+            AppLogger.i(TAG, "playPause() forwarded to Media3 online player status=${MusicSourcePlaybackController.snapshot.value.status}")
             MusicSourcePlaybackController.playPause()
             return
         }
@@ -7001,7 +7002,8 @@ class PlayerController private constructor(context: Context) {
 
     fun pause() {
         if (MusicSourcePlaybackController.isMedia3Active()) {
-            MusicSourcePlaybackController.pauseExternal()
+            AppLogger.i(TAG, "pause() forwarded to Media3 online player status=${MusicSourcePlaybackController.snapshot.value.status}")
+            MusicSourcePlaybackController.pauseExternal("player_controller_pause")
             return
         }
         transportControlCoordinator.pause()

@@ -427,17 +427,20 @@ object LyricReader {
         val dir = songFile.parentFile ?: return null
         val baseName = songFile.nameWithoutExtension
 
+        // 1. 优先严格匹配完整文件名（含大小写/空白/标点归一化）
         findLyricFileByBaseNames(dir, listOf(baseName), extensions)?.let { return it }
 
-        val dashIdx = baseName.indexOf(" - ")
-        if (dashIdx > 0) {
-            val titlePart = baseName.substring(dashIdx + 3).trim()
-            if (titlePart.isNotEmpty()) {
-                findLyricFileByBaseNames(dir, listOf(titlePart), extensions)?.let { return it }
+        // 2. 若音频文件名为“歌手 - 歌名”，允许匹配同目录下不含歌手前缀的精确同名歌词（如 `歌名.lrc`），
+        //    以及“歌名 - 歌手”或标点略有差异但歌手+歌名均严格一致的本地歌词；严禁做子串 contains 模糊乱撞。
+        val (songArtist, songTitle) = splitArtistAndTitle(baseName)
+        if (songTitle.isNotBlank()) {
+            findLyricFileByBaseNames(dir, listOf(songTitle), extensions)?.let { return it }
+            if (songArtist.isNotBlank()) {
+                findLyricFileByArtistAndTitle(dir, songArtist, songTitle, extensions)?.let { return it }
             }
         }
 
-        return fuzzyFindLyricFile(dir, baseName, extensions)
+        return null
     }
 
     private fun findLyricFileByBaseNames(
@@ -454,42 +457,73 @@ object LyricReader {
         for (base in normalizedBases) {
             for (ext in extensions) {
                 val exact = File(dir, "$base.$ext")
-                if (exact.exists() && exact.canRead()) return exact
+                if (exact.exists() && exact.isFile && exact.canRead()) return exact
             }
         }
 
-        val files = dir.listFiles()?.filter { it.isFile && it.canRead() }.orEmpty()
-        for (base in normalizedBases) {
-            val target = base.normalizedLyricBase()
-            for (file in files) {
-                if (!extensions.any { it.equals(file.extension, ignoreCase = true) }) continue
-                if (file.nameWithoutExtension.normalizedLyricBase() == target) return file
+        val names = dir.list() ?: return null
+        val extSet = extensions.mapTo(HashSet(extensions.size)) { it.lowercase() }
+        val targetSet = normalizedBases.mapTo(HashSet(normalizedBases.size)) { it.normalizedLyricBase() }
+            .filterTo(HashSet()) { it.isNotEmpty() }
+        if (targetSet.isEmpty()) return null
+
+        for (name in names) {
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot == name.lastIndex) continue
+            val ext = name.substring(dot + 1).lowercase()
+            if (ext !in extSet) continue
+            val candidateBase = name.substring(0, dot).normalizedLyricBase()
+            if (candidateBase in targetSet) {
+                val file = File(dir, name)
+                if (file.isFile && file.canRead()) return file
             }
         }
 
         return null
     }
 
-    private fun fuzzyFindLyricFile(dir: File, songBaseName: String, extensions: List<String>): File? {
-        val files = dir.listFiles() ?: return null
-        val songLower = songBaseName.lowercase()
-        for (f in files) {
-            if (!f.isFile) continue
-            val ext = f.extension
-            if (!extensions.any { it.equals(ext, ignoreCase = true) }) continue
-            val lyricBase = f.nameWithoutExtension.lowercase()
-            if (lyricBase.contains(songLower) || songLower.contains(lyricBase)) {
-                if (f.canRead()) return f
-            }
-            val dashIdx = lyricBase.indexOf(" - ")
-            if (dashIdx > 0) {
-                val lyricTitle = lyricBase.substring(dashIdx + 3).trim()
-                if (lyricTitle.isNotEmpty() && (lyricTitle.contains(songLower) || songLower.contains(lyricTitle))) {
-                    if (f.canRead()) return f
-                }
+    /**
+     * 在同目录中按“歌手 + 歌名”严格匹配本地歌词文件（支持“歌手 - 歌名”与“歌名 - 歌手”两种命名），
+     * 要求歌手与歌名归一化后均完全一致，彻底杜绝《刘德华 - 爱你一万年》误匹配《陈晓东 - 一万年.lrc》。
+     */
+    private fun findLyricFileByArtistAndTitle(
+        dir: File,
+        songArtist: String,
+        songTitle: String,
+        extensions: List<String>,
+    ): File? {
+        val normSongArtist = songArtist.normalizedLyricBase()
+        val normSongTitle = songTitle.normalizedLyricBase()
+        if (normSongArtist.isEmpty() || normSongTitle.isEmpty()) return null
+
+        val names = dir.list() ?: return null
+        val extSet = extensions.mapTo(HashSet(extensions.size)) { it.lowercase() }
+        for (name in names) {
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot == name.lastIndex) continue
+            val ext = name.substring(dot + 1).lowercase()
+            if (ext !in extSet) continue
+            val candidateRaw = name.substring(0, dot)
+            val (candLeft, candRight) = splitArtistAndTitle(candidateRaw)
+            if (candLeft.isBlank() || candRight.isBlank()) continue
+            val normLeft = candLeft.normalizedLyricBase()
+            val normRight = candRight.normalizedLyricBase()
+            val matched = (normLeft == normSongArtist && normRight == normSongTitle) ||
+                (normLeft == normSongTitle && normRight == normSongArtist)
+            if (matched) {
+                val file = File(dir, name)
+                if (file.isFile && file.canRead()) return file
             }
         }
         return null
+    }
+
+    private fun splitArtistAndTitle(baseName: String): Pair<String, String> {
+        val dashIdx = baseName.indexOf(" - ")
+        if (dashIdx <= 0) return "" to ""
+        val artist = baseName.substring(0, dashIdx).trim()
+        val title = baseName.substring(dashIdx + 3).trim()
+        return artist to title
     }
 
     private fun buildCueTrackLyricBaseNames(song: AudioFile): List<String> {

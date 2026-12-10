@@ -111,7 +111,9 @@ internal fun ClassicTimelineEffects(
     val powerManager = remember(context) { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
     var powerSaving by remember { mutableStateOf(powerManager.isPowerSaveMode) }
     val animationsEnabled = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
-    val lightEnabled = !powerSaving && animationsEnabled
+    val interactiveMotionEnabled = !powerSaving && animationsEnabled
+    // 移除普通进度条的白色渐变拖尾与锥形光晕拖尾效果
+    val lightEnabled = false
     val albumColor = rememberClassicLightColor(artworkKey, fallbackColor)
     val realFraction = if (totalDurationMs > 0L)
         (currentPositionMs.toDouble() / totalDurationMs).toFloat().coerceIn(0f, 1f) else 0f
@@ -305,7 +307,7 @@ internal fun ClassicTimelineEffects(
                                     lastFraction = fractionAt(change.position.x)
                                 animation.dragFraction = lastFraction
                                 val dx = change.position.x - down.position.x
-                                animation.rubberTarget = if (lightEnabled) {
+                                animation.rubberTarget = if (interactiveMotionEnabled) {
                                     val amount = abs(dx) * 0.05f
                                     kotlin.math.sign(dx) * rubberLimit * (1f - 1f / (1f + amount / rubberLimit))
                                 } else 0f

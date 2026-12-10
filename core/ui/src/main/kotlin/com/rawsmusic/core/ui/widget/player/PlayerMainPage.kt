@@ -707,27 +707,28 @@ fun PlayerMainPage(
                             onInlineLyricSeek = onInlineLyricSeek,
                             showLyrics = middleColumnState.wideLeftDisplayMode != PlayerWideLeftDisplayMode.COVER_ONLY,
                             lyricWeight = if (middleColumnState.wideLeftDisplayMode == PlayerWideLeftDisplayMode.BOTH) 0.72f else 1f,
+                            betweenLyricAndProgressContent = if (audioInfoSlotVisible) {
+                                {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AudioInfoCapsule(
+                                            song = currentSong,
+                                            coverPath = coverPath,
+                                            text = audioInfoText,
+                                            playbackChainText = audioInfoPlaybackChainText,
+                                            smartTransitionVisible = smartTransitionVisible,
+                                            onClick = onAudioQuality,
+                                            onLongClick = onAudioQualityLongPress,
+                                            overrideBackgroundColor = wideCoverHighlightColor,
+                                            overrideContentColor = wideCoverHighlightColor.toBrightCapsuleContentColor(),
+                                            overrideBorderColor = wideCoverHighlightColor.toBrightCoverBorderColor(),
+                                        )
+                                    }
+                                }
+                            } else null,
                         )
-                        if (audioInfoSlotVisible) {
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AudioInfoCapsule(
-                                    song = currentSong,
-                                    coverPath = coverPath,
-                                    text = audioInfoText,
-                                    playbackChainText = audioInfoPlaybackChainText,
-                                    smartTransitionVisible = smartTransitionVisible,
-                                    onClick = onAudioQuality,
-                                    onLongClick = onAudioQualityLongPress,
-                                    overrideBackgroundColor = wideCoverHighlightColor,
-                                    overrideContentColor = wideCoverHighlightColor.copy(alpha = 1f),
-                                    overrideBorderColor = wideCoverHighlightColor.toBrightCoverBorderColor(),
-                                )
-                            }
-                        }
                     }
                     if (tabletPlayerChrome) {
                         Spacer(Modifier.height(if (isTabletWindow) 12.dp else 0.dp))
@@ -870,6 +871,7 @@ fun PlayerMainPage(
                     alignLeftTitleToArtwork = false,
                     showTitle = !tabletPlayerChrome,
                     showTransport = !tabletPlayerChrome,
+                    placeCapsuleAboveProgress = tabletPlayerChrome,
                     mainPlayerSheetTransitionActive = mainPlayerSheetTransitionActive,
                     mainPlayerContentOffsetProvider = mainPlayerContentOffsetProvider,
                     modifier = Modifier.weight(if (middleExpanded) 0.34f else 0.54f).clipToBounds()
@@ -1945,6 +1947,7 @@ private fun StandardPlayerBody(
     alignLeftTitleToArtwork: Boolean = false,
     showTitle: Boolean = true,
     showTransport: Boolean = true,
+    placeCapsuleAboveProgress: Boolean = false,
     mainPlayerSheetTransitionActive: Boolean = false,
     mainPlayerContentOffsetProvider: (() -> Float)? = null,
     modifier: Modifier = Modifier
@@ -1960,8 +1963,13 @@ private fun StandardPlayerBody(
     val latestMainPlayerContentOffsetProvider by rememberUpdatedState(mainPlayerContentOffsetProvider)
     val audioInfoCapsuleVisible by AudioInfoCapsulePreferences.visible.collectAsState()
     val audioInfoSlotVisible = audioInfoCapsuleVisible || smartTransitionVisible
+    val capsuleCoverKey = remember(currentSong, coverPath) {
+        currentSong.resolvePlaybackArtworkKey(coverPath) ?: coverPath
+    }
+    val capsuleSoftCoverColor = rememberSoftCoverSurfaceColor(capsuleCoverKey)
     val footerReserve by animateDpAsState(
         targetValue = when {
+            placeCapsuleAboveProgress -> 0.dp
             !audioInfoSlotVisible -> 0.dp
             queueVisible -> 4.dp
             else -> 26.dp
@@ -2060,6 +2068,27 @@ private fun StandardPlayerBody(
                         onSeekStart = onSeekStart,
                         onSeekStop = onSeekStop,
                         onInlineLyricSeek = onInlineLyricSeek,
+                        betweenLyricAndProgressContent = if (placeCapsuleAboveProgress && audioInfoSlotVisible) {
+                            {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AudioInfoCapsule(
+                                        song = currentSong,
+                                        coverPath = coverPath,
+                                        text = audioInfoText,
+                                        playbackChainText = audioInfoPlaybackChainText,
+                                        smartTransitionVisible = smartTransitionVisible,
+                                        onClick = onAudioQuality,
+                                        onLongClick = onAudioQualityLongPress,
+                                        overrideBackgroundColor = capsuleSoftCoverColor,
+                                        overrideContentColor = capsuleSoftCoverColor.toBrightCapsuleContentColor(),
+                                        overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
+                                    )
+                                }
+                            }
+                        } else null,
                     )
                 }
             }
@@ -2078,6 +2107,7 @@ private fun StandardPlayerBody(
                 )
             }
         }
+        if (!placeCapsuleAboveProgress) {
         if (audioInfoSlotVisible) {
             Spacer(Modifier.height(4.dp))
         }
@@ -2098,10 +2128,6 @@ private fun StandardPlayerBody(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    val capsuleCoverKey = remember(currentSong, coverPath) {
-                        currentSong.resolvePlaybackArtworkKey(coverPath) ?: coverPath
-                    }
-                    val capsuleSoftCoverColor = rememberSoftCoverSurfaceColor(capsuleCoverKey)
                     AudioInfoCapsule(
                         song = currentSong,
                         coverPath = coverPath,
@@ -2111,11 +2137,12 @@ private fun StandardPlayerBody(
                         onClick = onAudioQuality,
                         onLongClick = onAudioQualityLongPress,
                         overrideBackgroundColor = capsuleSoftCoverColor,
-                        overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                        overrideContentColor = capsuleSoftCoverColor.toBrightCapsuleContentColor(),
                         overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
                     )
                 }
             }
+        }
         }
         if (showTransport) {
         Box(
@@ -2178,9 +2205,15 @@ private fun ColumnScope.StandardPlayerTimelineLane(
     onInlineLyricSeek: ((Long) -> Unit)? = null,
     showLyrics: Boolean = true,
     lyricWeight: Float = 1f,
+    betweenLyricAndProgressContent: (@Composable () -> Unit)? = null,
 ) {
     val resolvedPositionMs = currentPositionState?.value ?: currentPositionMs
     val resolvedLyricPositionMs = lyricPositionState?.value ?: lyricPositionMs
+    val progressModifier = if (betweenLyricAndProgressContent != null) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier.fillMaxWidth().offset(y = 6.dp)
+    }
 
     when (progressStyle) {
         ImmersiveProgressStyle.Classic -> {
@@ -2199,6 +2232,10 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 )
                 Spacer(Modifier.height(8.dp))
             }
+            if (betweenLyricAndProgressContent != null) {
+                betweenLyricAndProgressContent()
+                Spacer(Modifier.height(8.dp))
+            }
             ClassicTimelineProgress(
                 currentSong = currentSong,
                 isPlaying = isPlaying,
@@ -2207,7 +2244,7 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 totalDurationMs = totalDurationMs,
                 onSeekStart = onSeekStart,
                 onSeekStop = onSeekStop,
-                modifier = Modifier.fillMaxWidth().offset(y = 6.dp)
+                modifier = progressModifier
             )
         }
         ImmersiveProgressStyle.Waveform -> {
@@ -2226,6 +2263,10 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 )
                 Spacer(Modifier.height(4.dp))
             }
+            if (betweenLyricAndProgressContent != null) {
+                betweenLyricAndProgressContent()
+                Spacer(Modifier.height(6.dp))
+            }
             WindowWaveformTimelineProgress(
                 currentSong = currentSong,
                 currentPositionMs = resolvedPositionMs,
@@ -2238,7 +2279,7 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 waveformBarCount = waveformBarCount,
                 onSeekStart = onSeekStart,
                 onSeekStop = onSeekStop,
-                modifier = Modifier.fillMaxWidth().offset(y = 6.dp)
+                modifier = progressModifier
             )
         }
         ImmersiveProgressStyle.Seconds -> {
@@ -2257,6 +2298,10 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 )
                 Spacer(Modifier.height(3.dp))
             }
+            if (betweenLyricAndProgressContent != null) {
+                betweenLyricAndProgressContent()
+                Spacer(Modifier.height(6.dp))
+            }
             SecondSpectrumTimelineProgress(
                 currentSong = currentSong,
                 currentPositionMs = resolvedPositionMs,
@@ -2267,7 +2312,7 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 waveformClimaxColor = waveformClimaxColor,
                 onSeekStart = onSeekStart,
                 onSeekStop = onSeekStop,
-                modifier = Modifier.fillMaxWidth().offset(y = 6.dp)
+                modifier = progressModifier
             )
         }
         ImmersiveProgressStyle.MusicSpine -> {
@@ -2286,6 +2331,10 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 )
                 Spacer(Modifier.height(3.dp))
             }
+            if (betweenLyricAndProgressContent != null) {
+                betweenLyricAndProgressContent()
+                Spacer(Modifier.height(6.dp))
+            }
             MusicSpineTimelineProgress(
                 currentPositionMs = resolvedPositionMs,
                 totalDurationMs = totalDurationMs,
@@ -2297,7 +2346,7 @@ private fun ColumnScope.StandardPlayerTimelineLane(
                 timeColor = rememberStandardPlayerTone().tertiary,
                 onSeekStart = onSeekStart,
                 onSeekStop = onSeekStop,
-                modifier = Modifier.fillMaxWidth().offset(y = 6.dp),
+                modifier = progressModifier,
             )
         }
     }
@@ -3204,6 +3253,9 @@ internal fun Color.toSoftCoverSurfaceColor(alpha: Float = 0.20f): Color {
 
 internal fun Color.toBrightCoverBorderColor(alpha: Float = 0.72f): Color =
     androidx.compose.ui.graphics.lerp(this.copy(alpha = 1f), Color.White, 0.22f).copy(alpha = alpha)
+
+internal fun Color.toBrightCapsuleContentColor(alpha: Float = 0.96f): Color =
+    androidx.compose.ui.graphics.lerp(this.copy(alpha = 1f), Color.White, 0.42f).copy(alpha = alpha)
 
 /**
  * 提取封面最亮的颜色，供列表当前播放歌曲的柱状频谱使用。

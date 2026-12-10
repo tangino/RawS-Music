@@ -2620,20 +2620,24 @@ private fun MiddleSongRow(
         .clip(RoundedCornerShape(14.dp))
         .background(rowBackground)
         .let { base ->
-            if (wideCardStyle) {
-                val borderColor = if (isCurrent) {
-                    currentHighlightColor?.toBrightCoverBorderColor()
+            when {
+                isCurrent -> {
+                    val borderColor = currentHighlightColor?.toBrightCoverBorderColor()
                         ?: primaryTextColor.copy(alpha = 0.22f)
-                } else {
-                    primaryTextColor.copy(alpha = 0.07f)
+                    base.border(
+                        width = 0.85.dp,
+                        color = borderColor,
+                        shape = RoundedCornerShape(14.dp),
+                    )
                 }
-                base.border(
-                    width = if (isCurrent) 0.85.dp else 0.6.dp,
-                    color = borderColor,
-                    shape = RoundedCornerShape(14.dp),
-                )
-            } else {
-                base
+                wideCardStyle -> {
+                    base.border(
+                        width = 0.6.dp,
+                        color = primaryTextColor.copy(alpha = 0.07f),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                }
+                else -> base
             }
         }
         .clickable(onClick = onClick)

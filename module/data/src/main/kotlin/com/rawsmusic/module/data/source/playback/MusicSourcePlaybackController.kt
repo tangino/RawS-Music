@@ -191,7 +191,7 @@ object MusicSourcePlaybackController {
     fun isMedia3Active(): Boolean = exoPlayer != null && exoPlayerGeneration == generations.get()
 
     /** 供宿主 PlayerController（通知栏/锁屏/迷你播放器/蓝牙线控）转发暂停动作。 */
-    fun pauseExternal() = pauseExoPlayer()
+    fun pauseExternal(reason: String = "external") = pauseExoPlayer(reason)
 
     /** 供宿主 PlayerController（通知栏/锁屏/迷你播放器/蓝牙线控）转发恢复播放动作。 */
     fun resumeExternal() = resumeExoPlayer()
@@ -811,7 +811,7 @@ object MusicSourcePlaybackController {
         if (rawPlatformOrSourceId.isNullOrBlank()) return "在线音源"
         val p = rawPlatformOrSourceId.trim().lowercase()
         return when {
-            p == "kuwo_car" || p.contains("酷我车载") -> "酷我车载"
+            p == "kuwo_car" || p.contains("酷我车载") -> "酷我音乐"
             p == "netease" || p == "wy" || p.contains("163") || p.contains("网易") -> "网易云音乐"
             p == "qq" || p == "tx" || p.contains("tencent") || p.contains("qq") -> "QQ音乐"
             p == "kugou" || p == "kg" || p.contains("酷狗") -> "酷狗音乐"
@@ -1102,9 +1102,9 @@ object MusicSourcePlaybackController {
         schedulePreloadNext()
     }
 
-    private fun pauseInternal() {
+    private fun pauseInternal(reason: String = "internal_play_pause") {
         if (isMedia3Active()) {
-            pauseExoPlayer()
+            pauseExoPlayer(reason)
         } else if (prepared) {
             backend?.pause()
         }
@@ -1434,6 +1434,12 @@ object MusicSourcePlaybackController {
                     if (generation != generations.get() || exoPlayer !== player) return
                     when (playbackState) {
                         Player.STATE_BUFFERING -> {
+                            AppLogger.i(
+                                TAG,
+                                "${OnlinePlaybackDiagnostics.PREFIX} EXO_BUFFERING generation=$generation " +
+                                    "posMs=${player.currentPosition.coerceAtLeast(0L)} buffered=${player.bufferedPercentage}% " +
+                                    "playWhenReady=${player.playWhenReady} suppression=${player.playbackSuppressionReason}",
+                            )
                             mutableSnapshot.value = mutableSnapshot.value.copy(
                                 bufferedPercent = player.bufferedPercentage.coerceIn(0, 100),
                             )
@@ -1535,6 +1541,30 @@ object MusicSourcePlaybackController {
                     }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (generation != generations.get() || exoPlayer !== player) return
+                    if (!playWhenReady) {
+                        AppLogger.w(
+                            TAG,
+                            "${OnlinePlaybackDiagnostics.PREFIX} EXO_PLAY_WHEN_READY_FALSE generation=$generation " +
+                                "reason=$reason state=${player.playbackState} posMs=${player.currentPosition.coerceAtLeast(0L)} " +
+                                "buffered=${player.bufferedPercentage}% suppression=${player.playbackSuppressionReason}",
+                        )
+                    }
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    if (generation != generations.get() || exoPlayer !== player) return
+                    if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        AppLogger.w(
+                            TAG,
+                            "${OnlinePlaybackDiagnostics.PREFIX} EXO_SUPPRESSED generation=$generation " +
+                                "suppression=$playbackSuppressionReason state=${player.playbackState} " +
+                                "playWhenReady=${player.playWhenReady} posMs=${player.currentPosition.coerceAtLeast(0L)}",
+                        )
+                    }
+                }
+
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (generation != generations.get() || exoPlayer !== player) return
                     if (!prepared) return
@@ -1550,6 +1580,15 @@ object MusicSourcePlaybackController {
                         MusicSourcePlaybackStatus.Playing
                     } else {
                         MusicSourcePlaybackStatus.Paused
+                    }
+                    if (!isPlaying && targetStatus == MusicSourcePlaybackStatus.Paused) {
+                        AppLogger.w(
+                            TAG,
+                            "${OnlinePlaybackDiagnostics.PREFIX} EXO_IS_PLAYING_PAUSED generation=$generation " +
+                                "state=${player.playbackState} playWhenReady=${player.playWhenReady} " +
+                                "suppression=${player.playbackSuppressionReason} posMs=${player.currentPosition.coerceAtLeast(0L)} " +
+                                "buffered=${player.bufferedPercentage}%",
+                        )
                     }
                     mutableSnapshot.value = current.copy(
                         status = targetStatus,
@@ -1599,10 +1638,24 @@ object MusicSourcePlaybackController {
         }
     }
 
-    private fun pauseExoPlayer() {
+    private fun pauseExoPlayer(reason: String = "unknown") {
         runOnMainThread {
             val player = exoPlayer ?: return@runOnMainThread
             if (exoPlayerGeneration != generations.get()) return@runOnMainThread
+            val caller = Throwable().stackTrace
+                .drop(1)
+                .firstOrNull { frame ->
+                    !frame.className.endsWith("MusicSourcePlaybackController") &&
+                        !frame.className.startsWith("android.os.")
+                }
+                ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                ?: "unknown"
+            AppLogger.w(
+                TAG,
+                "${OnlinePlaybackDiagnostics.PREFIX} EXO_PAUSE_CALL generation=$exoPlayerGeneration " +
+                    "reason=$reason caller=$caller posMs=${player.currentPosition.coerceAtLeast(0L)} " +
+                    "state=${player.playbackState} playWhenReady=${player.playWhenReady}",
+            )
             runCatching { player.pause() }.onSuccess {
                 mutableSnapshot.value = mutableSnapshot.value.copy(
                     status = MusicSourcePlaybackStatus.Paused,
