@@ -69,14 +69,64 @@ object CloudPlaylistSyncService {
 
     private const val TAG = "CloudSync"
     private const val AUTO_UPLOAD_DELAY_MS = 3_000L
+    private const val COLD_START_PULL_DELAY_MS = 800L
 
     private val autoUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val autoUploadMutex = Mutex()
     private val autoUploadInstalled = AtomicBoolean(false)
+    private val coldStartPullTriggered = AtomicBoolean(false)
     private val isRestoring = AtomicBoolean(false)
 
     @Volatile
     private var pendingAutoUploadJob: Job? = null
+
+    /**
+     * 冷启动自动增量同步：
+     * 每次应用进程冷启动进入主界面时仅执行一次；若用户已登录 Cloudflare D1 同步账号，
+     * 则延迟片刻避开首帧渲染高峰后，在后台从云端拉取歌单并以增量合并模式（`merge`）落盘，
+     * 完成后通过全局 Toast（`AppNoticeBus`）提示用户。
+     */
+    fun triggerColdStartIncrementalPullIfNeeded(context: Context) {
+        if (!CloudSyncClient.isConfigured()) return
+        if (!coldStartPullTriggered.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        autoUploadScope.launch {
+            delay(COLD_START_PULL_DELAY_MS)
+            if (!CloudSyncClient.isConfigured()) return@launch
+            autoUploadMutex.withLock {
+                if (!CloudSyncClient.isConfigured()) return@withLock
+                AppLogger.i(TAG, "触发冷启动云端歌单自动增量同步")
+                when (val result = restore(context = appContext, mode = CloudSyncClient.MODE_MERGE)) {
+                    is CloudSyncResult.Success -> {
+                        val report = result.data
+                        AppLogger.i(
+                            TAG,
+                            "冷启动云端歌单增量同步完成: playlists=${report.playlistsWritten}, " +
+                                "favorites=${report.favoritesApplied}, disliked=${report.dislikedApplied}, " +
+                                "onlineFavorites=${report.onlineFavoritesApplied}",
+                        )
+                        val msg = if (report.playlistsWritten > 0) {
+                            "云端歌单已自动增量同步（${report.playlistsWritten} 个歌单）"
+                        } else {
+                            "云端歌单已自动增量同步"
+                        }
+                        AppNoticeBus.post(
+                            message = msg,
+                            icon = AppNoticeIcon.PLAYLIST,
+                        )
+                    }
+                    is CloudSyncResult.Failure -> {
+                        if (result.code == 404) {
+                            AppLogger.i(TAG, "冷启动云端歌单增量同步跳过：云端暂无歌单备份")
+                        } else {
+                            AppLogger.w(TAG, "冷启动云端歌单增量同步失败: code=${result.code}, msg=${result.message}")
+                            AppNoticeBus.error("云端歌单自动同步失败：${result.message}")
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * 安装歌单歌曲增删自动同步监听：

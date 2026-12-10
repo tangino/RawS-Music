@@ -1072,6 +1072,10 @@
     <string name="player_middle_add_to_queue">加入队列</string>
     <string name="player_middle_queue_summary">当前播放队列 · 共 %1$d 首</string>
     <string name="player_middle_songs_summary">曲库歌曲 · 共 %1$d 首</string>
+    <string name="player_middle_playlists_categorize">分类显示</string>
+    <string name="player_middle_playlists_categorize_cd">按本地与网络歌单分类显示</string>
+    <string name="player_middle_section_local_playlists">本地歌单</string>
+    <string name="player_middle_section_online_playlists">网络歌单</string>
     <string name="online_detail_add_to_queue">加入队列</string>
     <string name="online_detail_added_to_queue">已添加 %1$d 首歌曲到播放队列</string>
     <string name="online_detail_added_to_queue_and_playing">已将 %1$d 首歌曲加入队列并开始播放</string>

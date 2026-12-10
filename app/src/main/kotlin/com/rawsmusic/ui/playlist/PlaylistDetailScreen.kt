@@ -2,6 +2,8 @@ package com.rawsmusic.ui.playlist
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,10 +44,16 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.zIndex
@@ -68,6 +76,7 @@ import com.rawsmusic.core.ui.scene.LocalSceneChromeAlpha
 import com.rawsmusic.core.ui.scene.NavScene
 import com.rawsmusic.core.ui.scene.bottomChromeNestedScroll
 import com.rawsmusic.core.ui.scene.pages.LibraryListScaffold
+import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
 import com.rawsmusic.core.ui.widget.player.shareSelectedAudio
 import com.rawsmusic.core.ui.widget.selection.SongMultiSelectActionBar
 import com.rawsmusic.core.ui.widget.selection.rememberSongMultiSelectState
@@ -187,7 +196,16 @@ fun PlaylistDetailScreen(
         }
     }
 
-    // 顶栏右侧：多选模式显示关闭；常规模式有歌曲时提供歌单内搜索入口
+    var showHeaderCover by remember {
+        mutableStateOf(AppPreferences.UI.playlistHeaderCoverVisible)
+    }
+    val detailHeaderCoverAlpha by animateFloatAsState(
+        targetValue = if (showHeaderCover) 1f else 0f,
+        animationSpec = tween(220),
+        label = "playlistDetailHeaderCoverAlpha",
+    )
+
+    // 顶栏右侧：多选模式显示关闭；常规模式提供 Header 封面开关与歌单内搜索入口
     val headerTrailingContent: (@Composable () -> Unit)? = when {
         multiSelectState.isActive -> {
             {
@@ -223,22 +241,40 @@ fun PlaylistDetailScreen(
                 }
             }
         }
-        songs.isNotEmpty() -> {
+        else -> {
             {
-                IconButton(
-                    onClick = { isSearchMode = true },
-                    modifier = Modifier.size(42.dp),
+                Row(
+                    modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = MiuixIcons.Regular.Search,
-                        contentDescription = stringResource(com.rawsmusic.core.ui.R.string.playlist_in_search_action),
-                        tint = colors.onSurface,
-                        modifier = Modifier.size(20.dp),
+                    PlaylistHeaderCoverToggleButton(
+                        visible = showHeaderCover,
+                        activeTint = colors.primary,
+                        inactiveTint = colors.onSurface.copy(alpha = 0.82f),
+                        activeBg = colors.onSurface.copy(alpha = 0.12f),
+                        onToggle = {
+                            val next = !showHeaderCover
+                            showHeaderCover = next
+                            AppPreferences.UI.playlistHeaderCoverVisible = next
+                        },
                     )
+                    if (songs.isNotEmpty()) {
+                        IconButton(
+                            onClick = { isSearchMode = true },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = MiuixIcons.Regular.Search,
+                                contentDescription = stringResource(com.rawsmusic.core.ui.R.string.playlist_in_search_action),
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
-        else -> null
     }
 
     val showActionBar = !multiSelectState.isActive && !isSearchMode && (songs.isNotEmpty() || playlist != null)
@@ -280,6 +316,7 @@ fun PlaylistDetailScreen(
         onPlay = { if (displayedSongs.isNotEmpty()) onPlaySong(displayedSongs, 0) },
         onShuffle = { if (displayedSongs.isNotEmpty()) onPlaySong(displayedSongs.shuffled(), 0) },
         showHeaderShuffle = false,
+        topGlassTailOnlyWhenScrolled = true,
         headerTrailingContent = headerTrailingContent,
         contentOverlap = 0.dp,
         modifier = Modifier.fillMaxSize().bottomChromeNestedScroll()
@@ -291,29 +328,110 @@ fun PlaylistDetailScreen(
             showFailedBanner -> bannerTopOffset + 68.dp
             else -> bannerTopOffset
         }
-        if (displayedSongs.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().then(backdropSource),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isSearchMode && normalizedQuery.isNotEmpty()) {
-                        stringResource(com.rawsmusic.core.ui.R.string.playlist_in_search_empty)
-                    } else {
-                        stringResource(R.string.playlist_empty)
-                    },
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 15.sp
-                )
+        val detailHeaderCoverKey = remember(playlist?.coverUrl, songs) {
+            playlist?.coverUrl?.takeIf { it.isNotBlank() }
+                ?: songs.firstOrNull()?.let { first ->
+                    first.coverKey.ifBlank { first.albumArtPath }
+                }?.takeIf { it.isNotBlank() }
+        }
+        val detailHeaderBackdropHeight = listTopPadding + 132.dp
+        val detailSceneChrome = LocalSceneChromeAlpha.current
+        val isExitingDetailScene = detailSceneChrome.topMenuExitSceneId == NavScene.PLAYLIST_DETAIL_PAGE.name
+        val useTabletDetailLayout = com.rawsmusic.core.ui.scene.LocalRawWindowLayoutProfile.current.widthClass !=
+            com.rawsmusic.core.ui.scene.RawWindowWidthClass.Compact
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(backdropSource),
+        ) {
+            if (!detailHeaderCoverKey.isNullOrBlank() && detailHeaderCoverAlpha > 0.001f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(detailHeaderBackdropHeight)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                            val progress = detailSceneChrome.topMenuExitProgressProvider?.invoke()
+                            val sceneAlpha = if (isExitingDetailScene && progress != null) {
+                                (1f - progress).coerceIn(0f, 1f)
+                            } else {
+                                detailSceneChrome.topMenuProvider?.invoke() ?: detailSceneChrome.topMenu
+                            }
+                            alpha = sceneAlpha * detailHeaderCoverAlpha
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.96f),
+                                    0.42f to Color.Black.copy(alpha = 0.84f),
+                                    0.74f to Color.Black.copy(alpha = 0.34f),
+                                    1.0f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                            if (useTabletDetailLayout) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.06f to Color.Black.copy(alpha = 0.45f),
+                                        0.18f to Color.Black,
+                                        1.0f to Color.Black,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        },
+                ) {
+                    BitmapImage(
+                        key = detailHeaderCoverKey,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        targetWidth = 1080,
+                        targetHeight = 640,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = 0.54f },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.36f),
+                                    0.38f to Color.Black.copy(alpha = 0.14f),
+                                    1.0f to Color.Transparent,
+                                ),
+                            ),
+                    )
+                }
             }
-        } else {
-            ComposeVirtualListFull(
-                songs = displayedSongs,
-                playingSongId = playingSongId,
-                selectedPositions = selectedPositions,
-                state = state,
-                contentTopPadding = listTopPadding,
-                modifier = Modifier.fillMaxSize().then(backdropSource),
+
+            if (displayedSongs.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isSearchMode && normalizedQuery.isNotEmpty()) {
+                            stringResource(com.rawsmusic.core.ui.R.string.playlist_in_search_empty)
+                        } else {
+                            stringResource(R.string.playlist_empty)
+                        },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 15.sp
+                    )
+                }
+            } else {
+                ComposeVirtualListFull(
+                    songs = displayedSongs,
+                    playingSongId = playingSongId,
+                    selectedPositions = selectedPositions,
+                    state = state,
+                    contentTopPadding = listTopPadding,
+                    modifier = Modifier.fillMaxSize(),
                 onSongClick = { song, index ->
                     if (multiSelectState.isActive) {
                         multiSelectState.toggle(song)
@@ -353,6 +471,7 @@ fun PlaylistDetailScreen(
                     }
                 }
             )
+            }
         }
 
         // 歌单内搜索栏（支持搜索当前歌单内的本地与非本地/网络歌曲）

@@ -1036,6 +1036,10 @@
     <string name="playlist_group_default_name">默认</string>
     <string name="playlist_group_menu_summary">管理该分组</string>
     <string name="playlist_group_action_create">新建分组</string>
+    <string name="playlist_toolbar_show">显示歌单管理工具</string>
+    <string name="playlist_toolbar_hide">隐藏歌单管理工具</string>
+    <string name="playlist_header_cover_show">显示顶栏封面背景</string>
+    <string name="playlist_header_cover_hide">隐藏顶栏封面背景</string>
     <string name="playlist_group_action_rename">重命名分组</string>
     <string name="playlist_group_action_delete">删除分组</string>
     <string name="playlist_group_action_move_up">上移</string>

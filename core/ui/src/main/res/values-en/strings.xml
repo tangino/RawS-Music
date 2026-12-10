@@ -594,6 +594,10 @@
     <string name="player_middle_add_to_queue">Add to Queue</string>
     <string name="player_middle_queue_summary">Queue · %1$d tracks</string>
     <string name="player_middle_songs_summary">Library · %1$d tracks</string>
+    <string name="player_middle_playlists_categorize">Group</string>
+    <string name="player_middle_playlists_categorize_cd">Group by local and online playlists</string>
+    <string name="player_middle_section_local_playlists">Local Playlists</string>
+    <string name="player_middle_section_online_playlists">Online Playlists</string>
     <string name="online_detail_add_to_queue">Add to Queue</string>
     <string name="online_detail_added_to_queue">Added %1$d tracks to queue</string>
     <string name="online_detail_added_to_queue_and_playing">Added %1$d tracks and started playback</string>

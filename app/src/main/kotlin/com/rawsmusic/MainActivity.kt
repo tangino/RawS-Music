@@ -2592,6 +2592,8 @@ class MainActivity : ComponentActivity() {
         mainHandler.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 requestAudioPermission()
+                com.rawsmusic.module.online.sync.CloudPlaylistSyncService
+                    .triggerColdStartIncrementalPullIfNeeded(this)
             }
         }, 750L)
     }

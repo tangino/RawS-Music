@@ -256,6 +256,8 @@ fun LibraryListScaffold(
     showHeaderMore: Boolean = true,
     showHeaderSearch: Boolean = true,
     showHeaderShuffle: Boolean = true,
+    showTopGlassTail: Boolean = true,
+    topGlassTailOnlyWhenScrolled: Boolean = false,
     headerTrailingContent: (@Composable () -> Unit)? = null,
     content: @Composable BoxScope.(contentTopPadding: Dp, backdropSource: Modifier) -> Unit
 ) {
@@ -421,32 +423,39 @@ fun LibraryListScaffold(
                         // extra offscreen layer and breaks the progressive blur chain.
                         .zIndex(40f)
                 ) {
-                    TopGradientGlassTail(
-                        hazeState = hazeState,
-                        blurSupported = blurSupported,
-                        blurActive = blurActive,
-                        isLight = isLight,
-                        // Content-behind changes only body geometry. A HAZE detail header still
-                        // needs the fixed glass effect over the hero/list pixels underneath it.
-                        transparentStyle = transparentTopChrome,
-                        overlayProgress = overlayProgressState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(toolbarHeight + 8.dp)
-                            .graphicsLayer {
-                                val sceneAlpha = sceneTopMenuAlphaProvider?.invoke() ?: sceneTopMenuAlpha
-                                val progress = topMenuExitProgressProvider?.invoke()?.coerceIn(0f, 1f) ?: 0f
-                                val externalAlpha = externalPlayerTransform
-                                    ?.alphaProvider
-                                    ?.invoke()
-                                    ?.coerceIn(0f, 1f)
-                                    ?: 1f
-                                // Background/glass follows retained-view implementation's separate scene child: fade
-                                // only. Never scale or translate the Haze effect itself.
-                                alpha = sceneAlpha * topMenuVisibility *
-                                    topChromeSceneRole.visibilityAt(progress) * externalAlpha
-                            }
-                    )
+                    if (showTopGlassTail) {
+                        TopGradientGlassTail(
+                            hazeState = hazeState,
+                            blurSupported = blurSupported,
+                            blurActive = blurActive,
+                            isLight = isLight,
+                            // Content-behind changes only body geometry. A HAZE detail header still
+                            // needs the fixed glass effect over the hero/list pixels underneath it.
+                            transparentStyle = transparentTopChrome,
+                            overlayProgress = overlayProgressState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(toolbarHeight + if (topGlassTailOnlyWhenScrolled) 16.dp else 8.dp)
+                                .graphicsLayer {
+                                    val sceneAlpha = sceneTopMenuAlphaProvider?.invoke() ?: sceneTopMenuAlpha
+                                    val progress = topMenuExitProgressProvider?.invoke()?.coerceIn(0f, 1f) ?: 0f
+                                    val externalAlpha = externalPlayerTransform
+                                        ?.alphaProvider
+                                        ?.invoke()
+                                        ?.coerceIn(0f, 1f)
+                                        ?: 1f
+                                    val scrollReveal = if (topGlassTailOnlyWhenScrolled) {
+                                        overlayProgressState.value.coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                    // Background/glass follows retained-view implementation's separate scene child: fade
+                                    // only. Never scale or translate the Haze effect itself.
+                                    alpha = sceneAlpha * topMenuVisibility *
+                                        topChromeSceneRole.visibilityAt(progress) * externalAlpha * scrollReveal
+                                }
+                        )
+                    }
 
                     SongsTopMenuBar(
                         title = title,
@@ -562,6 +571,8 @@ internal fun LibraryTopChromeTransitionOverlay(
     showHeaderMore: Boolean = true,
     showHeaderSearch: Boolean = true,
     showHeaderShuffle: Boolean = true,
+    showTopGlassTail: Boolean = true,
+    topGlassTailOnlyWhenScrolled: Boolean = false,
     headerTrailingContent: (@Composable () -> Unit)? = null,
 ) {
     val sceneChrome = LocalSceneChromeAlpha.current

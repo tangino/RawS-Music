@@ -3,6 +3,7 @@ package com.rawsmusic.poweramp
 import android.content.Context
 import android.os.SystemClock
 import com.rawsmusic.core.common.model.DISLIKED_PLAYLIST_ID
+import com.rawsmusic.core.common.model.FAVORITES_PLAYLIST_ID
 import com.rawsmusic.core.common.model.isOnlineSongKey
 import com.rawsmusic.core.common.source.RawResolvedAudioSource
 import com.rawsmusic.core.common.source.RawSourceMediaItem
@@ -137,6 +138,34 @@ internal object PowerampLibraryCatalog {
     @Volatile
     private var cachedOnlineFavorites: List<OnlinePlaylistFavoriteEntity> = emptyList()
 
+    private val scannedPlaylistDocIds: MutableSet<String> by lazy {
+        ConcurrentHashMap.newKeySet<String>().apply {
+            AppPreferences.Source.powerampScannedPlaylistDocIds
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { add(it) }
+        }
+    }
+
+    /** 记录 Poweramp 已实际勾选并扫描过的具体歌单目录（仅具体歌单目录，不含父级容器目录）。 */
+    fun markPlaylistScannedByPoweramp(documentId: String) {
+        if (documentId != DOC_DIR_GUESS_LIKE &&
+            !documentId.startsWith(PREFIX_USER_PLAYLIST) &&
+            !documentId.startsWith(PREFIX_ONLINE_PLAYLIST)
+        ) {
+            return
+        }
+        if (scannedPlaylistDocIds.add(documentId)) {
+            AppPreferences.Source.powerampScannedPlaylistDocIds = scannedPlaylistDocIds.joinToString("\n")
+        }
+    }
+
+    /** 判断某个具体歌单目录是否曾在 Poweramp 中被勾选扫描过。 */
+    fun isPlaylistScannedByPoweramp(documentId: String): Boolean {
+        return documentId in scannedPlaylistDocIds
+    }
+
     private val onlinePlaylistTracksCache = ConcurrentHashMap<String, Pair<Long, List<OnlineSongItem>>>()
     private val snapshotLock = Any()
 
@@ -177,8 +206,11 @@ internal object PowerampLibraryCatalog {
     fun getUserPlaylists(context: Context): List<CatalogPlaylist> {
         ensureSnapshotLoaded(context)
         val songsById = cachedUserSongsByPlaylist
-        return cachedUserPlaylists.map { entity ->
+        return cachedUserPlaylists.mapNotNull { entity ->
             val playlistSongs = songsById[entity.playlistId].orEmpty()
+            if (entity.playlistId == FAVORITES_PLAYLIST_ID && playlistSongs.isEmpty()) {
+                return@mapNotNull null
+            }
             val firstCover = playlistSongs
                 .firstOrNull { it.albumArtPath.isNotBlank() }
                 ?.albumArtPath
@@ -470,7 +502,8 @@ internal object PowerampLibraryCatalog {
 
     fun getLastModifiedForDirectory(context: Context, documentId: String): Long {
         return when (documentId) {
-            DOC_ROOT, DOC_DIR_PLAYLISTS -> {
+            DOC_DIR_PLAYLISTS -> 1L
+            DOC_ROOT -> {
                 getAllPlaylists(context).maxOfOrNull { it.lastModifiedMs } ?: 1L
             }
             DOC_DIR_GUESS_LIKE -> {

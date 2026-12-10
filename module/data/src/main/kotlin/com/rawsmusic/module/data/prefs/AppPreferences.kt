@@ -982,6 +982,21 @@ object AppPreferences {
             get() = kv.decodeBool("ui_landscape_player_middle_column_wide_mode", false)
             set(value) { kv.encode("ui_landscape_player_middle_column_wide_mode", value) }
 
+        /** 大屏横屏播放页中间栏歌单页是否按「本地歌单 / 网络歌单」分类显示，默认关闭（平铺）。 */
+        var landscapePlayerMiddlePlaylistsCategorized: Boolean
+            get() = kv.decodeBool("ui_landscape_player_middle_playlists_categorized", false)
+            set(value) { kv.encode("ui_landscape_player_middle_playlists_categorized", value) }
+
+        /** 主界面歌单页顶部「分类筛选与歌单管理工具条」是否显示，默认显示。 */
+        var playlistHeaderToolbarVisible: Boolean
+            get() = kv.decodeBool("ui_playlist_header_toolbar_visible", true)
+            set(value) { kv.encode("ui_playlist_header_toolbar_visible", value) }
+
+        /** 歌单页与歌单详情页 Header 是否显示封面背景，默认显示。 */
+        var playlistHeaderCoverVisible: Boolean
+            get() = kv.decodeBool("ui_playlist_header_cover_visible", true)
+            set(value) { kv.encode("ui_playlist_header_cover_visible", value) }
+
         /** 普通播放页专辑图切换动画：0=透视切换，1=内倾轮播，2=平移。 */
         var playerArtworkAnimationStyle: Int
             get() = kv.decodeInt("ui_player_artwork_animation_style", 0).coerceIn(0, 2)
@@ -2508,6 +2523,11 @@ object AppPreferences {
         var powerampGuessLikeUpdatedAtMs: Long
             get() = kv.decodeLong("poweramp_guess_like_updated_at_ms", 1L)
             set(value) { kv.encode("poweramp_guess_like_updated_at_ms", value) }
+
+        /** Poweramp 实际勾选并扫描过的具体歌单 documentId 列表（换行分隔） */
+        var powerampScannedPlaylistDocIds: String
+            get() = kv.decodeString("poweramp_scanned_playlist_doc_ids", "").orEmpty()
+            set(value) { kv.encode("poweramp_scanned_playlist_doc_ids", value) }
     }
 
     object FloatingWindow {

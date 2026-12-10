@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -240,6 +241,9 @@ fun PlayerLibraryMiddleColumn(
     var drillDownTarget by remember { mutableStateOf<MiddleDrillDownTarget?>(null) }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var categorizePlaylists by remember {
+        mutableStateOf(AppPreferences.UI.landscapePlayerMiddlePlaylistsCategorized)
+    }
 
     // 当播放器队列仅有 1 首歌曲且当前来源为在线歌单时，异步拉取所属在线歌单完整队列
     var currentPlayedOnlineSongs by remember { mutableStateOf<List<AudioFile>>(emptyList()) }
@@ -709,6 +713,20 @@ fun PlayerLibraryMiddleColumn(
                             )
                         }
                     }
+                }
+
+                if (selectedTab == MiddleLibraryTab.PLAYLISTS) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    MiddlePlaylistCategorizeChip(
+                        active = categorizePlaylists,
+                        primaryTextColor = primaryTextColor,
+                        secondaryTextColor = secondaryTextColor,
+                        onClick = {
+                            val next = !categorizePlaylists
+                            categorizePlaylists = next
+                            AppPreferences.UI.landscapePlayerMiddlePlaylistsCategorized = next
+                        },
+                    )
                 }
 
                 if (wideMode) {
@@ -1204,7 +1222,9 @@ fun PlayerLibraryMiddleColumn(
                     val disTitle = stringResource(R.string.player_middle_disliked)
                     val visibleLocalPlaylists = remember(userPlaylists, trimmedQuery, favTitle, disTitle) {
                         userPlaylists.filter { pl ->
-                            if (pl.id == DISLIKED_PLAYLIST_ID && pl.songs.isEmpty()) return@filter false
+                            if ((pl.id == FAVORITES_PLAYLIST_ID || pl.id == DISLIKED_PLAYLIST_ID) && pl.songs.isEmpty()) {
+                                return@filter false
+                            }
                             if (trimmedQuery.isBlank()) return@filter true
                             val displayName = when (pl.id) {
                                 FAVORITES_PLAYLIST_ID -> favTitle
@@ -1219,10 +1239,28 @@ fun PlayerLibraryMiddleColumn(
                             onlineFavorites
                         } else {
                             onlineFavorites.filter {
+                                val platformName = OnlinePlatform.fromId(it.platform)?.displayName.orEmpty()
                                 it.title.contains(trimmedQuery, ignoreCase = true) ||
-                                    it.platform.contains(trimmedQuery, ignoreCase = true)
+                                    it.platform.contains(trimmedQuery, ignoreCase = true) ||
+                                    platformName.contains(trimmedQuery, ignoreCase = true)
                             }
                         }
+                    }
+                    val groupedOnlinePlaylists = remember(visibleOnlinePlaylists) {
+                        val buckets = linkedMapOf<String, Pair<String, MutableList<OnlinePlaylistFavoriteEntity>>>()
+                        OnlinePlatform.entries.forEach { platform ->
+                            buckets[platform.id] = platform.displayName to mutableListOf()
+                        }
+                        visibleOnlinePlaylists.forEach { entity ->
+                            val matched = OnlinePlatform.fromId(entity.platform)
+                            val key = matched?.id ?: entity.platform.trim().lowercase().ifEmpty { "other" }
+                            val label = matched?.displayName ?: entity.platform.ifBlank { "Online" }
+                            val bucket = buckets.getOrPut(key) { label to mutableListOf() }
+                            bucket.second.add(entity)
+                        }
+                        buckets.entries
+                            .filter { it.value.second.isNotEmpty() }
+                            .map { (platformKey, pair) -> Triple(platformKey, pair.first, pair.second.toList()) }
                     }
 
                     if (visibleLocalPlaylists.isEmpty() && visibleOnlinePlaylists.isEmpty()) {
@@ -1239,6 +1277,20 @@ fun PlayerLibraryMiddleColumn(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (categorizePlaylists && visibleLocalPlaylists.isNotEmpty()) {
+                                item(
+                                    key = "wide_header_local_pl",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
+                                    MiddlePlaylistSectionHeader(
+                                        title = stringResource(R.string.player_middle_section_local_playlists),
+                                        count = visibleLocalPlaylists.size,
+                                        primaryTextColor = primaryTextColor,
+                                        secondaryTextColor = secondaryTextColor,
+                                    )
+                                }
+                            }
+
                             gridItemsIndexed(
                                 items = visibleLocalPlaylists,
                                 key = { _, pl -> "wide_local_pl_${pl.id}" },
@@ -1291,42 +1343,92 @@ fun PlayerLibraryMiddleColumn(
                                 )
                             }
 
-                            gridItemsIndexed(
-                                items = visibleOnlinePlaylists,
-                                key = { _, item -> "wide_online_pl_${item.playlistKey}" },
-                            ) { _, item ->
-                                val platformLabel = OnlinePlatform.entries.firstOrNull {
-                                    it.id.equals(item.platform, ignoreCase = true)
-                                }?.displayName ?: item.platform
-                                val isCardBusy = busyCardKey == "play_${item.playlistKey}" ||
-                                    busyCardKey == "queue_${item.playlistKey}"
-                                val onlineSubtitle = buildString {
-                                    append(stringResource(R.string.player_middle_online_tag, platformLabel))
-                                    if (item.trackCount > 0) {
-                                        append(" · ")
-                                        append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                            if (categorizePlaylists) {
+                                groupedOnlinePlaylists.forEachIndexed { groupIndex, (platformKey, platformTitle, groupItems) ->
+                                    item(
+                                        key = "wide_header_online_pl_$platformKey",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                    ) {
+                                        MiddlePlaylistSectionHeader(
+                                            title = platformTitle,
+                                            count = groupItems.size,
+                                            primaryTextColor = primaryTextColor,
+                                            secondaryTextColor = secondaryTextColor,
+                                            topPadding = if (visibleLocalPlaylists.isNotEmpty() || groupIndex > 0) 6.dp else 0.dp,
+                                        )
+                                    }
+
+                                    gridItemsIndexed(
+                                        items = groupItems,
+                                        key = { _, item -> "wide_online_pl_${item.playlistKey}" },
+                                    ) { _, item ->
+                                        val isCardBusy = busyCardKey == "play_${item.playlistKey}" ||
+                                            busyCardKey == "queue_${item.playlistKey}"
+                                        val onlineSubtitle = buildString {
+                                            append(stringResource(R.string.player_middle_online_tag, platformTitle))
+                                            if (item.trackCount > 0) {
+                                                append(" · ")
+                                                append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                                            }
+                                        }
+                                        MiddleWideMediaGridCard(
+                                            title = item.title,
+                                            subtitle = onlineSubtitle,
+                                            badgeText = null,
+                                            topTagText = null,
+                                            coverKey = item.coverUrl,
+                                            showCover = showCovers,
+                                            fallbackIcon = MiuixIcons.Regular.ListView,
+                                            primaryTextColor = primaryTextColor,
+                                            secondaryTextColor = secondaryTextColor,
+                                            isActionBusy = isCardBusy,
+                                            onPlayAll = { playOnlineFavoritePlaylist(item) },
+                                            onAddToQueue = { appendOnlineFavoritePlaylistToQueue(item) },
+                                            onClick = {
+                                                drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
+                                                    entity = item,
+                                                    title = item.title,
+                                                )
+                                            },
+                                        )
                                     }
                                 }
-                                MiddleWideMediaGridCard(
-                                    title = item.title,
-                                    subtitle = onlineSubtitle,
-                                    badgeText = null,
-                                    topTagText = null,
-                                    coverKey = item.coverUrl,
-                                    showCover = showCovers,
-                                    fallbackIcon = MiuixIcons.Regular.ListView,
-                                    primaryTextColor = primaryTextColor,
-                                    secondaryTextColor = secondaryTextColor,
-                                    isActionBusy = isCardBusy,
-                                    onPlayAll = { playOnlineFavoritePlaylist(item) },
-                                    onAddToQueue = { appendOnlineFavoritePlaylistToQueue(item) },
-                                    onClick = {
-                                        drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
-                                            entity = item,
-                                            title = item.title,
-                                        )
-                                    },
-                                )
+                            } else {
+                                gridItemsIndexed(
+                                    items = visibleOnlinePlaylists,
+                                    key = { _, item -> "wide_online_pl_${item.playlistKey}" },
+                                ) { _, item ->
+                                    val platformLabel = OnlinePlatform.fromId(item.platform)?.displayName ?: item.platform
+                                    val isCardBusy = busyCardKey == "play_${item.playlistKey}" ||
+                                        busyCardKey == "queue_${item.playlistKey}"
+                                    val onlineSubtitle = buildString {
+                                        append(stringResource(R.string.player_middle_online_tag, platformLabel))
+                                        if (item.trackCount > 0) {
+                                            append(" · ")
+                                            append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                                        }
+                                    }
+                                    MiddleWideMediaGridCard(
+                                        title = item.title,
+                                        subtitle = onlineSubtitle,
+                                        badgeText = null,
+                                        topTagText = null,
+                                        coverKey = item.coverUrl,
+                                        showCover = showCovers,
+                                        fallbackIcon = MiuixIcons.Regular.ListView,
+                                        primaryTextColor = primaryTextColor,
+                                        secondaryTextColor = secondaryTextColor,
+                                        isActionBusy = isCardBusy,
+                                        onPlayAll = { playOnlineFavoritePlaylist(item) },
+                                        onAddToQueue = { appendOnlineFavoritePlaylistToQueue(item) },
+                                        onClick = {
+                                            drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
+                                                entity = item,
+                                                title = item.title,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1336,6 +1438,17 @@ fun PlayerLibraryMiddleColumn(
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
+                            if (categorizePlaylists && visibleLocalPlaylists.isNotEmpty()) {
+                                item(key = "header_local_pl") {
+                                    MiddlePlaylistSectionHeader(
+                                        title = stringResource(R.string.player_middle_section_local_playlists),
+                                        count = visibleLocalPlaylists.size,
+                                        primaryTextColor = primaryTextColor,
+                                        secondaryTextColor = secondaryTextColor,
+                                    )
+                                }
+                            }
+
                             itemsIndexed(
                                 items = visibleLocalPlaylists,
                                 key = { _, pl -> "local_pl_${pl.id}" },
@@ -1370,35 +1483,75 @@ fun PlayerLibraryMiddleColumn(
                                 )
                             }
 
-                            itemsIndexed(
-                                items = visibleOnlinePlaylists,
-                                key = { _, item -> "online_pl_${item.playlistKey}" },
-                            ) { _, item ->
-                                val platformLabel = OnlinePlatform.entries.firstOrNull {
-                                    it.id.equals(item.platform, ignoreCase = true)
-                                }?.displayName ?: item.platform
-                                val sub = buildString {
-                                    append(stringResource(R.string.player_middle_online_tag, platformLabel))
-                                    if (item.trackCount > 0) {
-                                        append(" · ")
-                                        append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                            if (categorizePlaylists) {
+                                groupedOnlinePlaylists.forEachIndexed { groupIndex, (platformKey, platformTitle, groupItems) ->
+                                    item(key = "header_online_pl_$platformKey") {
+                                        MiddlePlaylistSectionHeader(
+                                            title = platformTitle,
+                                            count = groupItems.size,
+                                            primaryTextColor = primaryTextColor,
+                                            secondaryTextColor = secondaryTextColor,
+                                            topPadding = if (visibleLocalPlaylists.isNotEmpty() || groupIndex > 0) 8.dp else 0.dp,
+                                        )
+                                    }
+
+                                    itemsIndexed(
+                                        items = groupItems,
+                                        key = { _, item -> "online_pl_${item.playlistKey}" },
+                                    ) { _, item ->
+                                        val sub = buildString {
+                                            append(stringResource(R.string.player_middle_online_tag, platformTitle))
+                                            if (item.trackCount > 0) {
+                                                append(" · ")
+                                                append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                                            }
+                                        }
+                                        MiddleCategoryRow(
+                                            title = item.title,
+                                            subtitle = sub,
+                                            coverKey = item.coverUrl,
+                                            showCover = showCovers,
+                                            fallbackIcon = MiuixIcons.Regular.ListView,
+                                            primaryTextColor = primaryTextColor,
+                                            secondaryTextColor = secondaryTextColor,
+                                            onClick = {
+                                                drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
+                                                    entity = item,
+                                                    title = item.title,
+                                                )
+                                            },
+                                        )
                                     }
                                 }
-                                MiddleCategoryRow(
-                                    title = item.title,
-                                    subtitle = sub,
-                                    coverKey = item.coverUrl,
-                                    showCover = showCovers,
-                                    fallbackIcon = MiuixIcons.Regular.ListView,
-                                    primaryTextColor = primaryTextColor,
-                                    secondaryTextColor = secondaryTextColor,
-                                    onClick = {
-                                        drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
-                                            entity = item,
-                                            title = item.title,
-                                        )
-                                    },
-                                )
+                            } else {
+                                itemsIndexed(
+                                    items = visibleOnlinePlaylists,
+                                    key = { _, item -> "online_pl_${item.playlistKey}" },
+                                ) { _, item ->
+                                    val platformLabel = OnlinePlatform.fromId(item.platform)?.displayName ?: item.platform
+                                    val sub = buildString {
+                                        append(stringResource(R.string.player_middle_online_tag, platformLabel))
+                                        if (item.trackCount > 0) {
+                                            append(" · ")
+                                            append(stringResource(R.string.player_middle_song_count, item.trackCount))
+                                        }
+                                    }
+                                    MiddleCategoryRow(
+                                        title = item.title,
+                                        subtitle = sub,
+                                        coverKey = item.coverUrl,
+                                        showCover = showCovers,
+                                        fallbackIcon = MiuixIcons.Regular.ListView,
+                                        primaryTextColor = primaryTextColor,
+                                        secondaryTextColor = secondaryTextColor,
+                                        onClick = {
+                                            drillDownTarget = MiddleDrillDownTarget.OnlinePlaylist(
+                                                entity = item,
+                                                title = item.title,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1785,6 +1938,96 @@ private fun MiddleHeaderActions(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MiddlePlaylistCategorizeChip(
+    active: Boolean,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    onClick: () -> Unit,
+) {
+    val fontFamily = appFontFamily()
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (active) primaryTextColor.copy(alpha = 0.14f)
+                else primaryTextColor.copy(alpha = 0.06f),
+            )
+            .border(
+                width = 0.5.dp,
+                color = if (active) primaryTextColor.copy(alpha = 0.24f) else primaryTextColor.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(999.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(
+                    if (active) primaryTextColor else secondaryTextColor.copy(alpha = 0.45f),
+                ),
+        )
+        Text(
+            text = stringResource(R.string.player_middle_playlists_categorize),
+            color = if (active) primaryTextColor else secondaryTextColor.copy(alpha = 0.85f),
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            fontFamily = fontFamily,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun MiddlePlaylistSectionHeader(
+    title: String,
+    count: Int,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+) {
+    val fontFamily = appFontFamily()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = topPadding, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(12.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(primaryTextColor.copy(alpha = 0.72f)),
+        )
+        Text(
+            text = title,
+            color = primaryTextColor.copy(alpha = 0.92f),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = fontFamily,
+            maxLines = 1,
+        )
+        Text(
+            text = "$count",
+            color = secondaryTextColor.copy(alpha = 0.8f),
+            fontSize = 11.sp,
+            fontFamily = fontFamily,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(primaryTextColor.copy(alpha = 0.08f))
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+        )
     }
 }
 

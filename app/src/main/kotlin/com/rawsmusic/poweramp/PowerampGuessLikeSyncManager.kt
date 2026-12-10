@@ -98,29 +98,44 @@ internal object PowerampGuessLikeSyncManager {
             }
         }
 
-        // 监听 RawS-Music 本地/云同步歌单变更，加歌或删歌后立即失效 Provider 缓存并通知 Poweramp 快速重扫
+        // 监听 RawS-Music 本地/云同步歌单变更：仅当 Poweramp 已勾选的具体歌单发生变更时才触发增量重扫，
+        // 若 Poweramp 中未勾选该具体歌单，只刷新本地缓存，绝不主动推送或自动添加到 Poweramp。
         scope.launch {
-            var lastFingerprint: String? = null
+            var lastFingerprints: Map<String, String>? = null
             runCatching {
                 PlaylistStore.getInstance(appContext).playlists.collect { list ->
-                    val fp = list.joinToString("|") { "${it.id}:${it.updatedAt}:${it.songs.size}:${it.name}" }
-                    if (lastFingerprint == null) {
-                        lastFingerprint = fp
+                    val currentFingerprints = list.associate { pl ->
+                        pl.id to "${pl.updatedAt}:${pl.songs.size}:${pl.name}"
+                    }
+                    val prev = lastFingerprints
+                    if (prev == null) {
+                        lastFingerprints = currentFingerprints
                         return@collect
                     }
-                    if (fp == lastFingerprint) return@collect
-                    lastFingerprint = fp
+                    if (currentFingerprints == prev) return@collect
+                    val changedPlaylistIds = (currentFingerprints.keys + prev.keys).filter { id ->
+                        currentFingerprints[id] != prev[id]
+                    }
+                    lastFingerprints = currentFingerprints
                     PowerampLibraryCatalog.invalidateCache()
+
+                    val scannedChangedDocIds = changedPlaylistIds
+                        .map { "${PowerampLibraryCatalog.PREFIX_USER_PLAYLIST}$it" }
+                        .filter { PowerampLibraryCatalog.isPlaylistScannedByPoweramp(it) }
+                    if (scannedChangedDocIds.isEmpty()) {
+                        AppLogger.d(
+                            TAG,
+                            "变更歌单未在 Poweramp 中勾选，跳过自动重扫: changed=${changedPlaylistIds.size}",
+                        )
+                        return@collect
+                    }
+
                     playlistSyncDebounceJob?.cancel()
                     playlistSyncDebounceJob = scope.launch {
                         delay(800L)
                         PowerampTrackProviderConsts.notifyProviderDocumentsChanged(
                             context = appContext,
-                            documentIds = listOf(
-                                PowerampLibraryCatalog.DOC_ROOT,
-                                PowerampLibraryCatalog.DOC_DIR_USER_PLAYLISTS,
-                                PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
-                            ),
+                            documentIds = scannedChangedDocIds,
                         )
                         PowerampTrackProviderConsts.requestPowerampRescan(
                             context = appContext,
@@ -294,13 +309,13 @@ internal object PowerampGuessLikeSyncManager {
             "更新 Poweramp 猜你喜欢快照: version=${nextBatch.batchVersion}, count=${nextBatch.songs.size}, " +
                 "preserved=${preservedTail.size}, reason=$reason"
         )
-        if (triggerPowerampRescan) {
+        if (triggerPowerampRescan &&
+            PowerampLibraryCatalog.isPlaylistScannedByPoweramp(PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE)
+        ) {
             PowerampTrackProviderConsts.notifyProviderDocumentsChanged(
                 context = context,
                 documentIds = listOf(
-                    PowerampLibraryCatalog.DOC_ROOT,
                     PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE,
-                    PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
                     PowerampLibraryCatalog.DOC_M3U_GUESS_LIKE,
                 ),
             )

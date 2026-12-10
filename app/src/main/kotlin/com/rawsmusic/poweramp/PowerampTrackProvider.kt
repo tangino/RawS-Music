@@ -87,25 +87,30 @@ class PowerampTrackProvider : DocumentsProvider() {
                         documentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_M3U)
                 }
                 PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE -> {
-                    documentId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK)
+                    documentId == PowerampLibraryCatalog.DOC_M3U_GUESS_LIKE ||
+                        documentId.startsWith(PowerampLibraryCatalog.PREFIX_GUESS_LIKE_TRACK)
                 }
                 PowerampLibraryCatalog.DOC_DIR_USER_PLAYLISTS -> {
                     documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) ||
+                        documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_M3U) ||
                         documentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_TRACK)
                 }
                 PowerampLibraryCatalog.DOC_DIR_ONLINE_FAVORITES -> {
                     documentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_PLAYLIST) ||
+                        documentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_M3U) ||
                         documentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_TRACK)
                 }
                 else -> {
                     when {
                         parentDocumentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) -> {
                             val pid = parentDocumentId.removePrefix(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST)
-                            documentId.startsWith("${PowerampLibraryCatalog.PREFIX_USER_TRACK}$pid:")
+                            documentId == "${PowerampLibraryCatalog.PREFIX_USER_M3U}$pid" ||
+                                documentId.startsWith("${PowerampLibraryCatalog.PREFIX_USER_TRACK}$pid:")
                         }
                         parentDocumentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_PLAYLIST) -> {
                             val rest = parentDocumentId.removePrefix(PowerampLibraryCatalog.PREFIX_ONLINE_PLAYLIST)
-                            documentId.startsWith("${PowerampLibraryCatalog.PREFIX_ONLINE_TRACK}$rest:")
+                            documentId == "${PowerampLibraryCatalog.PREFIX_ONLINE_M3U}$rest" ||
+                                documentId.startsWith("${PowerampLibraryCatalog.PREFIX_ONLINE_TRACK}$rest:")
                         }
                         else -> false
                     }
@@ -233,18 +238,8 @@ class PowerampTrackProvider : DocumentsProvider() {
         return try {
             when {
                 parentId == PowerampLibraryCatalog.DOC_ROOT -> {
-                    fillFolderRow(
-                        cols = cols,
-                        row = cursor.newRow(),
-                        documentId = PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
-                        displayName = PowerampLibraryCatalog.DISPLAY_DIR_PLAYLISTS,
-                        lastModifiedMs = PowerampLibraryCatalog.getLastModifiedForDirectory(
-                            ctx,
-                            PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
-                        ),
-                        hasThumb = false,
-                        subdirFlag = PowerampTrackProviderConsts.FLAG_NO_SUBDIRS,
-                    )
+                    // 不再在根目录暴露全局 Playlists 目录，避免 Poweramp 未勾选具体歌单时自动添加所有 .m3u8 歌单；
+                    // 每个具体歌单的 .m3u8 直接随该歌单目录一同返回，仅勾选具体歌单时才会被扫描导入。
                     val guessLike = PowerampLibraryCatalog.getGuessLikePlaylist()
                     fillFolderRow(
                         cols = cols,
@@ -284,10 +279,7 @@ class PowerampTrackProvider : DocumentsProvider() {
                     }
                 }
                 parentId == PowerampLibraryCatalog.DOC_DIR_PLAYLISTS -> {
-                    val allPlaylists = PowerampLibraryCatalog.getAllPlaylists(ctx)
-                    for (playlist in allPlaylists) {
-                        fillPlaylistRow(cols, cursor.newRow(), playlist)
-                    }
+                    // 兼容旧版已勾选过 Playlists 目录的 Poweramp：不再倾倒未勾选的具体歌单
                 }
                 parentId == PowerampLibraryCatalog.DOC_DIR_USER_PLAYLISTS -> {
                     for (playlist in PowerampLibraryCatalog.getUserPlaylists(ctx)) {
@@ -318,11 +310,15 @@ class PowerampTrackProvider : DocumentsProvider() {
                 parentId == PowerampLibraryCatalog.DOC_DIR_GUESS_LIKE ||
                     parentId.startsWith(PowerampLibraryCatalog.PREFIX_USER_PLAYLIST) ||
                     parentId.startsWith(PowerampLibraryCatalog.PREFIX_ONLINE_PLAYLIST) -> {
+                    PowerampLibraryCatalog.markPlaylistScannedByPoweramp(parentId)
                     val playlist = PowerampLibraryCatalog.findPlaylistByDocumentId(ctx, parentId)
                     if (playlist != null) {
                         val tracks = PowerampLibraryCatalog.getTracksForPlaylist(ctx, playlist)
                         for (track in tracks) {
                             fillTrackRow(cols, cursor.newRow(), track)
+                        }
+                        if (tracks.isNotEmpty()) {
+                            fillPlaylistRow(cols, cursor.newRow(), playlist)
                         }
                     }
                 }

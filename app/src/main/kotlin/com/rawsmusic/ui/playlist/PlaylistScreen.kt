@@ -9,14 +9,21 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,9 +78,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.zIndex
@@ -118,6 +128,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.rawsmusic.module.data.db.entity.OnlinePlaylistFavoriteEntity
+import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.PlaylistGroupStore
 import com.rawsmusic.module.data.prefs.PlaylistSourceCounts
 import com.rawsmusic.module.data.prefs.PlaylistStore
@@ -349,7 +360,7 @@ fun PlaylistScreen(
             else -> emptyList()
         }
     }
-    val showFavInCurrent = (selectedPlaylistGroup in listOf("ALL", "LOCAL"))
+    val showFavInCurrent = (selectedPlaylistGroup in listOf("ALL", "LOCAL")) && favoriteKeyCount > 0
     val showDislikedInCurrent = (selectedPlaylistGroup in listOf("ALL", "LOCAL")) && dislikedKeys.isNotEmpty()
     val activeLocalCount = currentLocalList.size + (if (showFavInCurrent) 1 else 0) + (if (showDislikedInCurrent) 1 else 0)
 
@@ -391,30 +402,129 @@ fun PlaylistScreen(
 
     val currentTotalVisible = activeLocalCount + currentNeteaseList.size + currentQqList.size + currentKugouList.size + currentKuwoList.size + currentMiguList.size
 
-    // 顶栏右侧快捷操作
+    // 顶栏下方「歌单管理工具条」显隐状态（持久化至 MMKV）
+    var showHeaderToolbar by remember {
+        mutableStateOf(AppPreferences.UI.playlistHeaderToolbarVisible)
+    }
+    var showHeaderCover by remember {
+        mutableStateOf(AppPreferences.UI.playlistHeaderCoverVisible)
+    }
+    val headerCoverVisibilityAlpha by animateFloatAsState(
+        targetValue = if (showHeaderCover) 1f else 0f,
+        animationSpec = tween(220),
+        label = "playlistHeaderCoverAlpha",
+    )
+    val toolbarToggleRotation by animateFloatAsState(
+        targetValue = if (showHeaderToolbar) 180f else 0f,
+        animationSpec = tween(200),
+        label = "playlistToolbarToggleRotation",
+    )
+
+    // 从所有有封面的本地/网络歌单中随机抽取一张作为 Header 背景封面（进入页面后保持稳定，不随重组闪烁）
+    val headerCoverCandidates = remember(playlists, onlineFavorites, songCoverMap) {
+        buildList {
+            for (pl in playlists) {
+                if (pl.isDisliked) continue
+                val cover = pl.coverUrl?.takeIf { it.isNotBlank() }
+                    ?: pl.songs.firstOrNull()?.let { first ->
+                        first.albumArtPath.ifBlank { songCoverMap[first.id].orEmpty() }
+                    }?.takeIf { it.isNotBlank() }
+                if (!cover.isNullOrBlank()) add(cover)
+            }
+            for (fav in onlineFavorites) {
+                if (fav.coverUrl.isNotBlank()) add(fav.coverUrl)
+            }
+        }.distinct()
+    }
+    var randomHeaderCoverKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(headerCoverCandidates) {
+        if (headerCoverCandidates.isEmpty()) {
+            randomHeaderCoverKey = null
+        } else if (randomHeaderCoverKey == null || randomHeaderCoverKey !in headerCoverCandidates) {
+            randomHeaderCoverKey = headerCoverCandidates.random()
+        }
+    }
+
+    // 顶栏右侧快捷操作（统一液态玻璃胶囊单行排布，视觉紧凑对齐）
     val headerTrailingAction: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = { showCloudPlaylistSyncDialog = true },
-                modifier = Modifier.size(42.dp),
+        Row(
+            modifier = Modifier
+                .padding(top = 4.dp, end = 4.dp)
+                .height(34.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.onSurface.copy(alpha = 0.06f))
+                .border(0.6.dp, colors.onSurface.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            // 歌单管理工具条显示/隐藏按钮
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showHeaderToolbar) colors.onSurface.copy(alpha = 0.12f)
+                        else Color.Transparent,
+                    )
+                    .clickable {
+                        val next = !showHeaderToolbar
+                        showHeaderToolbar = next
+                        AppPreferences.UI.playlistHeaderToolbarVisible = next
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = stringResource(
+                        if (showHeaderToolbar) R.string.playlist_toolbar_hide else R.string.playlist_toolbar_show,
+                    ),
+                    tint = if (showHeaderToolbar) colors.primary else colors.onSurface.copy(alpha = 0.82f),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(toolbarToggleRotation),
+                )
+            }
+            // Header 封面背景显示/隐藏按钮
+            PlaylistHeaderCoverToggleButton(
+                visible = showHeaderCover,
+                activeTint = colors.primary,
+                inactiveTint = colors.onSurface.copy(alpha = 0.82f),
+                activeBg = colors.onSurface.copy(alpha = 0.12f),
+                onToggle = {
+                    val next = !showHeaderCover
+                    showHeaderCover = next
+                    AppPreferences.UI.playlistHeaderCoverVisible = next
+                },
+            )
+            // 歌单多端云同步
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { showCloudPlaylistSyncDialog = true },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = top.yukonga.miuix.kmp.icon.MiuixIcons.Regular.CloudFill,
                     contentDescription = "歌单多端云同步",
                     tint = colors.primary,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
             if (dislikedKeys.isNotEmpty()) {
-                IconButton(
-                    onClick = { clearDislikesConfirm = true },
-                    modifier = Modifier.size(42.dp),
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { clearDislikesConfirm = true },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_delete_bin_6_fill),
                         contentDescription = stringResource(R.string.playlist_attitude_clear_dislikes),
-                        tint = colors.onSurface,
-                        modifier = Modifier.size(22.dp),
+                        tint = colors.onSurface.copy(alpha = 0.85f),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
@@ -972,25 +1082,107 @@ fun PlaylistScreen(
         onBack = onBack,
         onCreatePlaylist = { createDialog = true },
         onImportPlaylist = { importDialog = true },
+        showHeaderShuffle = false,
+        topGlassTailOnlyWhenScrolled = true,
         headerTrailingContent = headerTrailingAction,
         virtualListState = listState,
         contentOverlap = 0.dp,
         modifier = Modifier.bottomChromeNestedScroll()
     ) { topPadding, backdropSource ->
         val chipsBarHeight = 44.dp
+        val extraToolbarPadding by animateDpAsState(
+            targetValue = if (showHeaderToolbar) chipsBarHeight + 12.dp else 4.dp,
+            animationSpec = tween(200),
+            label = "playlistToolbarTopPadding",
+        )
+        val headerCoverBackdropHeight = topPadding + extraToolbarPadding + 148.dp
+        val sceneChrome = LocalSceneChromeAlpha.current
+        val isExitingScene = sceneChrome.topMenuExitSceneId == NavScene.PLAYLISTS.name
 
-        // 1. 虚拟列表主体：全屏挂载并应用 backdropSource，其顶部内边距为顶栏高度加上二级分类条高度
-        CompositionLocalProvider(LocalVirtualListCustomProvider provides playlistCustomProvider) {
-            ComposeVirtualList(
-                songs = playlistVirtualSongs,
-                state = listState,
-                pinchEnabled = false,
-                contentTopPadding = topPadding + chipsBarHeight + 12.dp,
-                contentBottomPadding = 150.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(backdropSource),
-            )
+        // 0 + 1. Header 随机歌单封面背景（清晰无模糊 + 下移舒展构图 + 底部长距离平滑羽化 + 同步页面转场淡出）+ 虚拟列表主体
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(backdropSource),
+        ) {
+            val coverKey = randomHeaderCoverKey
+            if (!coverKey.isNullOrBlank() && headerCoverVisibilityAlpha > 0.001f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(headerCoverBackdropHeight)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                            val progress = sceneChrome.topMenuExitProgressProvider?.invoke()
+                            val sceneAlpha = if (isExitingScene && progress != null) {
+                                (1f - progress).coerceIn(0f, 1f)
+                            } else {
+                                sceneChrome.topMenuProvider?.invoke() ?: sceneChrome.topMenu
+                            }
+                            alpha = sceneAlpha * headerCoverVisibilityAlpha
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // 长距离多段平滑 Alpha 羽化，使随机封面无缝融入页面沉浸背景
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.96f),
+                                    0.42f to Color.Black.copy(alpha = 0.84f),
+                                    0.74f to Color.Black.copy(alpha = 0.34f),
+                                    1.0f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                            // 平板宽屏下左侧紧邻侧边栏，叠加水平左边缘平滑羽化，消除中间垂直硬切线
+                            if (useTabletLayout) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.06f to Color.Black.copy(alpha = 0.45f),
+                                        0.18f to Color.Black,
+                                        1.0f to Color.Black,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        },
+                ) {
+                    BitmapImage(
+                        key = coverKey,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        targetWidth = 1080,
+                        targetHeight = 640,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = 0.56f },
+                    )
+                    // 顶部轻暗角保护，确保白色标题与顶栏按钮在明亮封面上依然清晰易读
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.36f),
+                                    0.38f to Color.Black.copy(alpha = 0.14f),
+                                    1.0f to Color.Transparent,
+                                ),
+                            ),
+                    )
+                }
+            }
+
+            CompositionLocalProvider(LocalVirtualListCustomProvider provides playlistCustomProvider) {
+                ComposeVirtualList(
+                    songs = playlistVirtualSongs,
+                    state = listState,
+                    pinchEnabled = false,
+                    contentTopPadding = topPadding + extraToolbarPadding,
+                    contentBottomPadding = 150.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         // 预加载发布阶段直接返回，避免执行后续非列表普通 UI 树的渲染
@@ -1001,7 +1193,7 @@ fun PlaylistScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = topPadding + chipsBarHeight + 12.dp)
+                    .padding(top = topPadding + extraToolbarPadding)
             ) {
                 PlaylistEmptyView(
                     selectedGroup = selectedPlaylistGroup,
@@ -1014,10 +1206,7 @@ fun PlaylistScreen(
             }
         }
 
-        // 3. 二级分类过滤导航条 (Chip 轨道)：吸顶定位在顶栏正下方，完全透明背景，并联动页面转场退出时钟
-        val sceneChrome = LocalSceneChromeAlpha.current
-        val isExitingScene = sceneChrome.topMenuExitSceneId == NavScene.PLAYLISTS.name
-
+        // 3. 二级分类过滤与歌单管理工具条 (Chip 轨道)：吸顶定位在顶栏正下方，支持一键隐藏/展开
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1037,7 +1226,11 @@ fun PlaylistScreen(
                 }
         ) {
             val exitProgress = sceneChrome.topMenuExitProgressProvider?.invoke() ?: 0f
-            if (!isExitingScene || exitProgress < 0.95f) {
+            AnimatedVisibility(
+                visible = showHeaderToolbar && (!isExitingScene || exitProgress < 0.95f),
+                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+            ) {
                 PlaylistCategoryChipsBar(
                     categories = filterCategories,
                     selectedCategory = selectedPlaylistGroup,
@@ -1358,8 +1551,8 @@ private fun PlaylistCategoryChipsBar(
             // 分组管理微按钮
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = colors.surface.copy(alpha = 0.55f),
-                border = BorderStroke(0.5.dp, colors.outline.copy(alpha = 0.15f)),
+                color = colors.onSurface.copy(alpha = 0.06f),
+                border = BorderStroke(0.6.dp, colors.onSurface.copy(alpha = 0.12f)),
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .clickable { onManageGroups() }
@@ -1754,8 +1947,9 @@ private fun FavoritePlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1860,8 +2054,9 @@ private fun DislikedPlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1988,8 +2183,9 @@ private fun LocalPlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onShowActions
@@ -2148,8 +2344,9 @@ private fun OnlinePlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onShowActions
@@ -2428,8 +2625,9 @@ private fun PrivateRecommendPlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2789,4 +2987,64 @@ private sealed interface PlaylistVirtualItem {
         val playlists: List<OnlinePlaylist>,
     ) : PlaylistVirtualItem
 }
+
+/**
+ * 歌单页与歌单详情页共用的 Header 封面显隐开关按钮（与横屏播放页封面开关图标视觉保持一致）。
+ */
+@Composable
+internal fun PlaylistHeaderCoverToggleButton(
+    visible: Boolean,
+    activeTint: Color,
+    inactiveTint: Color,
+    activeBg: Color,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (visible) activeTint else inactiveTint
+    val cd = stringResource(if (visible) R.string.playlist_header_cover_hide else R.string.playlist_header_cover_show)
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (visible) activeBg else Color.Transparent)
+            .clickable(onClickLabel = cd, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val stroke = 1.4.dp.toPx()
+            drawRoundRect(
+                color = tint,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            )
+            if (visible) {
+                drawCircle(
+                    color = tint,
+                    radius = size.minDimension * 0.16f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.36f, size.height * 0.36f),
+                )
+                drawLine(
+                    color = tint,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.20f, size.height * 0.78f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.52f, size.height * 0.50f),
+                    strokeWidth = stroke,
+                )
+                drawLine(
+                    color = tint,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.52f, size.height * 0.50f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.82f, size.height * 0.78f),
+                    strokeWidth = stroke,
+                )
+            } else {
+                drawLine(
+                    color = tint,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.18f, size.height * 0.18f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.82f, size.height * 0.82f),
+                    strokeWidth = stroke,
+                )
+            }
+        }
+    }
+}
+
 
