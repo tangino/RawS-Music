@@ -16,8 +16,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
@@ -39,6 +43,9 @@ object OnlineLyricFetcher {
     private const val FALLBACK_PHASE_BUDGET_MS = 6_000L
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    private const val NETEASE_DEFAULT_COOKIE =
+        "os=pc; appver=2.9.7; osver=Microsoft-Windows-10; NMTID=00O_orbit_player;"
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -202,28 +209,59 @@ object OnlineLyricFetcher {
 
     /**
      * 在 QQ 音乐通过搜索歌名歌手获取歌词（第一优先级），严格要求歌名与歌手一致，不匹配绝不兜底返回错词。
+     * 使用 musicu.fcg 桌面搜索网关（旧版 c.y.qq.com/soso/fcgi-bin/client_search_cp 已废弃并返回 500）。
      */
     private suspend fun searchQQLyric(title: String, artist: String): String? {
         val query = "$title $artist".trim()
         if (query.isEmpty()) return null
         return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val searchUrl = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=10&w=$encoded&format=json"
-            val raw = httpGet(searchUrl, referer = "https://y.qq.com/") ?: return null
+            val payload = JSONObject().apply {
+                put("comm", JSONObject().apply {
+                    put("ct", "19")
+                    put("cv", "1873")
+                    put("uin", "0")
+                })
+                put("search", JSONObject().apply {
+                    put("module", "music.search.SearchCgiService")
+                    put("method", "DoSearchForQQMusicDesktop")
+                    put("param", JSONObject().apply {
+                        put("query", query)
+                        put("search_type", 0)
+                        put("num_per_page", 10)
+                        put("page_num", 1)
+                        put("highlight", 0)
+                    })
+                })
+            }
+            val raw = httpPost(
+                urlString = "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                body = payload.toString().toRequestBody(JSON_MEDIA_TYPE),
+                referer = "https://y.qq.com/",
+                extraHeaders = mapOf("Origin" to "https://y.qq.com"),
+            ) ?: return null
             val root = parseJsonObjectSafe(raw) ?: return null
-            val listArr = root.optJSONObject("data")
+            val listArr = root.optJSONObject("search")
+                ?.optJSONObject("data")
+                ?.optJSONObject("body")
                 ?.optJSONObject("song")
                 ?.optJSONArray("list")
+                ?: root.optJSONObject("req")
+                    ?.optJSONObject("data")
+                    ?.optJSONObject("body")
+                    ?.optJSONObject("song")
+                    ?.optJSONArray("list")
                 ?: return null
             if (listArr.length() == 0) return null
 
             val matchedMids = mutableListOf<String>()
             for (i in 0 until listArr.length()) {
                 val item = listArr.optJSONObject(i) ?: continue
-                val mid = item.optString("songmid").ifBlank { item.optString("mid") }.trim()
+                val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
                 if (mid.isEmpty()) continue
 
-                val candTitle = item.optString("songname").ifBlank { item.optString("name") }
+                val candTitle = item.optString("name")
+                    .ifBlank { item.optString("title") }
+                    .ifBlank { item.optString("songname") }
                 val singersArr = item.optJSONArray("singer")
                 val candArtist = buildString {
                     if (singersArr != null) {
@@ -305,15 +343,26 @@ object OnlineLyricFetcher {
     }
 
     /**
-     * 在网易云通过搜索歌名歌手获取歌词（严格校验歌名与歌手一致，绝不回退到不匹配的首条结果）
+     * 在网易云通过搜索歌名歌手获取歌词（严格校验歌名与歌手一致，绝不回退到不匹配的首条结果）。
+     * 使用 POST /api/cloudsearch/pc 并携带模拟 PC 客户端的静态访客 Cookie，避免 /api/search/get/web 返回加密串。
      */
     private suspend fun searchNeteaseLyric(title: String, artist: String): String? {
         val query = "$title $artist".trim()
         if (query.isEmpty()) return null
         return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://music.163.com/api/search/get/web?csrf_token=&hlpretag=&hlposttag=&s=$encoded&type=1&offset=0&total=true&limit=10"
-            val raw = httpGet(url, referer = "https://music.163.com/") ?: return null
+            val formBody = FormBody.Builder()
+                .add("s", query)
+                .add("type", "1")
+                .add("offset", "0")
+                .add("limit", "10")
+                .add("total", "true")
+                .build()
+            val raw = httpPost(
+                urlString = "https://music.163.com/api/cloudsearch/pc",
+                body = formBody,
+                referer = "https://music.163.com/",
+                extraHeaders = mapOf("Cookie" to NETEASE_DEFAULT_COOKIE),
+            ) ?: return null
             val root = parseJsonObjectSafe(raw) ?: return null
             val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return null
             if (songs.length() == 0) return null
@@ -324,7 +373,7 @@ object OnlineLyricFetcher {
                 val id = s.optLong("id", 0L)
                 if (id <= 0L) continue
                 val candTitle = s.optString("name")
-                val artistsArr = s.optJSONArray("artists")
+                val artistsArr = s.optJSONArray("ar") ?: s.optJSONArray("artists")
                 val candArtist = buildString {
                     if (artistsArr != null) {
                         for (j in 0 until artistsArr.length()) {
@@ -358,8 +407,8 @@ object OnlineLyricFetcher {
         val normalized = songId.removePrefix("MUSIC_").trim()
         if (normalized.isEmpty()) return null
         return try {
-            val url = "http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=$normalized&httpsStatus=1"
-            val raw = httpGet(url, referer = "http://m.kuwo.cn/") ?: return null
+            val url = "https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=$normalized&httpsStatus=1"
+            val raw = httpGet(url, referer = "https://m.kuwo.cn/") ?: return null
             val root = parseJsonObjectSafe(raw) ?: return null
             val dataObj = root.optJSONObject("data") ?: root
             val lrcArr = dataObj.optJSONArray("lrclist") ?: return null
@@ -392,8 +441,8 @@ object OnlineLyricFetcher {
         if (query.isEmpty()) return null
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "http://search.kuwo.cn/r.s?client=kt&all=$encoded&ft=music&encoding=utf8&rformat=json&pcjson=1&itemset=web_2013&pn=0&rn=10"
-            val raw = httpGet(url, referer = "http://m.kuwo.cn/") ?: return null
+            val url = "http://search.kuwo.cn/r.s?client=kt&all=$encoded&ft=music&encoding=utf8&rformat=json&pcjson=1&itemset=web_2013&vipver=1&newver=1&mobi=1&pn=0&rn=10"
+            val raw = httpGet(url, referer = "https://www.kuwo.cn/") ?: return null
             val root = parseJsonObjectSafe(raw) ?: return null
             val abslist = root.optJSONArray("abslist") ?: return null
             if (abslist.length() == 0) return null
@@ -485,21 +534,53 @@ object OnlineLyricFetcher {
             .replace("&amp;", "&")
     }
 
-    private suspend fun httpGet(urlString: String, referer: String): String? =
-        suspendCancellableCoroutine { cont ->
-            val request = try {
-                Request.Builder()
-                    .url(urlString)
-                    .get()
-                    .header("User-Agent", USER_AGENT)
-                    .header("Referer", referer)
-                    .header("Accept", "*/*")
-                    .build()
-            } catch (_: Throwable) {
-                cont.resume(null)
-                return@suspendCancellableCoroutine
-            }
+    private suspend fun httpGet(
+        urlString: String,
+        referer: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String? {
+        val request = try {
+            Request.Builder()
+                .url(urlString)
+                .get()
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", referer)
+                .header("Accept", "*/*")
+                .apply {
+                    extraHeaders.forEach { (k, v) -> header(k, v) }
+                }
+                .build()
+        } catch (_: Throwable) {
+            return null
+        }
+        return executeRequest(request)
+    }
 
+    private suspend fun httpPost(
+        urlString: String,
+        body: RequestBody,
+        referer: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String? {
+        val request = try {
+            Request.Builder()
+                .url(urlString)
+                .post(body)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", referer)
+                .header("Accept", "*/*")
+                .apply {
+                    extraHeaders.forEach { (k, v) -> header(k, v) }
+                }
+                .build()
+        } catch (_: Throwable) {
+            return null
+        }
+        return executeRequest(request)
+    }
+
+    private suspend fun executeRequest(request: Request): String? =
+        suspendCancellableCoroutine { cont ->
             val call = httpClient.newCall(request)
             cont.invokeOnCancellation {
                 runCatching { call.cancel() }

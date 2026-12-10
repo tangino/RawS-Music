@@ -53,8 +53,8 @@ internal object LxCatalogLyricService {
     private fun getKuwo(songId: String): RawSourceLyric {
         val normalized = songId.removePrefix("MUSIC_").trim()
         require(normalized.isNotBlank()) { "酷我歌曲 ID 无效" }
-        val url = "http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${URLEncoder.encode(normalized, "UTF-8")}&httpsStatus=1"
-        val root = requestJson(url, referer = "http://m.kuwo.cn/")
+        val url = "https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${URLEncoder.encode(normalized, "UTF-8")}&httpsStatus=1"
+        val root = requestJson(url, referer = "https://m.kuwo.cn/")
         val list = root.getAsJsonObject("data")?.getAsJsonArray("lrclist")
             ?: root.getAsJsonArray("lrclist")
             ?: throw IllegalStateException("酷我没有返回歌词列表")
