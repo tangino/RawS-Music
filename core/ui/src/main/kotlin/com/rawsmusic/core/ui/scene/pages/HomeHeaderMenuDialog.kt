@@ -129,6 +129,14 @@ internal fun HomeHeaderSettingsSection(
 
     Spacer(Modifier.height(7.dp))
     HomeHeaderToggleRow(
+        title = stringResource(R.string.home_card_covers_visible_title),
+        summary = stringResource(R.string.home_card_covers_visible_summary),
+        checked = options.cardCoversVisible,
+        onCheckedChange = options::updateCardCoversVisible,
+    )
+
+    Spacer(Modifier.height(7.dp))
+    HomeHeaderToggleRow(
         title = stringResource(R.string.home_most_played_disable_title),
         summary = stringResource(R.string.home_most_played_disable_summary),
         checked = !options.mostPlayedVisible,
@@ -314,6 +322,8 @@ internal fun HomeHeaderMenuDialog(
     onCarouselStyleChange: (HomeArtworkCarouselStyle) -> Unit,
     carouselReflectionAlpha: Float = 0.85f,
     onCarouselReflectionAlphaChange: (Float) -> Unit = {},
+    cardCoversVisible: Boolean = true,
+    onCardCoversVisibleChange: (Boolean) -> Unit = {},
     onDismissRequest: () -> Unit
 ) {
     RawMiuixOverlayDialog(
@@ -365,6 +375,15 @@ internal fun HomeHeaderMenuDialog(
             summary = stringResource(R.string.home_header_search_bar_summary),
             checked = searchBarVisible,
             onCheckedChange = onSearchBarVisibleChange,
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        HomeHeaderDialogToggleRow(
+            title = stringResource(R.string.home_card_covers_visible_title),
+            summary = stringResource(R.string.home_card_covers_visible_summary),
+            checked = cardCoversVisible,
+            onCheckedChange = onCardCoversVisibleChange,
         )
 
         Spacer(Modifier.height(12.dp))

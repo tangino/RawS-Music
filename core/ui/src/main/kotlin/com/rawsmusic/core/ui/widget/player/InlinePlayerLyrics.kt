@@ -21,8 +21,8 @@ import io.github.proify.lyricon.lyric.model.Song
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Invalidates the two inline consumers when a shared option is changed in the player menu. */
-internal object InlinePlayerLyricSettings {
+/** Invalidates inline/mini lyric consumers when a shared option is changed in settings or player menu. */
+object InlinePlayerLyricSettings {
     var revision by mutableIntStateOf(0)
         private set
     fun changed() { revision++ }
@@ -48,6 +48,7 @@ internal fun InlinePlayerLyrics(
     displayRoma: Boolean,
     textColor: Color,
     onSeek: (Long) -> Unit,
+    textPosition: LyricTextPosition? = null,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("UNUSED_VARIABLE") val revision = InlinePlayerLyricSettings.revision
@@ -63,7 +64,7 @@ internal fun InlinePlayerLyrics(
         fontSizeSp = AppPreferences.UI.inlinePlayerLyricFontSizeSp,
         primaryFontSizeRange = 8..40,
         secondaryFontSizeRange = 6..25,
-        textPosition = LyricTextPosition.from(AppPreferences.UI.lyricTextPosition),
+        textPosition = textPosition ?: LyricTextPosition.from(AppPreferences.UI.lyricTextPosition),
         blurEnabled = AppPreferences.UI.lyricBlurEnabled,
         relativeLineProgressEnabled = AppPreferences.UI.lyricRelativeLineProgressEnabled,
         highlightAll = AppPreferences.UI.lyricHighlightAllEnabled,

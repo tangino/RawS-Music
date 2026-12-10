@@ -148,6 +148,18 @@ internal object PowerampLibraryCatalog {
         }
     }
 
+    @Volatile
+    private var rescanRoundActive: Boolean = false
+
+    /**
+     * Poweramp 开始新一轮扫描（收到 CALL_RESCAN）时调用：
+     * 标记进入新扫描轮次，等本轮首个具体歌单被扫描时再清空上一轮记录，
+     * 避免已取消勾选的旧歌单永久残留在已勾选集合中。
+     */
+    fun onPowerampRescanStarted() {
+        rescanRoundActive = true
+    }
+
     /** 记录 Poweramp 已实际勾选并扫描过的具体歌单目录（仅具体歌单目录，不含父级容器目录）。 */
     fun markPlaylistScannedByPoweramp(documentId: String) {
         if (documentId != DOC_DIR_GUESS_LIKE &&
@@ -156,7 +168,12 @@ internal object PowerampLibraryCatalog {
         ) {
             return
         }
-        if (scannedPlaylistDocIds.add(documentId)) {
+        val resetForNewRound = rescanRoundActive
+        if (resetForNewRound) {
+            rescanRoundActive = false
+            scannedPlaylistDocIds.clear()
+        }
+        if (scannedPlaylistDocIds.add(documentId) || resetForNewRound) {
             AppPreferences.Source.powerampScannedPlaylistDocIds = scannedPlaylistDocIds.joinToString("\n")
         }
     }

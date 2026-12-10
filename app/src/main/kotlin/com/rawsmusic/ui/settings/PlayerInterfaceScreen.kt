@@ -175,6 +175,7 @@ fun LiquidGlassPlayerInterfaceScreen(
                 onClick = {
                     playerTitleAlignment = value
                     AppPreferences.UI.playerTitleAlignment = value
+                    com.rawsmusic.core.ui.widget.player.InlinePlayerLyricSettings.changed()
                 }
             )
         }
@@ -187,6 +188,7 @@ fun LiquidGlassPlayerInterfaceScreen(
                 onClick = {
                     miniLyricAlignment = value
                     AppPreferences.UI.miniLyricAlignment = value
+                    com.rawsmusic.core.ui.widget.player.InlinePlayerLyricSettings.changed()
                 }
             )
         }

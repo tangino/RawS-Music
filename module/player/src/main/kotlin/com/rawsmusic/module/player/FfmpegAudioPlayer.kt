@@ -1818,6 +1818,8 @@ class FfmpegAudioPlayer(private val context: Context) {
         waveformConsumerActive.set(active)
     }
 
+    fun isWaveformConsumerActive(): Boolean = waveformConsumerActive.get()
+
     private fun dispatchWaveformFrame(buffer: ByteArray, read: Int, channels: Int, sampleRate: Int, bitsPerSample: Int) {
         if (!waveformConsumerActive.get()) return
         waveformDispatcher.dispatch(buffer, read, channels, sampleRate, bitsPerSample)

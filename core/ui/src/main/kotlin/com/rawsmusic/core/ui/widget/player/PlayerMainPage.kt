@@ -479,9 +479,15 @@ fun PlayerMainPage(
         }
 
         if (useWidePlayerLayout) {
+            @Suppress("UNUSED_VARIABLE") val inlineLyricRevision = InlinePlayerLyricSettings.revision
             val middleColumnState = rememberPlayerMiddleColumnState()
             val middleExpanded = middleColumnState.expanded
             val middleWideMode = middleExpanded && middleColumnState.wideMode
+            val wideResolvedCoverKey = remember(currentSong, coverPath) {
+                currentSong.resolvePlaybackArtworkKey(coverPath) ?: coverPath
+            }
+            val wideCoverHighlightColor = rememberSoftCoverSurfaceColor(wideResolvedCoverKey)
+            val wideCoverBrightestColor = rememberBrightestCoverColor(wideResolvedCoverKey)
             val wideMaxWidth = if (middleExpanded) 1720.dp else windowLayoutProfile.playerContentMaxWidth
             val wideHorizontalPadding = when {
                 middleExpanded && isTabletWindow -> 20.dp
@@ -527,12 +533,95 @@ fun PlayerMainPage(
                                 onModalVisibleChange(active || playerMoreSheetActive || showAudioChain)
                             },
                             textPosition = LyricTextPosition.from(AppPreferences.UI.playerTitleAlignment),
+                            trailingPrefixAction = if (middleWideMode) {
+                                {
+                                    val tone = rememberStandardPlayerTone()
+                                    val context = LocalContext.current
+                                    val displayMode = middleColumnState.wideLeftDisplayMode
+                                    val iconTint = tone.icon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(tone.primary.copy(alpha = 0.14f))
+                                            .clickable {
+                                                val nextMode = middleColumnState.cycleWideLeftDisplayMode()
+                                                val noticeRes = when (nextMode) {
+                                                    PlayerWideLeftDisplayMode.COVER_ONLY -> R.string.player_wide_mode_cover_only
+                                                    PlayerWideLeftDisplayMode.LYRICS_ONLY -> R.string.player_wide_mode_lyrics_only
+                                                    PlayerWideLeftDisplayMode.BOTH -> R.string.player_wide_mode_both
+                                                }
+                                                com.rawsmusic.core.common.ui.AppNoticeBus.post(
+                                                    context.getString(noticeRes),
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        when (displayMode) {
+                                            PlayerWideLeftDisplayMode.COVER_ONLY -> {
+                                                Image(
+                                                    painter = painterResource(R.drawable.ic_nav_custom_albums),
+                                                    contentDescription = stringResource(R.string.player_toggle_lyrics_visibility),
+                                                    colorFilter = ColorFilter.tint(iconTint),
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                            PlayerWideLeftDisplayMode.LYRICS_ONLY -> {
+                                                Image(
+                                                    painter = painterResource(R.drawable.ic_side_rail_lyrics),
+                                                    contentDescription = stringResource(R.string.player_toggle_lyrics_visibility),
+                                                    colorFilter = ColorFilter.tint(iconTint),
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                            PlayerWideLeftDisplayMode.BOTH -> {
+                                                androidx.compose.foundation.Canvas(
+                                                    modifier = Modifier.size(18.dp),
+                                                ) {
+                                                    val strokePx = 1.5.dp.toPx()
+                                                    val boxHeight = size.height * 0.48f
+                                                    drawRoundRect(
+                                                        color = iconTint,
+                                                        topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.16f, 0f),
+                                                        size = androidx.compose.ui.geometry.Size(size.width * 0.68f, boxHeight),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx),
+                                                    )
+                                                    val lineY1 = size.height * 0.72f
+                                                    val lineY2 = size.height * 0.92f
+                                                    drawLine(
+                                                        color = iconTint,
+                                                        start = androidx.compose.ui.geometry.Offset(size.width * 0.12f, lineY1),
+                                                        end = androidx.compose.ui.geometry.Offset(size.width * 0.88f, lineY1),
+                                                        strokeWidth = strokePx,
+                                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                    )
+                                                    drawLine(
+                                                        color = iconTint,
+                                                        start = androidx.compose.ui.geometry.Offset(size.width * 0.24f, lineY2),
+                                                        end = androidx.compose.ui.geometry.Offset(size.width * 0.76f, lineY2),
+                                                        strokeWidth = strokePx,
+                                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else null,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Spacer(Modifier.height(if (isTabletWindow) 12.dp else 0.dp))
+                        Spacer(Modifier.height(if (middleWideMode) 4.dp else if (isTabletWindow) 12.dp else 0.dp))
                     }
+                    val showWideLeftCover = !middleWideMode ||
+                        middleColumnState.wideLeftDisplayMode != PlayerWideLeftDisplayMode.LYRICS_ONLY
+                    val wideCoverWeight = if (
+                        middleWideMode &&
+                        middleColumnState.wideLeftDisplayMode == PlayerWideLeftDisplayMode.BOTH
+                    ) 1.6f else 1f
+                    if (showWideLeftCover) {
                     BoxWithConstraints(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(wideCoverWeight).fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
                 AlbumArtCard(
@@ -585,10 +674,11 @@ fun PlayerMainPage(
                         }
                 )
                     }
+                    }
                     if (middleWideMode) {
                         val audioInfoCapsuleVisible by AudioInfoCapsulePreferences.visible.collectAsState()
                         val audioInfoSlotVisible = audioInfoCapsuleVisible || smartTransitionVisible
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         StandardPlayerTimelineLane(
                             currentSong = currentSong,
                             coverPath = coverPath,
@@ -605,7 +695,7 @@ fun PlayerMainPage(
                             displayTranslation = displayTranslation,
                             displayRoma = displayRoma,
                             progressStyle = progressStyle,
-                            textPosition = LyricTextPosition.from(AppPreferences.UI.playerTitleAlignment),
+                            textPosition = LyricTextPosition.from(AppPreferences.UI.miniLyricAlignment),
                             waveformRemainingColor = waveformRemainingColor,
                             waveformPlayedColor = waveformPlayedColor,
                             waveformClimaxColor = Color(waveformClimaxColorInt),
@@ -615,6 +705,8 @@ fun PlayerMainPage(
                             onSeekStart = onSeekStart,
                             onSeekStop = onSeekStop,
                             onInlineLyricSeek = onInlineLyricSeek,
+                            showLyrics = middleColumnState.wideLeftDisplayMode != PlayerWideLeftDisplayMode.COVER_ONLY,
+                            lyricWeight = if (middleColumnState.wideLeftDisplayMode == PlayerWideLeftDisplayMode.BOTH) 0.72f else 1f,
                         )
                         if (audioInfoSlotVisible) {
                             Spacer(Modifier.height(6.dp))
@@ -630,6 +722,9 @@ fun PlayerMainPage(
                                     smartTransitionVisible = smartTransitionVisible,
                                     onClick = onAudioQuality,
                                     onLongClick = onAudioQualityLongPress,
+                                    overrideBackgroundColor = wideCoverHighlightColor,
+                                    overrideContentColor = wideCoverHighlightColor.copy(alpha = 1f),
+                                    overrideBorderColor = wideCoverHighlightColor.toBrightCoverBorderColor(),
                                 )
                             }
                         }
@@ -674,6 +769,11 @@ fun PlayerMainPage(
                         queueCurrentIndex = queueCurrentIndex,
                         showCovers = middleColumnState.showCovers,
                         onToggleShowCovers = { middleColumnState.toggleShowCovers() },
+                        showSpectrum = middleColumnState.showSpectrum,
+                        onToggleShowSpectrum = { middleColumnState.toggleShowSpectrum() },
+                        isPlaying = isPlaying,
+                        audioSpectrum = audioSpectrum,
+                        audioSpectrumState = audioSpectrumState,
                         wideMode = middleWideMode,
                         onToggleWideMode = { middleColumnState.toggleWideMode() },
                         onCollapse = { middleColumnState.updateExpanded(false) },
@@ -684,6 +784,8 @@ fun PlayerMainPage(
                         secondaryTextColor = queueTone.secondary,
                         accentColor = baseColor,
                         chipBackgroundColor = queueTone.chipBackground,
+                        currentSongHighlightColor = wideCoverHighlightColor,
+                        currentSongSpectrumColor = wideCoverBrightestColor,
                         modifier = Modifier
                             .weight(if (middleWideMode) 0.69f else 0.35f)
                             .fillMaxHeight()
@@ -1996,6 +2098,10 @@ private fun StandardPlayerBody(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
+                    val capsuleCoverKey = remember(currentSong, coverPath) {
+                        currentSong.resolvePlaybackArtworkKey(coverPath) ?: coverPath
+                    }
+                    val capsuleSoftCoverColor = rememberSoftCoverSurfaceColor(capsuleCoverKey)
                     AudioInfoCapsule(
                         song = currentSong,
                         coverPath = coverPath,
@@ -2003,7 +2109,10 @@ private fun StandardPlayerBody(
                         playbackChainText = audioInfoPlaybackChainText,
                         smartTransitionVisible = smartTransitionVisible,
                         onClick = onAudioQuality,
-                        onLongClick = onAudioQualityLongPress
+                        onLongClick = onAudioQualityLongPress,
+                        overrideBackgroundColor = capsuleSoftCoverColor,
+                        overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                        overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
                     )
                 }
             }
@@ -2067,25 +2176,29 @@ private fun ColumnScope.StandardPlayerTimelineLane(
     onSeekStart: () -> Unit,
     onSeekStop: (Float) -> Unit,
     onInlineLyricSeek: ((Long) -> Unit)? = null,
+    showLyrics: Boolean = true,
+    lyricWeight: Float = 1f,
 ) {
     val resolvedPositionMs = currentPositionState?.value ?: currentPositionMs
     val resolvedLyricPositionMs = lyricPositionState?.value ?: lyricPositionMs
 
     when (progressStyle) {
         ImmersiveProgressStyle.Classic -> {
-            StandardMiniLyric(
-                song = lyricSong,
-                positionMs = resolvedLyricPositionMs,
-                isPlaying = isPlaying,
-                displayTranslation = displayTranslation,
-                displayRoma = displayRoma,
-                progressStyle = progressStyle,
-                textPosition = textPosition,
-                onClick = onOpenLyric,
-                onLineSeek = onInlineLyricSeek,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.height(8.dp))
+            if (showLyrics) {
+                StandardMiniLyric(
+                    song = lyricSong,
+                    positionMs = resolvedLyricPositionMs,
+                    isPlaying = isPlaying,
+                    displayTranslation = displayTranslation,
+                    displayRoma = displayRoma,
+                    progressStyle = progressStyle,
+                    textPosition = textPosition,
+                    onClick = onOpenLyric,
+                    onLineSeek = onInlineLyricSeek,
+                    modifier = Modifier.weight(lyricWeight)
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             ClassicTimelineProgress(
                 currentSong = currentSong,
                 isPlaying = isPlaying,
@@ -2098,19 +2211,21 @@ private fun ColumnScope.StandardPlayerTimelineLane(
             )
         }
         ImmersiveProgressStyle.Waveform -> {
-            StandardMiniLyric(
-                song = lyricSong,
-                positionMs = resolvedLyricPositionMs,
-                isPlaying = isPlaying,
-                displayTranslation = displayTranslation,
-                displayRoma = displayRoma,
-                progressStyle = progressStyle,
-                textPosition = textPosition,
-                onClick = onOpenLyric,
-                onLineSeek = onInlineLyricSeek,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.height(4.dp))
+            if (showLyrics) {
+                StandardMiniLyric(
+                    song = lyricSong,
+                    positionMs = resolvedLyricPositionMs,
+                    isPlaying = isPlaying,
+                    displayTranslation = displayTranslation,
+                    displayRoma = displayRoma,
+                    progressStyle = progressStyle,
+                    textPosition = textPosition,
+                    onClick = onOpenLyric,
+                    onLineSeek = onInlineLyricSeek,
+                    modifier = Modifier.weight(lyricWeight)
+                )
+                Spacer(Modifier.height(4.dp))
+            }
             WindowWaveformTimelineProgress(
                 currentSong = currentSong,
                 currentPositionMs = resolvedPositionMs,
@@ -2127,19 +2242,21 @@ private fun ColumnScope.StandardPlayerTimelineLane(
             )
         }
         ImmersiveProgressStyle.Seconds -> {
-            StandardMiniLyric(
-                song = lyricSong,
-                positionMs = resolvedLyricPositionMs,
-                isPlaying = isPlaying,
-                displayTranslation = displayTranslation,
-                displayRoma = displayRoma,
-                progressStyle = progressStyle,
-                textPosition = textPosition,
-                onClick = onOpenLyric,
-                onLineSeek = onInlineLyricSeek,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.height(3.dp))
+            if (showLyrics) {
+                StandardMiniLyric(
+                    song = lyricSong,
+                    positionMs = resolvedLyricPositionMs,
+                    isPlaying = isPlaying,
+                    displayTranslation = displayTranslation,
+                    displayRoma = displayRoma,
+                    progressStyle = progressStyle,
+                    textPosition = textPosition,
+                    onClick = onOpenLyric,
+                    onLineSeek = onInlineLyricSeek,
+                    modifier = Modifier.weight(lyricWeight)
+                )
+                Spacer(Modifier.height(3.dp))
+            }
             SecondSpectrumTimelineProgress(
                 currentSong = currentSong,
                 currentPositionMs = resolvedPositionMs,
@@ -2154,19 +2271,21 @@ private fun ColumnScope.StandardPlayerTimelineLane(
             )
         }
         ImmersiveProgressStyle.MusicSpine -> {
-            StandardMiniLyric(
-                song = lyricSong,
-                positionMs = resolvedLyricPositionMs,
-                isPlaying = isPlaying,
-                displayTranslation = displayTranslation,
-                displayRoma = displayRoma,
-                progressStyle = progressStyle,
-                textPosition = textPosition,
-                onClick = onOpenLyric,
-                onLineSeek = onInlineLyricSeek,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.height(3.dp))
+            if (showLyrics) {
+                StandardMiniLyric(
+                    song = lyricSong,
+                    positionMs = resolvedLyricPositionMs,
+                    isPlaying = isPlaying,
+                    displayTranslation = displayTranslation,
+                    displayRoma = displayRoma,
+                    progressStyle = progressStyle,
+                    textPosition = textPosition,
+                    onClick = onOpenLyric,
+                    onLineSeek = onInlineLyricSeek,
+                    modifier = Modifier.weight(lyricWeight)
+                )
+                Spacer(Modifier.height(3.dp))
+            }
             MusicSpineTimelineProgress(
                 currentPositionMs = resolvedPositionMs,
                 totalDurationMs = totalDurationMs,
@@ -2232,6 +2351,7 @@ private fun StandardMiniLyricContent(
             song = song, positionMs = positionMs, isPlaying = isPlaying,
             displayTranslation = displayTranslation, displayRoma = displayRoma,
             textColor = tone.primary, onSeek = onLineSeek,
+            textPosition = textPosition,
             modifier = modifier.fillMaxWidth(),
         )
         return
@@ -2456,6 +2576,7 @@ private fun ArtworkTitleInfoPager(
     onLongPressGestureActiveChange: (Boolean) -> Unit,
     textPosition: LyricTextPosition,
     leftContentInset: androidx.compose.ui.unit.Dp = 0.dp,
+    trailingPrefixAction: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val currentKey = artworkTransitionState.foregroundCurrentKey()
@@ -2636,6 +2757,7 @@ private fun ArtworkTitleInfoPager(
                 },
                 textPosition = textPosition,
                 leftContentInset = leftContentInset,
+                trailingPrefixAction = trailingPrefixAction,
                 motionPaused = motionPaused,
                 marqueeVisible = marqueeVisible,
                 contentCrossfadeEnabled = !automaticArtworkFade,
@@ -2808,6 +2930,7 @@ private fun PlayerTitlePage(
     onLongPressGestureActiveChange: (Boolean) -> Unit,
     textPosition: LyricTextPosition,
     leftContentInset: androidx.compose.ui.unit.Dp = 0.dp,
+    trailingPrefixAction: (@Composable () -> Unit)? = null,
     motionPaused: Boolean = false,
     marqueeVisible: Boolean = true,
     contentCrossfadeEnabled: Boolean = true,
@@ -2849,6 +2972,10 @@ private fun PlayerTitlePage(
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(12.dp))
+        if (trailingPrefixAction != null) {
+            trailingPrefixAction()
+            Spacer(Modifier.width(4.dp))
+        }
         IconOnlyButton(
             iconRes = moreIconRes,
             onClick = onMore,
@@ -2924,6 +3051,257 @@ internal fun rememberBottomAccentColor(coverPath: String?): Color =
 @Composable
 fun rememberCoverAccentColor(coverPath: String?): Color =
     rememberCoverAccentColorState(coverPath).color
+
+/**
+ * 提取歌曲封面高饱和明亮主色，并以「平台标签同款」低透明通透色块方式呈现（高饱和亮色 + 0.20f 透明底），
+ * 供横屏播放页当前播放歌曲卡片及底部信息胶囊共用。
+ */
+@Composable
+internal fun rememberSoftCoverSurfaceColor(
+    coverPath: String?,
+    alpha: Float = 0.20f,
+): Color {
+    // 使用纯中性低饱和银灰作兜底，避免无图或加载失败时被拉高饱和度变成紫色
+    val defaultColor = Color(0xFF8A8E96)
+    val context = LocalContext.current
+    var state by remember {
+        mutableStateOf(
+            CoverAccentColorState(
+                color = defaultColor,
+                ready = coverPath.isNullOrBlank(),
+            )
+        )
+    }
+
+    LaunchedEffect(coverPath) {
+        val key = coverPath?.takeIf { it.isNotBlank() }
+        if (key == null) {
+            state = CoverAccentColorState(defaultColor, ready = true)
+            return@LaunchedEffect
+        }
+
+        CoverRichAccentColorCache[key]?.let { cached ->
+            state = CoverAccentColorState(cached, ready = true)
+            return@LaunchedEffect
+        }
+
+        state = state.copy(ready = false)
+        var bitmap = ArtworkBitmapRuntime.executePixelAnalysisBitmap(
+            context = context,
+            key = key,
+            targetSide = 96,
+        )
+        // 在线封面首次加载可能尚未落盘，短暂等待后重试一次
+        if (bitmap == null) {
+            kotlinx.coroutines.delay(350L)
+            bitmap = ArtworkBitmapRuntime.executePixelAnalysisBitmap(
+                context = context,
+                key = key,
+                targetSide = 96,
+            )
+        }
+        val next = withContext(Dispatchers.Default) {
+            bitmap?.extractRichCoverAccentColor(defaultColor)
+        }
+        if (next != null) {
+            CoverRichAccentColorCache[key] = next
+            state = CoverAccentColorState(next, ready = true)
+        } else {
+            state = CoverAccentColorState(defaultColor, ready = true)
+        }
+    }
+
+    var stableColor by remember { mutableStateOf(state.color) }
+    LaunchedEffect(coverPath, state.ready, state.color) {
+        if (state.ready) {
+            stableColor = state.color
+        }
+    }
+    val targetColor = remember(stableColor, alpha) {
+        stableColor.toSoftCoverSurfaceColor(alpha)
+    }
+    val animatedColor by androidx.compose.animation.animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(durationMillis = 220),
+        label = "soft-cover-surface-color",
+    )
+    return animatedColor
+}
+
+private val CoverRichAccentColorCache = ConcurrentHashMap<String, Color>()
+
+/**
+ * 提取封面占比最大的真实主色调：
+ * 1. 清除 Palette 默认过滤器以获取真实像素面积占比；
+ * 2. 按像素占比降序挑选，跳过死黑、死白/米白浅底以及无彩纯灰；
+ * 3. 优先选取面积占比最大的真实有彩色块（面积 >= 3%），避免 1% 的零星杂色或米白反光喧宾夺主；
+ * 4. 若整张封面几乎为纯黑白灰，则折中回退至柔和中性色调。
+ */
+private fun android.graphics.Bitmap.extractRichCoverAccentColor(defaultColor: Color): Color? {
+    if (isRecycled) return null
+    if (
+        android.os.Build.VERSION.SDK_INT >= 26 &&
+        config == android.graphics.Bitmap.Config.HARDWARE
+    ) return null
+    return try {
+        val palette = Palette.from(this)
+            .clearFilters()
+            .maximumColorCount(16)
+            .generate()
+        val sortedByPopulation = palette.swatches.sortedByDescending { it.population }
+        val totalPopulation = sortedByPopulation.sumOf { it.population }.coerceAtLeast(1)
+        val hsv = FloatArray(3)
+
+        fun isDeadBlackWhiteOrGray(rgb: Int): Boolean {
+            android.graphics.Color.colorToHSV(rgb, hsv)
+            val sat = hsv[1]
+            val value = hsv[2]
+            val isDeadBlack = value < 0.16f
+            val isDeadWhite = value > 0.84f && sat < 0.22f
+            val isNearGray = sat < 0.12f
+            return isDeadBlack || isDeadWhite || isNearGray
+        }
+
+        // 第一优先：面积占比最大、且属于真实有彩色块（过滤极小面积杂色 < 3%）
+        val dominantChromatic = sortedByPopulation.firstOrNull { swatch ->
+            if (isDeadBlackWhiteOrGray(swatch.rgb)) return@firstOrNull false
+            val areaRatio = swatch.population.toFloat() / totalPopulation.toFloat()
+            areaRatio >= 0.03f
+        }
+        // 第二优先：放宽面积限制的任意非死黑/死白/纯灰色块
+        val anyChromatic = sortedByPopulation.firstOrNull { swatch ->
+            !isDeadBlackWhiteOrGray(swatch.rgb)
+        }
+        // 第三优先：纯黑白灰封面时，取非极黑/极白的中间灰调折中色
+        val midGrayFallback = sortedByPopulation.firstOrNull { swatch ->
+            android.graphics.Color.colorToHSV(swatch.rgb, hsv)
+            hsv[2] in 0.22f..0.78f
+        }
+
+        val selectedRgb = dominantChromatic?.rgb
+            ?: anyChromatic?.rgb
+            ?: midGrayFallback?.rgb
+            ?: defaultColor.toArgbCompat()
+        Color(selectedRgb)
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+internal fun Color.toSoftCoverSurfaceColor(alpha: Float = 0.20f): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(this.toArgbCompat(), hsv)
+    // 保留原色真实色相，仅做温和提纯，避免把低饱和米白/浅灰暴力拉饱和度后偏黄或偏色
+    if (hsv[1] >= 0.16f) {
+        hsv[1] = (hsv[1] * 1.22f).coerceIn(0.36f, 0.80f)
+        hsv[2] = hsv[2].coerceIn(0.74f, 0.94f)
+    } else {
+        hsv[1] = hsv[1].coerceAtMost(0.12f)
+        hsv[2] = 0.84f
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv)).copy(alpha = alpha.coerceIn(0f, 1f))
+}
+
+internal fun Color.toBrightCoverBorderColor(alpha: Float = 0.72f): Color =
+    androidx.compose.ui.graphics.lerp(this.copy(alpha = 1f), Color.White, 0.22f).copy(alpha = alpha)
+
+/**
+ * 提取封面最亮的颜色，供列表当前播放歌曲的柱状频谱使用。
+ */
+@Composable
+internal fun rememberBrightestCoverColor(
+    coverPath: String?,
+): Color {
+    val defaultBright = Color(0xFFE6ECF5)
+    val context = LocalContext.current
+    var state by remember {
+        mutableStateOf(
+            CoverAccentColorState(
+                color = defaultBright,
+                ready = coverPath.isNullOrBlank(),
+            )
+        )
+    }
+
+    LaunchedEffect(coverPath) {
+        val key = coverPath?.takeIf { it.isNotBlank() }
+        if (key == null) {
+            state = CoverAccentColorState(defaultBright, ready = true)
+            return@LaunchedEffect
+        }
+
+        CoverBrightestColorCache[key]?.let { cached ->
+            state = CoverAccentColorState(cached, ready = true)
+            return@LaunchedEffect
+        }
+
+        state = state.copy(ready = false)
+        var bitmap = ArtworkBitmapRuntime.executePixelAnalysisBitmap(
+            context = context,
+            key = key,
+            targetSide = 96,
+        )
+        if (bitmap == null) {
+            kotlinx.coroutines.delay(350L)
+            bitmap = ArtworkBitmapRuntime.executePixelAnalysisBitmap(
+                context = context,
+                key = key,
+                targetSide = 96,
+            )
+        }
+        val next = withContext(Dispatchers.Default) {
+            bitmap?.extractBrightestCoverColor(defaultBright)
+        }
+        if (next != null) {
+            CoverBrightestColorCache[key] = next
+            state = CoverAccentColorState(next, ready = true)
+        } else {
+            state = CoverAccentColorState(defaultBright, ready = true)
+        }
+    }
+
+    var stableColor by remember { mutableStateOf(state.color) }
+    LaunchedEffect(coverPath, state.ready, state.color) {
+        if (state.ready) {
+            stableColor = state.color
+        }
+    }
+    val animatedColor by androidx.compose.animation.animateColorAsState(
+        targetValue = stableColor,
+        animationSpec = tween(durationMillis = 220),
+        label = "brightest-cover-spectrum-color",
+    )
+    return animatedColor
+}
+
+private val CoverBrightestColorCache = ConcurrentHashMap<String, Color>()
+
+private fun android.graphics.Bitmap.extractBrightestCoverColor(defaultColor: Color): Color? {
+    if (isRecycled) return null
+    if (
+        android.os.Build.VERSION.SDK_INT >= 26 &&
+        config == android.graphics.Bitmap.Config.HARDWARE
+    ) return null
+    return try {
+        val palette = Palette.from(this)
+            .clearFilters()
+            .maximumColorCount(16)
+            .generate()
+        val swatches = palette.swatches
+        val totalPopulation = swatches.sumOf { it.population }.coerceAtLeast(1)
+
+        // 直接按感知亮度选取封面最亮的颜色（面积 >= 1%，不排除纯白/死白）
+        val brightest = swatches
+            .filter { (it.population.toFloat() / totalPopulation.toFloat()) >= 0.01f }
+            .maxByOrNull { swatch -> Color(swatch.rgb).luminance() }
+            ?: swatches.maxByOrNull { swatch -> Color(swatch.rgb).luminance() }
+
+        val rawRgb = brightest?.rgb ?: defaultColor.toArgbCompat()
+        Color(rawRgb)
+    } catch (_: Throwable) {
+        null
+    }
+}
 
 internal data class CoverAccentColorState(
     val color: Color,

@@ -909,6 +909,11 @@ internal fun ImmersivePlayerMainPage(
                         queueCurrentIndex = queueCurrentIndex,
                         showCovers = middleColumnState.showCovers,
                         onToggleShowCovers = { middleColumnState.toggleShowCovers() },
+                        showSpectrum = middleColumnState.showSpectrum,
+                        onToggleShowSpectrum = { middleColumnState.toggleShowSpectrum() },
+                        isPlaying = isPlaying,
+                        audioSpectrum = audioSpectrum,
+                        audioSpectrumState = audioSpectrumState,
                         onCollapse = { middleColumnState.updateExpanded(false) },
                         onQueueSongClick = onQueueSongClick,
                         onPlayLibraryQueue = onPlayLibraryQueue,
@@ -947,9 +952,19 @@ internal fun ImmersivePlayerMainPage(
                         waveformClimaxColor = waveformClimaxColor, onSeekStart = onSeekStart, onSeekStop = onSeekStop)
                     if (audioInfoCapsuleVisible || smartTransitionVisible) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                            AudioInfoCapsule(song = currentSong, coverPath = coverPath, text = audioInfoText,
-                                playbackChainText = audioInfoPlaybackChainText, smartTransitionVisible = smartTransitionVisible,
-                                onClick = onAudioQuality, onLongClick = onAudioQualityLongPress)
+                            val capsuleSoftCoverColor = rememberSoftCoverSurfaceColor(coverPath)
+                            AudioInfoCapsule(
+                                song = currentSong,
+                                coverPath = coverPath,
+                                text = audioInfoText,
+                                playbackChainText = audioInfoPlaybackChainText,
+                                smartTransitionVisible = smartTransitionVisible,
+                                onClick = onAudioQuality,
+                                onLongClick = onAudioQualityLongPress,
+                                overrideBackgroundColor = capsuleSoftCoverColor,
+                                overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                                overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
+                            )
                         }
                     }
                 }
@@ -1246,6 +1261,7 @@ internal fun ImmersivePlayerMainPage(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center
                         ) {
+                            val capsuleSoftCoverColor = rememberSoftCoverSurfaceColor(coverPath)
                             AudioInfoCapsule(
                                 song = currentSong,
                                 coverPath = coverPath,
@@ -1253,7 +1269,10 @@ internal fun ImmersivePlayerMainPage(
                                 playbackChainText = audioInfoPlaybackChainText,
                                 smartTransitionVisible = smartTransitionVisible,
                                 onClick = onAudioQuality,
-                                onLongClick = onAudioQualityLongPress
+                                onLongClick = onAudioQualityLongPress,
+                                overrideBackgroundColor = capsuleSoftCoverColor,
+                                overrideContentColor = capsuleSoftCoverColor.copy(alpha = 1f),
+                                overrideBorderColor = capsuleSoftCoverColor.toBrightCoverBorderColor(),
                             )
                         }
                     }

@@ -24,6 +24,7 @@ private const val HOME_FLOATING_PRESS_DISPLACEMENT_ENABLED_KEY = "floating_press
 private const val HOME_TOP_FEATHER_ENABLED_KEY = "top_feather_enabled"
 private const val HOME_TOP_FEATHER_STRENGTH_KEY = "top_feather_strength"
 private const val HOME_MOST_PLAYED_VISIBLE_KEY = "most_played_visible"
+private const val HOME_CARD_COVERS_VISIBLE_KEY = "card_covers_visible"
 
 enum class HomeTopFeatherStrength(val value: Int) {
     Soft(0),
@@ -119,6 +120,11 @@ class HomeHeaderOptionsState(context: Context) {
     )
         private set
 
+    var cardCoversVisible by mutableStateOf(
+        preferences.getBoolean(HOME_CARD_COVERS_VISIBLE_KEY, true),
+    )
+        private set
+
     private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             HOME_WEATHER_VISIBLE_KEY -> weatherVisible =
@@ -155,6 +161,8 @@ class HomeHeaderOptionsState(context: Context) {
             )
             HOME_MOST_PLAYED_VISIBLE_KEY -> mostPlayedVisible =
                 preferences.getBoolean(HOME_MOST_PLAYED_VISIBLE_KEY, true)
+            HOME_CARD_COVERS_VISIBLE_KEY -> cardCoversVisible =
+                preferences.getBoolean(HOME_CARD_COVERS_VISIBLE_KEY, true)
         }
     }
 
@@ -226,6 +234,11 @@ class HomeHeaderOptionsState(context: Context) {
     fun updateMostPlayedVisible(value: Boolean) {
         mostPlayedVisible = value
         preferences.edit().putBoolean(HOME_MOST_PLAYED_VISIBLE_KEY, value).apply()
+    }
+
+    fun updateCardCoversVisible(value: Boolean) {
+        cardCoversVisible = value
+        preferences.edit().putBoolean(HOME_CARD_COVERS_VISIBLE_KEY, value).apply()
     }
 
     fun dispose() {

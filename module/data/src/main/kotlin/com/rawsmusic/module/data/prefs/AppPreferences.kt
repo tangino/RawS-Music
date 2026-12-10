@@ -977,10 +977,20 @@ object AppPreferences {
             get() = kv.decodeBool("ui_landscape_player_middle_column_show_covers", true)
             set(value) { kv.encode("ui_landscape_player_middle_column_show_covers", value) }
 
+        /** 大屏横屏播放页中间栏当前播放歌曲项是否以真实柱状频谱替代歌名/歌手，默认关闭。 */
+        var landscapePlayerMiddleColumnShowSpectrum: Boolean
+            get() = kv.decodeBool("ui_landscape_player_middle_column_show_spectrum", false)
+            set(value) { kv.encode("ui_landscape_player_middle_column_show_spectrum", value) }
+
         /** 大屏横屏播放页中间栏是否扩展占据歌词栏空间（双栏宽屏模式），默认关闭。 */
         var landscapePlayerMiddleColumnWideMode: Boolean
             get() = kv.decodeBool("ui_landscape_player_middle_column_wide_mode", false)
             set(value) { kv.encode("ui_landscape_player_middle_column_wide_mode", value) }
+
+        /** 大屏横屏播放页双栏宽屏模式下，左侧播放栏内容展示模式：0=封面+歌词，1=仅封面，2=仅歌词。 */
+        var landscapePlayerMiddleWideDisplayMode: Int
+            get() = kv.decodeInt("ui_landscape_player_middle_wide_display_mode", 0)
+            set(value) { kv.encode("ui_landscape_player_middle_wide_display_mode", value) }
 
         /** 大屏横屏播放页中间栏歌单页是否按「本地歌单 / 网络歌单」分类显示，默认关闭（平铺）。 */
         var landscapePlayerMiddlePlaylistsCategorized: Boolean

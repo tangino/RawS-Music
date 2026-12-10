@@ -1407,6 +1407,28 @@ class PlayerController private constructor(context: Context) {
                 ffmpegPlayer.processExternalPcmFloat(samples, sampleCount, channels, sampleRate)
             }
 
+            override fun wantsWaveformFrames(): Boolean {
+                return onPcmWaveformFrame != null && ffmpegPlayer.isWaveformConsumerActive()
+            }
+
+            override fun onWaveformPcmFrame(
+                buffer: ByteArray,
+                read: Int,
+                channels: Int,
+                sampleRate: Int,
+                validBitsPerSample: Int,
+                sampleEncoding: Int,
+            ) {
+                onPcmWaveformFrame?.invoke(
+                    buffer,
+                    read,
+                    channels,
+                    sampleRate,
+                    validBitsPerSample,
+                    sampleEncoding,
+                )
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 audioEffectsSessionCoordinator.setExternalAudioSessionId(audioSessionId)
             }

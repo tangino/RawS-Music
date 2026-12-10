@@ -23,6 +23,17 @@ interface ExternalPcmDspHook {
     fun processFloat(samples: FloatArray, sampleCount: Int, channels: Int, sampleRate: Int)
     /** 当 Media3 ExoPlayer 音频会话 ID 创建/变化或释放（0）时回调，用于对齐系统级音效会话。 */
     fun onAudioSessionIdChanged(audioSessionId: Int) = Unit
+    /** 当前是否存在活跃的实时频谱消费者（如播放页可视化或列表柱状频谱）。 */
+    fun wantsWaveformFrames(): Boolean = false
+    /** 将 Media3 输出的 PCM 帧旁路推送给实时频谱管线（不改动原音频输出）。 */
+    fun onWaveformPcmFrame(
+        buffer: ByteArray,
+        read: Int,
+        channels: Int,
+        sampleRate: Int,
+        validBitsPerSample: Int,
+        sampleEncoding: Int,
+    ) = Unit
 }
 
 /**
@@ -39,6 +50,7 @@ internal class OnlineMedia3DspAudioProcessor(
 ) : BaseAudioProcessor() {
 
     private var scratchFloats = FloatArray(0)
+    private var scratchWaveformBytes = ByteArray(0)
     // 轻量级 xorshift32 伪随机数状态，用于整型回写时的零分配 TPDF 抖动
     private var ditherSeed: Int = 0x5A17_9C3D
     private var loggedActiveFrameForConfig: Boolean = false
@@ -106,6 +118,7 @@ internal class OnlineMedia3DspAudioProcessor(
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
+            dispatchWaveformToHook(hook, out)
             return
         }
         if (!loggedActiveFrameForConfig) {
@@ -227,10 +240,47 @@ internal class OnlineMedia3DspAudioProcessor(
             }
         }
         out.flip()
+        dispatchWaveformToHook(hook, out)
+    }
+
+    private fun dispatchWaveformToHook(hook: ExternalPcmDspHook, outBuffer: ByteBuffer) {
+        if (!hook.wantsWaveformFrames()) return
+        val length = outBuffer.remaining()
+        if (length <= 0) return
+        val encoding = inputAudioFormat.encoding
+        val validBits = when (encoding) {
+            C.ENCODING_PCM_16BIT -> 16
+            C.ENCODING_PCM_24BIT -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+            else -> return
+        }
+        val androidEncoding = when (encoding) {
+            C.ENCODING_PCM_16BIT -> android.media.AudioFormat.ENCODING_PCM_16BIT
+            C.ENCODING_PCM_24BIT -> 21 // ENCODING_PCM_24BIT_PACKED
+            C.ENCODING_PCM_32BIT -> 22 // ENCODING_PCM_32BIT
+            C.ENCODING_PCM_FLOAT -> android.media.AudioFormat.ENCODING_PCM_FLOAT
+            else -> return
+        }
+        if (scratchWaveformBytes.size < length) {
+            scratchWaveformBytes = ByteArray(length)
+        }
+        val dup = outBuffer.duplicate()
+        dup.get(scratchWaveformBytes, 0, length)
+        runCatching {
+            hook.onWaveformPcmFrame(
+                buffer = scratchWaveformBytes,
+                read = length,
+                channels = inputAudioFormat.channelCount,
+                sampleRate = inputAudioFormat.sampleRate,
+                validBitsPerSample = validBits,
+                sampleEncoding = androidEncoding,
+            )
+        }
     }
 
     override fun onReset() {
         scratchFloats = FloatArray(0)
+        scratchWaveformBytes = ByteArray(0)
     }
 
     private companion object {

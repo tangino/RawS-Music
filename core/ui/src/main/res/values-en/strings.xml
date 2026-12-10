@@ -150,6 +150,8 @@
     <string name="home_most_played_section">Most played</string>
     <string name="home_most_played_disable_title">Hide most-played songs</string>
     <string name="home_most_played_disable_summary">Hide the Most Played title and song list from Home</string>
+    <string name="home_card_covers_visible_title">Show card covers</string>
+    <string name="home_card_covers_visible_summary">Show covers on all home cards when enabled, or display art icons only when disabled</string>
     <string name="home_tools_section">Tools</string>
     <string name="search_hint">Search songs, artists, and albums</string>
     <string name="songs_music_library_title">Music library</string>
@@ -164,6 +166,11 @@
     <string name="bottom_nav_search">Search</string>
     <string name="bottom_nav_settings">Settings</string>
     <string name="player_no_song">Not playing</string>
+    <string name="player_toggle_lyrics_visibility">Switch cover and lyrics display mode</string>
+    <string name="player_wide_mode_cover_only">Cover only</string>
+    <string name="player_wide_mode_lyrics_only">Lyrics only</string>
+    <string name="player_wide_mode_both">Show both</string>
+    <string name="player_middle_toggle_spectrum">Toggle current track spectrum</string>
     <string name="player_no_music">No music playing</string>
     <string name="player_unknown_artist">Unknown artist</string>
     <string name="player_no_lyric">No lyrics</string>

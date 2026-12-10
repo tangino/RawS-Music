@@ -428,10 +428,14 @@ fun ComposePlayerContainer(
         com.rawsmusic.core.ui.widget.player.ImmersiveProgressStyle.from(progressStyleValue) ==
             com.rawsmusic.core.ui.widget.player.ImmersiveProgressStyle.MusicSpine &&
             visualizerPlayerPageVisible
+    val middleColumnSpectrumVisible =
+        com.rawsmusic.core.ui.widget.player.PlayerMiddleColumnSpectrumState.active &&
+            visualizerPlayerPageVisible
     val visualizerRuntimeActive =
         ((audioVisualizerEnabled &&
             (visualizerPlayerPageVisible || backgroundVisualizerLyricPageVisible)) ||
-            musicSpineSpectrumVisible) &&
+            musicSpineSpectrumVisible ||
+            middleColumnSpectrumVisible) &&
         !inlineQueueVisible &&
         !overlaySuspended
     val latestOnAudioVisualizerRuntimeActiveChange by

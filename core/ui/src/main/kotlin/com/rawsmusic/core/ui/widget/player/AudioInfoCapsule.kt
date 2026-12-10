@@ -17,6 +17,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -71,6 +72,9 @@ fun AudioInfoCapsule(
     smartTransitionVisible: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    overrideBackgroundColor: Color? = null,
+    overrideContentColor: Color? = null,
+    overrideBorderColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val visible by AudioInfoCapsulePreferences.visible.collectAsState()
@@ -96,7 +100,7 @@ fun AudioInfoCapsule(
         label = "audio-info-capsule-album-color",
     )
 
-    val fill = when (style) {
+    val fill = overrideBackgroundColor ?: when (style) {
         AudioInfoCapsuleBackgroundStyle.CLASSIC ->
             scheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.78f else 0.82f)
         AudioInfoCapsuleBackgroundStyle.TRANSPARENT -> Color.Transparent
@@ -107,7 +111,13 @@ fun AudioInfoCapsule(
     }
     // Only a transparent capsule inherits the artwork foreground. Filled capsules
     // must retain contrast with their own surface, even on a static artwork background.
-    val contentColor = when (style) {
+    val contentColor = overrideContentColor ?: if (overrideBackgroundColor != null) {
+        readableCapsuleContentColor(
+            fill = fill,
+            fallback = if (usesReferenceStaticForeground() || isDark) Color.White.copy(alpha = 0.92f) else scheme.onBackground.copy(alpha = 0.88f),
+            backdrop = scheme.background,
+        )
+    } else when (style) {
         AudioInfoCapsuleBackgroundStyle.CLASSIC -> scheme.onSurface
         AudioInfoCapsuleBackgroundStyle.TRANSPARENT ->
             if (usesReferenceStaticForeground() || isDark) Color.White.copy(alpha = 0.88f)
@@ -146,6 +156,13 @@ fun AudioInfoCapsule(
             }
             .clip(RoundedCornerShape(50))
             .background(fill)
+            .let { base ->
+                if (overrideBorderColor != null) {
+                    base.border(0.85.dp, overrideBorderColor, RoundedCornerShape(50))
+                } else {
+                    base
+                }
+            }
             .pointerInput(onClick, onLongClick, smartTransitionVisible) {
                 detectTapGestures(
                     onPress = {

@@ -176,6 +176,8 @@
     <string name="home_most_played_section">听过最多的歌曲</string>
     <string name="home_most_played_disable_title">关闭听过最多的歌曲</string>
     <string name="home_most_played_disable_summary">隐藏主界面的“听过最多的歌曲”标题和歌曲列表</string>
+    <string name="home_card_covers_visible_title">显示卡片封面</string>
+    <string name="home_card_covers_visible_summary">开启后所有主界面卡片均显示封面，关闭后全部以艺术图标展示</string>
     <string name="home_tools_section">工具</string>
     <string name="search_hint">搜索歌曲、艺术家、专辑</string>
     <string name="songs_music_library_title">音乐库</string>
@@ -190,6 +192,11 @@
     <string name="bottom_nav_search">搜索</string>
     <string name="bottom_nav_settings">设置</string>
     <string name="player_no_song">未播放</string>
+    <string name="player_toggle_lyrics_visibility">切换封面与歌词显示模式</string>
+    <string name="player_wide_mode_cover_only">只显示封面</string>
+    <string name="player_wide_mode_lyrics_only">只显示歌词</string>
+    <string name="player_wide_mode_both">显示封面与歌词</string>
+    <string name="player_middle_toggle_spectrum">切换当前歌曲频谱显示</string>
     <string name="player_no_music">暂无音乐播放</string>
     <string name="player_unknown_artist">未知艺术家</string>
     <string name="player_no_lyric">暂无歌词</string>

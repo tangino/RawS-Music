@@ -235,6 +235,7 @@ class PowerampTrackProvider : DocumentsProvider() {
         val cursor = MatrixCursor(cols)
         val ctx = context ?: return cursor
         val parentId = parentDocumentId ?: return cursor
+        AppLogger.i(TAG, "queryChildDocuments parentId=$parentId")
         return try {
             when {
                 parentId == PowerampLibraryCatalog.DOC_ROOT -> {
@@ -553,6 +554,8 @@ class PowerampTrackProvider : DocumentsProvider() {
             when (method) {
                 PowerampTrackProviderConsts.CALL_GET_URL -> handleGetUrl(arg)
                 PowerampTrackProviderConsts.CALL_RESCAN -> {
+                    AppLogger.i(TAG, "CALL_RESCAN 收到 Poweramp 重扫通知")
+                    PowerampLibraryCatalog.onPowerampRescanStarted()
                     PowerampLibraryCatalog.invalidateCache()
                     context?.let { PowerampGuessLikeSyncManager.maybeRefreshOnPowerampRescan(it) }
                     Bundle()

@@ -48,8 +48,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -111,13 +113,46 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 大屏横屏播放页中间栏状态控制器（持久化展开/折叠状态、列表封面显隐开关、以及双栏宽屏扩展状态）。
+ * 大屏横屏双栏宽屏模式下，左侧播放栏内容显示模式。
+ */
+enum class PlayerWideLeftDisplayMode(val value: Int) {
+    /** 同时显示封面与歌词 */
+    BOTH(0),
+    /** 只显示封面 */
+    COVER_ONLY(1),
+    /** 只显示歌词 */
+    LYRICS_ONLY(2);
+
+    fun next(): PlayerWideLeftDisplayMode = when (this) {
+        COVER_ONLY -> LYRICS_ONLY
+        LYRICS_ONLY -> BOTH
+        BOTH -> COVER_ONLY
+    }
+
+    companion object {
+        fun from(value: Int): PlayerWideLeftDisplayMode =
+            entries.firstOrNull { it.value == value } ?: BOTH
+    }
+}
+
+/**
+ * 同步当前是否正在中间栏渲染实时频谱，供播放器容器按需激活底层 FFT 频谱采集管线。
+ */
+object PlayerMiddleColumnSpectrumState {
+    var active by mutableStateOf(false)
+        internal set
+}
+
+/**
+ * 大屏横屏播放页中间栏状态控制器（持久化展开/折叠状态、列表封面显隐开关、当前歌曲频谱开关、双栏宽屏扩展状态及左侧封面/歌词三态显示模式）。
  */
 @Stable
 class PlayerMiddleColumnState internal constructor(
     initialExpanded: Boolean,
     initialShowCovers: Boolean,
     initialWideMode: Boolean,
+    initialWideLeftDisplayMode: PlayerWideLeftDisplayMode = PlayerWideLeftDisplayMode.BOTH,
+    initialShowSpectrum: Boolean = false,
 ) {
     var expanded by mutableStateOf(initialExpanded)
         private set
@@ -125,7 +160,13 @@ class PlayerMiddleColumnState internal constructor(
     var showCovers by mutableStateOf(initialShowCovers)
         private set
 
+    var showSpectrum by mutableStateOf(initialShowSpectrum)
+        private set
+
     var wideMode by mutableStateOf(initialWideMode)
+        private set
+
+    var wideLeftDisplayMode by mutableStateOf(initialWideLeftDisplayMode)
         private set
 
     fun updateExpanded(value: Boolean) {
@@ -146,6 +187,12 @@ class PlayerMiddleColumnState internal constructor(
         AppPreferences.UI.landscapePlayerMiddleColumnShowCovers = next
     }
 
+    fun toggleShowSpectrum() {
+        val next = !showSpectrum
+        showSpectrum = next
+        AppPreferences.UI.landscapePlayerMiddleColumnShowSpectrum = next
+    }
+
     fun updateWideMode(value: Boolean) {
         wideMode = value
         AppPreferences.UI.landscapePlayerMiddleColumnWideMode = value
@@ -153,6 +200,13 @@ class PlayerMiddleColumnState internal constructor(
 
     fun toggleWideMode() {
         updateWideMode(!wideMode)
+    }
+
+    fun cycleWideLeftDisplayMode(): PlayerWideLeftDisplayMode {
+        val next = wideLeftDisplayMode.next()
+        wideLeftDisplayMode = next
+        AppPreferences.UI.landscapePlayerMiddleWideDisplayMode = next.value
+        return next
     }
 }
 
@@ -163,6 +217,10 @@ fun rememberPlayerMiddleColumnState(): PlayerMiddleColumnState {
             initialExpanded = AppPreferences.UI.landscapePlayerMiddleColumnExpanded,
             initialShowCovers = AppPreferences.UI.landscapePlayerMiddleColumnShowCovers,
             initialWideMode = AppPreferences.UI.landscapePlayerMiddleColumnWideMode,
+            initialWideLeftDisplayMode = PlayerWideLeftDisplayMode.from(
+                AppPreferences.UI.landscapePlayerMiddleWideDisplayMode,
+            ),
+            initialShowSpectrum = AppPreferences.UI.landscapePlayerMiddleColumnShowSpectrum,
         )
     }
 }
@@ -197,6 +255,11 @@ fun PlayerLibraryMiddleColumn(
     queueCurrentIndex: Int,
     showCovers: Boolean,
     onToggleShowCovers: () -> Unit,
+    showSpectrum: Boolean = false,
+    onToggleShowSpectrum: () -> Unit = {},
+    isPlaying: Boolean = false,
+    audioSpectrum: FloatArray = FloatArray(0),
+    audioSpectrumState: State<FloatArray>? = null,
     wideMode: Boolean = false,
     onToggleWideMode: () -> Unit = {},
     onCollapse: () -> Unit,
@@ -207,9 +270,24 @@ fun PlayerLibraryMiddleColumn(
     secondaryTextColor: Color,
     accentColor: Color,
     chipBackgroundColor: Color,
+    currentSongHighlightColor: Color? = null,
+    currentSongSpectrumColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    DisposableEffect(showSpectrum) {
+        PlayerMiddleColumnSpectrumState.active = showSpectrum
+        onDispose {
+            PlayerMiddleColumnSpectrumState.active = false
+        }
+    }
+    val resolvedCurrentCoverKey = remember(currentSong) {
+        currentSong?.resolvePlaybackArtworkKey(null)
+    }
+    val resolvedCurrentHighlightColor = currentSongHighlightColor
+        ?: rememberSoftCoverSurfaceColor(resolvedCurrentCoverKey)
+    val resolvedCurrentSpectrumColor = currentSongSpectrumColor
+        ?: rememberBrightestCoverColor(resolvedCurrentCoverKey)
     val fontFamily = appFontFamily()
     val coroutineScope = rememberCoroutineScope()
 
@@ -532,6 +610,39 @@ fun PlayerLibraryMiddleColumn(
         }
     }
 
+    // 切歌、切换页签或进入二级详情加载出列表后，自动平滑定位到当前播放歌曲（不打断用户的搜索或自由浏览）
+    var lastAutoLocateKey by remember { mutableStateOf<String?>(null) }
+    val autoLocateScopeKey = remember(
+        selectedTab,
+        drillDownTarget,
+        wideMode,
+        currentQueueIdentity,
+        effectiveQueueCurrentIndex,
+    ) {
+        "$selectedTab|${drillDownTarget?.title.orEmpty()}|$wideMode|$currentQueueIdentity|$effectiveQueueCurrentIndex"
+    }
+    LaunchedEffect(autoLocateScopeKey, currentSongIndexInFiltered, searchQuery) {
+        if (searchQuery.isNotBlank()) return@LaunchedEffect
+        if (currentSongIndexInFiltered < 0) return@LaunchedEffect
+        if (lastAutoLocateKey == autoLocateScopeKey) return@LaunchedEffect
+        lastAutoLocateKey = autoLocateScopeKey
+        val alreadyVisible = if (wideMode) {
+            songGridState.layoutInfo.visibleItemsInfo.any { it.index == currentSongIndexInFiltered }
+        } else {
+            songListState.layoutInfo.visibleItemsInfo.any { it.index == currentSongIndexInFiltered }
+        }
+        if (!alreadyVisible) {
+            val targetIdx = (currentSongIndexInFiltered - 2).coerceAtLeast(0)
+            runCatching {
+                if (wideMode) {
+                    songGridState.animateScrollToItem(targetIdx)
+                } else {
+                    songListState.animateScrollToItem(targetIdx)
+                }
+            }
+        }
+    }
+
     var busyCardKey by remember { mutableStateOf<String?>(null) }
 
     fun playOnlineFavoritePlaylist(entity: OnlinePlaylistFavoriteEntity) {
@@ -753,6 +864,8 @@ fun PlayerLibraryMiddleColumn(
                     onLocateCurrent = ::locateCurrentSong,
                     showCovers = showCovers,
                     onToggleShowCovers = onToggleShowCovers,
+                    showSpectrum = showSpectrum,
+                    onToggleShowSpectrum = onToggleShowSpectrum,
                     wideMode = wideMode,
                     onToggleWideMode = onToggleWideMode,
                     primaryTextColor = primaryTextColor,
@@ -928,6 +1041,8 @@ fun PlayerLibraryMiddleColumn(
                     onLocateCurrent = ::locateCurrentSong,
                     showCovers = showCovers,
                     onToggleShowCovers = onToggleShowCovers,
+                    showSpectrum = showSpectrum,
+                    onToggleShowSpectrum = onToggleShowSpectrum,
                     wideMode = wideMode,
                     onToggleWideMode = onToggleWideMode,
                     primaryTextColor = primaryTextColor,
@@ -1001,6 +1116,8 @@ fun PlayerLibraryMiddleColumn(
                     onLocateCurrent = ::locateCurrentSong,
                     showCovers = showCovers,
                     onToggleShowCovers = onToggleShowCovers,
+                    showSpectrum = showSpectrum,
+                    onToggleShowSpectrum = onToggleShowSpectrum,
                     wideMode = wideMode,
                     onToggleWideMode = onToggleWideMode,
                     primaryTextColor = primaryTextColor,
@@ -1154,6 +1271,12 @@ fun PlayerLibraryMiddleColumn(
                                         wideCardStyle = true,
                                         primaryTextColor = primaryTextColor,
                                         secondaryTextColor = secondaryTextColor,
+                                        currentHighlightColor = resolvedCurrentHighlightColor,
+                                        spectrumColor = resolvedCurrentSpectrumColor,
+                                        showSpectrum = showSpectrum,
+                                        isPlaying = isPlaying,
+                                        audioSpectrum = audioSpectrum,
+                                        audioSpectrumState = audioSpectrumState,
                                         onClick = {
                                             if (drillDownTarget == null && selectedTab == MiddleLibraryTab.QUEUE) {
                                                 if (effectiveQueueSongs.size > queueSongs.size) {
@@ -1199,6 +1322,12 @@ fun PlayerLibraryMiddleColumn(
                                     wideCardStyle = false,
                                     primaryTextColor = primaryTextColor,
                                     secondaryTextColor = secondaryTextColor,
+                                    currentHighlightColor = resolvedCurrentHighlightColor,
+                                    spectrumColor = resolvedCurrentSpectrumColor,
+                                    showSpectrum = showSpectrum,
+                                    isPlaying = isPlaying,
+                                    audioSpectrum = audioSpectrum,
+                                    audioSpectrumState = audioSpectrumState,
                                     onClick = {
                                         if (drillDownTarget == null && selectedTab == MiddleLibraryTab.QUEUE) {
                                             if (effectiveQueueSongs.size > queueSongs.size) {
@@ -1818,6 +1947,8 @@ private fun MiddleHeaderActions(
     onLocateCurrent: () -> Unit,
     showCovers: Boolean,
     onToggleShowCovers: () -> Unit,
+    showSpectrum: Boolean = false,
+    onToggleShowSpectrum: () -> Unit = {},
     wideMode: Boolean,
     onToggleWideMode: () -> Unit,
     primaryTextColor: Color,
@@ -1851,6 +1982,26 @@ private fun MiddleHeaderActions(
                 primaryTextColor = primaryTextColor,
                 secondaryTextColor = secondaryTextColor,
                 onClick = onToggleSearch,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(
+                    if (showSpectrum) primaryTextColor.copy(alpha = 0.14f)
+                    else Color.Transparent
+                )
+                .clickable(onClick = onToggleShowSpectrum),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_equalizer_bars),
+                contentDescription = stringResource(R.string.player_middle_toggle_spectrum),
+                colorFilter = ColorFilter.tint(
+                    if (showSpectrum) primaryTextColor else secondaryTextColor.copy(alpha = 0.78f)
+                ),
+                modifier = Modifier.size(15.dp),
             )
         }
         Box(
@@ -2449,12 +2600,18 @@ private fun MiddleSongRow(
     wideCardStyle: Boolean = false,
     primaryTextColor: Color,
     secondaryTextColor: Color,
+    currentHighlightColor: Color? = null,
+    spectrumColor: Color? = null,
+    showSpectrum: Boolean = false,
+    isPlaying: Boolean = false,
+    audioSpectrum: FloatArray = FloatArray(0),
+    audioSpectrumState: State<FloatArray>? = null,
     onClick: () -> Unit,
 ) {
     val fontFamily = appFontFamily()
     val unknownArtist = stringResource(R.string.common_unknown_artist)
     val rowBackground = when {
-        isCurrent -> primaryTextColor.copy(alpha = if (wideCardStyle) 0.13f else 0.09f)
+        isCurrent -> currentHighlightColor ?: primaryTextColor.copy(alpha = if (wideCardStyle) 0.13f else 0.09f)
         wideCardStyle -> primaryTextColor.copy(alpha = 0.045f)
         else -> Color.Transparent
     }
@@ -2464,9 +2621,15 @@ private fun MiddleSongRow(
         .background(rowBackground)
         .let { base ->
             if (wideCardStyle) {
+                val borderColor = if (isCurrent) {
+                    currentHighlightColor?.toBrightCoverBorderColor()
+                        ?: primaryTextColor.copy(alpha = 0.22f)
+                } else {
+                    primaryTextColor.copy(alpha = 0.07f)
+                }
                 base.border(
-                    width = 0.6.dp,
-                    color = if (isCurrent) primaryTextColor.copy(alpha = 0.22f) else primaryTextColor.copy(alpha = 0.07f),
+                    width = if (isCurrent) 0.85.dp else 0.6.dp,
+                    color = borderColor,
                     shape = RoundedCornerShape(14.dp),
                 )
             } else {
@@ -2489,7 +2652,7 @@ private fun MiddleSongRow(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(primaryTextColor),
+                        .background(currentHighlightColor?.copy(alpha = 1f) ?: primaryTextColor),
                 )
             } else {
                 Text(
@@ -2531,31 +2694,44 @@ private fun MiddleSongRow(
             Spacer(modifier = Modifier.width(10.dp))
         }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.displayName,
-                color = primaryTextColor,
-                fontSize = 13.5.sp,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                fontFamily = fontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (isCurrent && showSpectrum) {
+            MiddleRowSpectrumBars(
+                audioSpectrum = audioSpectrum,
+                audioSpectrumState = audioSpectrumState,
+                isPlaying = isPlaying,
+                accentColor = spectrumColor ?: currentHighlightColor?.copy(alpha = 1f) ?: primaryTextColor,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(if (showCover) 36.dp else 30.dp)
+                    .padding(end = 6.dp),
             )
-            val subtitle = buildString {
-                append(song.artist.ifBlank { unknownArtist })
-                if (song.album.isNotBlank()) {
-                    append(" · ")
-                    append(song.album)
+        } else {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.displayName,
+                    color = primaryTextColor,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    fontFamily = fontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = buildString {
+                    append(song.artist.ifBlank { unknownArtist })
+                    if (song.album.isNotBlank()) {
+                        append(" · ")
+                        append(song.album)
+                    }
                 }
+                Text(
+                    text = subtitle,
+                    color = if (isCurrent) primaryTextColor.copy(alpha = 0.76f) else secondaryTextColor,
+                    fontSize = 11.sp,
+                    fontFamily = fontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = subtitle,
-                color = if (isCurrent) primaryTextColor.copy(alpha = 0.76f) else secondaryTextColor,
-                fontSize = 11.sp,
-                fontFamily = fontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         if (song.duration > 0L) {
@@ -2667,6 +2843,147 @@ private fun MiddleEmptyPlaceholder(
                 color = secondaryTextColor,
                 fontSize = 12.sp,
                 fontFamily = fontFamily,
+            )
+        }
+    }
+}
+
+/**
+ * 当前播放歌曲列表行内的真实实时柱状频谱：
+ * 直接由播放引擎 FFT 频谱数据驱动，通过 withFrameNanos 独立驱动 Canvas 绘制阶段，
+ * 避免底层复用同一 FloatArray 引用时部分列表项不触发重绘的问题。
+ */
+@Composable
+private fun MiddleRowSpectrumBars(
+    audioSpectrum: FloatArray,
+    audioSpectrumState: State<FloatArray>?,
+    isPlaying: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val smoothedLevels = remember { FloatArray(48) }
+    val barBaselines = remember { FloatArray(48) }
+    val agcPeakHolder = remember { floatArrayOf(0.55f) }
+    val frameTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val topHighlight = remember(accentColor) {
+        androidx.compose.ui.graphics.lerp(accentColor.copy(alpha = 1f), Color.White, 0.34f)
+    }
+    val bottomColor = remember(accentColor) {
+        accentColor.copy(alpha = 0.76f)
+    }
+
+    LaunchedEffect(isPlaying) {
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                frameTickState.longValue = now
+            }
+            if (!isPlaying && smoothedLevels.none { it > 0.005f }) {
+                break
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTickState.longValue
+        val spectrum = audioSpectrumState?.value ?: audioSpectrum
+        val barWidthPx = 3.dp.toPx()
+        val gapPx = 2.5.dp.toPx()
+        val stepPx = barWidthPx + gapPx
+        val barCount = ((size.width + gapPx) / stepPx).toInt().coerceIn(8, smoothedLevels.size)
+        val totalWidth = barCount * barWidthPx + (barCount - 1) * gapPx
+        val startX = ((size.width - totalWidth) * 0.5f).coerceAtLeast(0f)
+        // 上下各预留安全呼吸留白，防止高潮段柱条顶撞或溢出列表卡片上下边缘
+        val verticalInset = 3.dp.toPx().coerceAtMost(size.height * 0.16f)
+        val availableHeight = (size.height - verticalInset * 2f).coerceAtLeast(4.dp.toPx())
+        val minBarHeight = 2.6.dp.toPx().coerceAtMost(availableHeight * 0.25f)
+        val maxBarHeight = availableHeight
+        val cornerRadius = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
+        val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(topHighlight, bottomColor),
+            startY = verticalInset,
+            endY = size.height - verticalInset,
+        )
+
+        // StereoSpectrumAnalyzer 输出通常包含左右声道（前半/后半），若长度 >= 64 取有效前半并合并双声道峰值
+        val effectiveLen = when {
+            spectrum.isEmpty() -> 0
+            spectrum.size >= 64 -> spectrum.size / 2
+            else -> spectrum.size
+        }
+
+        // 先计算当前帧的动态底噪基线，用于扣除常驻底噪并拉开高低起伏落差
+        var frameMin = 1f
+        if (isPlaying && effectiveLen > 0) {
+            for (bin in 0 until effectiveLen) {
+                val lv = spectrum[bin].coerceIn(0f, 1f)
+                val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
+                val v = maxOf(lv, rv)
+                if (v < frameMin) frameMin = v
+            }
+        } else {
+            frameMin = 0f
+        }
+        val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
+
+        for (i in 0 until barCount) {
+            val target = if (isPlaying && effectiveLen > 0) {
+                val startBin = (i * effectiveLen) / barCount
+                val endBin = (((i + 1) * effectiveLen) / barCount).coerceAtLeast(startBin + 1).coerceAtMost(effectiveLen)
+                var peak = 0f
+                for (bin in startBin until endBin) {
+                    val leftVal = spectrum[bin].coerceIn(0f, 1f)
+                    val rightVal = if (effectiveLen * 2 <= spectrum.size) {
+                        spectrum[bin + effectiveLen].coerceIn(0f, 1f)
+                    } else {
+                        leftVal
+                    }
+                    val combined = maxOf(leftVal, rightVal)
+                    if (combined > peak) peak = combined
+                }
+
+                // 扣除帧内底噪并做动态拉伸，避免柱子整体浮在半空显得平缓
+                val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
+                    .coerceIn(0f, 1f)
+
+                // 跟踪单柱慢速能量基线，提取人声开口/咬字与鼓点带来的瞬态跃变
+                val prevBaseline = barBaselines[i]
+                val nextBaseline = prevBaseline + (normalized - prevBaseline) * 0.08f
+                barBaselines[i] = nextBaseline
+                val transientBoost = (normalized - nextBaseline).coerceAtLeast(0f)
+
+                // 人声核心频段（约 18%..68% 区间，中心 42%）施加钟形增益，强化频谱起伏
+                val normPos = if (barCount > 1) i.toFloat() / (barCount - 1).toFloat() else 0.5f
+                val vocalDistance = (normPos - 0.42f) / 0.26f
+                val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+                val vocalGain = 0.88f + 0.68f * vocalBell
+                val vocalTransientWeight = 1.15f + 1.15f * vocalBell
+
+                val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
+                    .coerceIn(0f, 1.35f)
+                // 幂次对比度扩张：低谷压低、波峰拉高，波动层次更分明
+                Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.28).toFloat()
+            } else {
+                barBaselines[i] = barBaselines[i] * 0.85f
+                0f
+            }
+
+            val prev = smoothedLevels[i]
+            val next = if (target >= prev) {
+                prev + (target - prev) * 0.78f
+            } else {
+                prev + (target - prev) * 0.30f
+            }
+            smoothedLevels[i] = if (next < 0.005f) 0f else next
+
+            val barHeight = minBarHeight + (maxBarHeight - minBarHeight) * smoothedLevels[i]
+            val x = startX + i * stepPx
+            val y = size.height - verticalInset - barHeight
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(x, y),
+                size = androidx.compose.ui.geometry.Size(barWidthPx, barHeight),
+                cornerRadius = cornerRadius,
             )
         }
     }

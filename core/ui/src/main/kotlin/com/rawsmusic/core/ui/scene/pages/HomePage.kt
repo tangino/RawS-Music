@@ -430,6 +430,7 @@ fun HomePage(
                 onSearchClick = onSearchClick,
                 weatherVisible = headerOptions.weatherVisible,
                 searchBarVisible = headerOptions.searchBarVisible,
+                cardCoversVisible = headerOptions.cardCoversVisible,
                 onHeaderMenuClick = onHeaderMenuActionOverride ?: { showHeaderMenuDialog = true },
                 onFlowBackgroundClick = { showFlowModeDialog = true },
                 showSettingsShortcut = showSettingsShortcut,
@@ -481,6 +482,8 @@ fun HomePage(
             onCarouselStyleChange = headerOptions::updateCarouselStyle,
             carouselReflectionAlpha = headerOptions.carouselReflectionAlpha,
             onCarouselReflectionAlphaChange = headerOptions::updateCarouselReflectionAlpha,
+            cardCoversVisible = headerOptions.cardCoversVisible,
+            onCardCoversVisibleChange = headerOptions::updateCardCoversVisible,
             onDismissRequest = { showHeaderMenuDialog = false }
         )
 
@@ -536,6 +539,7 @@ private fun HomePageContent(
     onSearchClick: () -> Unit,
     weatherVisible: Boolean,
     searchBarVisible: Boolean = true,
+    cardCoversVisible: Boolean = true,
     onHeaderMenuClick: () -> Unit,
     onFlowBackgroundClick: () -> Unit,
     showSettingsShortcut: Boolean,
@@ -720,6 +724,7 @@ private fun HomePageContent(
                 onNavigatePlaylist = onNavigatePlaylist,
                 columns = homeCardColumns,
                 currentPlayingSong = currentSong,
+                showCardCovers = cardCoversVisible,
                 modifier = Modifier
                     .widthIn(max = homeCardRowMaxWidth)
                     .align(Alignment.CenterHorizontally),
@@ -770,6 +775,7 @@ private fun HomePageContent(
                 onNavigate = onNavigate,
                 columns = homeCardColumns,
                 currentPlayingSong = currentSong,
+                showCardCovers = cardCoversVisible,
                 modifier = Modifier
                     .widthIn(max = homeCardRowMaxWidth)
                     .align(Alignment.CenterHorizontally),
@@ -1019,6 +1025,7 @@ private fun HomeCardSlotRow(
     onNavigatePlaylist: (NavScene, String) -> Unit = { _, _ -> },
     columns: Int = 2,
     currentPlayingSong: AudioFile? = null,
+    showCardCovers: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1041,6 +1048,7 @@ private fun HomeCardSlotRow(
                         visibleOrder = visibleOrder,
                         dragPreview = dragPreview,
                         currentPlayingSong = currentPlayingSong,
+                        showCardCovers = showCardCovers,
                         onMoveTo = { target -> layoutState.moveVisibleTo(card.scene, target) },
                         onClick = {
                             if (card.scene == NavScene.CURRENT_PLAYLIST || card.scene == NavScene.PREVIOUS_PLAYLIST) {
@@ -1155,6 +1163,7 @@ private fun LibraryTile(
     onMoveTo: (Int) -> Unit,
     onClick: () -> Unit,
     currentPlayingSong: AudioFile? = null,
+    showCardCovers: Boolean = true,
 ) {
     var removing by remember(scene) { mutableStateOf(false) }
     val isGuessLike = scene == NavScene.GUESS_YOU_LIKE
@@ -1261,18 +1270,22 @@ private fun LibraryTile(
                 .background(pastelColorFor(scene.tag))
                 .border(0.5.dp, Color.White.copy(alpha = 0.14f), cardShape),
         ) {
-            val directCover = when {
-                isGuessLike -> qqAccount?.avatarUrl?.takeIf { isUsableHomeCardCoverKey(it) }
-                isHistoryScene -> historyList.firstOrNull { isUsableHomeCardCoverKey(it.coverKey) }?.coverKey
-                isPlayedScene -> playedInfo?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }
-                isPortalIconScene -> null
-                else -> song?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }
+            val directCover = if (!showCardCovers) {
+                null
+            } else {
+                when {
+                    isGuessLike -> qqAccount?.avatarUrl?.takeIf { isUsableHomeCardCoverKey(it) }
+                    isHistoryScene -> historyList.firstOrNull { isUsableHomeCardCoverKey(it.coverKey) }?.coverKey
+                    isPlayedScene -> playedInfo?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }
+                    else -> song?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }
+                }
             }
 
-            // 当本地曲库为空时，为非门户类曲库卡片从历史播放/歌单/当前播放中借用真实封面（绝不使用默认封面）
-            val borrowedCover = if (directCover == null && !isGuessLike && !isHistoryScene && !isPlayedScene && !isPortalIconScene) {
-                val fallbackPool = remember(historyList, currentPlayingSong, currentPlayedPlaylist, previousPlayedPlaylist) {
+            // 开启显示封面时，若当前卡片没有直属封面（含在线音乐/播客/音源导入/暂无记录卡片等），统一从播放/歌单/历史/曲库封面池借用真实封面
+            val borrowedCover = if (showCardCovers && directCover == null) {
+                val fallbackPool = remember(song, historyList, currentPlayingSong, currentPlayedPlaylist, previousPlayedPlaylist) {
                     buildList {
+                        song?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
                         currentPlayingSong?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
                         currentPlayedPlaylist?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
                         previousPlayedPlaylist?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
@@ -1290,8 +1303,8 @@ private fun LibraryTile(
                 null
             }
 
-            val candidateCover = directCover ?: borrowedCover
-            val isBorrowedCover = directCover == null && borrowedCover != null
+            val candidateCover = if (showCardCovers) directCover ?: borrowedCover else null
+            val isBorrowedCover = showCardCovers && candidateCover != null && ((directCover == null && borrowedCover != null) || isPortalIconScene)
             var coverLoaded by remember(candidateCover) { mutableStateOf(false) }
 
             // 底层始终铺设莫奈弥散渐变艺术占位，避免图片加载失败或异步解码瞬间露出纯色或默认封面
@@ -2089,6 +2102,7 @@ internal fun rememberHomeVirtualListProviderSpec(
     val latestToolRows by rememberUpdatedState(toolRows)
     val latestVisibleLibraryScenes by rememberUpdatedState(visibleLibraryScenes)
     val latestVisibleToolScenes by rememberUpdatedState(visibleToolScenes)
+    val latestCardCoversVisible by rememberUpdatedState(headerOptions.cardCoversVisible)
     val fontScale = LocalDensity.current.fontScale
     // HOME cards are square. v15 packed six library rows and two tool rows into two fixed 330dp
     // holders, so their children were forced to overlap/squeeze. Give every physical row its own
@@ -2359,6 +2373,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                                 onNavigatePlaylist = onNavigatePlaylist,
                                 columns = homeCardColumns,
                                 currentPlayingSong = latestCarouselCurrentSong,
+                                showCardCovers = latestCardCoversVisible,
                                 modifier = Modifier.widthIn(max = homeCardRowMaxWidth),
                             )
                         }
@@ -2454,6 +2469,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                                 onNavigate = onNavigate,
                                 columns = homeCardColumns,
                                 currentPlayingSong = latestCarouselCurrentSong,
+                                showCardCovers = latestCardCoversVisible,
                                 modifier = Modifier.widthIn(max = homeCardRowMaxWidth),
                             )
                         }
