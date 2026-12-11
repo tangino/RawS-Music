@@ -4,6 +4,8 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import com.rawsmusic.core.ui.systemui.rawStableStatusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -185,6 +188,8 @@ fun LyricPage(
     var spectrumBarWidthDp by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumBarWidthDp) }
     var spectrumShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowPeakCaps) }
     var spectrumShowReflection by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowReflection) }
+    var vinylCoverAlpha by remember { mutableStateOf(AppPreferences.UI.lyricVinylCoverAlpha) }
+    var spectrumShowLyrics by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowLyrics) }
     var vinylMode by remember { mutableStateOf(false) }
     var containerSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var containerRootOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -530,17 +535,10 @@ fun LyricPage(
                 }
 
             val isWideVinylHost = containerSizePx.width > containerSizePx.height
+            // 仅在歌词模式下给右侧黑胶转盘让位；频谱全屏界面调出封面时不缩小频谱区域
             val contentVinylEndPadding = if (isWideVinylHost && containerSizePx.width > 0) {
                 with(LocalDensity.current) {
-                    val ratio = if (showBarSpectrum) 0.45f else 0.44f
-                    (containerSizePx.width * ratio * vinylProgress).toDp()
-                }
-            } else {
-                0.dp
-            }
-            val portraitSpectrumVinylTopPadding = if (!isWideVinylHost && containerSizePx.height > 0) {
-                with(LocalDensity.current) {
-                    (containerSizePx.height * 0.36f * vinylProgress).toDp()
+                    (containerSizePx.width * 0.44f * vinylProgress).toDp()
                 }
             } else {
                 0.dp
@@ -562,7 +560,7 @@ fun LyricPage(
                         currentSong?.resolvePlaybackArtworkKey(coverPath) ?: coverPath
                     }
                     val brightestColor = rememberBrightestCoverColor(spectrumCoverKey)
-                    val spectrumTopPadding = (if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp) + portraitSpectrumVinylTopPadding
+                    val spectrumTopPadding = if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp
                     if (spectrumStyle == 1) {
                         FullScreenAuroraWaveSpectrumView(
                             audioSpectrum = audioSpectrum,
@@ -572,12 +570,10 @@ fun LyricPage(
                             accentColor = accent,
                             followCoverColor = spectrumWaveColorMode == 1,
                             topPadding = spectrumTopPadding,
-                            vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
+                            vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(end = contentVinylEndPadding),
+                            modifier = Modifier.fillMaxSize(),
                         )
                     } else {
                         FullScreenBarSpectrumView(
@@ -590,12 +586,10 @@ fun LyricPage(
                             barWidthDp = spectrumBarWidthDp,
                             showPeakCaps = spectrumShowPeakCaps,
                             showReflection = spectrumShowReflection,
-                            vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
+                            vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(end = contentVinylEndPadding),
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 } else {
@@ -666,6 +660,20 @@ fun LyricPage(
                 }
             }
 
+            val activeSpectrumLyric = remember(song, positionMs, displayTranslation, showBarSpectrum, spectrumShowLyrics) {
+                if (!showBarSpectrum || !spectrumShowLyrics) {
+                    null
+                } else {
+                    resolveActiveSpectrumLyric(
+                        song = song,
+                        positionMs = positionMs,
+                        displayTranslation = displayTranslation,
+                    )
+                }
+            }
+            val showHeaderInlineLyric = showBarSpectrum && spectrumShowLyrics && containerSizePx.width >= with(LocalDensity.current) { 520.dp.toPx() }
+            val showPortraitSubHeaderLyric = showBarSpectrum && spectrumShowLyrics && containerSizePx.width > 0 && !showHeaderInlineLyric
+
             when (lyricTopLayoutStyle) {
                 LyricTopLayoutStyle.Current -> {
                     Box(
@@ -694,6 +702,8 @@ fun LyricPage(
                                     showSpectrumSettings = true
                                 }
                             },
+                            headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
+                            showHeaderInlineLyricSlot = showHeaderInlineLyric,
                             vinylProgress = vinylProgress,
                             showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
                             onCoverClick = {
@@ -729,6 +739,8 @@ fun LyricPage(
                             onOpenSpectrumSettings = {
                                 if (interactionEnabled) showSpectrumSettings = true
                             },
+                            headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
+                            showHeaderInlineLyricSlot = showHeaderInlineLyric,
                             modifier = headerSwipeModifier
                                 .padding(start = 18.dp, top = 4.dp, end = 18.dp)
                         )
@@ -762,6 +774,8 @@ fun LyricPage(
                                         showSpectrumSettings = true
                                     }
                                 },
+                                headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
+                                showHeaderInlineLyricSlot = showHeaderInlineLyric,
                                 vinylProgress = vinylProgress,
                                 showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
                                 onCoverClick = {
@@ -776,6 +790,24 @@ fun LyricPage(
                         }
                     }
                 }
+            }
+
+            // 竖屏窄屏频谱模式下，顶栏放不下中间横向歌词时自动在顶栏下方展示横向切换歌词条
+            if (showPortraitSubHeaderLyric && activeSpectrumLyric != null) {
+                SpectrumHeaderHorizontalLyricBar(
+                    lyric = activeSpectrumLyric,
+                    primaryColor = headerTextColor,
+                    secondaryColor = headerTextColor.copy(
+                        alpha = if (staticForeground || dark) 0.82f else 0.68f,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 24.dp,
+                            end = 24.dp,
+                            top = if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 68.dp else 92.dp,
+                        ),
+                )
             }
 
             // 黑胶旋转浮层：封面从左上角丝滑飞移至右侧红圈位置并从方形变为正圆，伴随 heijiao.png 同步旋转
@@ -795,6 +827,7 @@ fun LyricPage(
                     isPlaying = isPlaying,
                     vinylProgress = vinylProgress,
                     spectrumMode = showBarSpectrum,
+                    coverAlpha = if (showBarSpectrum) vinylCoverAlpha else 1f,
                     containerSizePx = containerSizePx,
                     containerRootOrigin = containerRootOrigin,
                     sourceCoverRectInRoot = measuredSourceRect,
@@ -919,6 +952,8 @@ fun LyricPage(
             barWidthDp = spectrumBarWidthDp,
             showPeakCaps = spectrumShowPeakCaps,
             showReflection = spectrumShowReflection,
+            vinylCoverAlpha = vinylCoverAlpha,
+            showLyrics = spectrumShowLyrics,
             onSpectrumStyleChange = { style ->
                 val clamped = style.coerceIn(0, 1)
                 spectrumStyle = clamped
@@ -942,17 +977,30 @@ fun LyricPage(
                 spectrumShowReflection = enabled
                 AppPreferences.UI.lyricSpectrumShowReflection = enabled
             },
+            onVinylCoverAlphaChange = { alpha ->
+                val clamped = alpha.coerceIn(0.15f, 1.0f)
+                vinylCoverAlpha = clamped
+                AppPreferences.UI.lyricVinylCoverAlpha = clamped
+            },
+            onShowLyricsChange = { enabled ->
+                spectrumShowLyrics = enabled
+                AppPreferences.UI.lyricSpectrumShowLyrics = enabled
+            },
             onResetDefaults = {
                 spectrumStyle = 0
                 spectrumWaveColorMode = 0
                 spectrumBarWidthDp = 7.5f
                 spectrumShowPeakCaps = true
                 spectrumShowReflection = true
+                vinylCoverAlpha = 1.0f
+                spectrumShowLyrics = true
                 AppPreferences.UI.lyricSpectrumStyle = 0
                 AppPreferences.UI.lyricSpectrumWaveColorMode = 0
                 AppPreferences.UI.lyricSpectrumBarWidthDp = 7.5f
                 AppPreferences.UI.lyricSpectrumShowPeakCaps = true
                 AppPreferences.UI.lyricSpectrumShowReflection = true
+                AppPreferences.UI.lyricVinylCoverAlpha = 1.0f
+                AppPreferences.UI.lyricSpectrumShowLyrics = true
             },
             onDismiss = { showSpectrumSettings = false },
         )
@@ -1954,6 +2002,8 @@ private fun LyricHeader(
     showBarSpectrum: Boolean = false,
     onToggleBarSpectrum: () -> Unit = {},
     onOpenSpectrumSettings: () -> Unit = {},
+    headerInlineLyric: SpectrumHeaderLyricLine? = null,
+    showHeaderInlineLyricSlot: Boolean = false,
     vinylProgress: Float = 0f,
     showCover: Boolean,
     onCoverClick: () -> Unit = {},
@@ -1997,7 +2047,13 @@ private fun LyricHeader(
         Spacer(Modifier.width(18.dp))
         Column(
             modifier = Modifier
-                .weight(1f)
+                .then(
+                    if (showHeaderInlineLyricSlot) {
+                        Modifier.widthIn(min = 120.dp, max = 230.dp)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                )
                 .graphicsLayer {
                     // 黑胶展开封面飞走后，标题与歌手平滑左移补齐左边缘，消除左上角空洞
                     translationX = -coverShiftPx * vinylProgress.coerceIn(0f, 1f)
@@ -2033,6 +2089,23 @@ private fun LyricHeader(
                 color = secondaryColor,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (showHeaderInlineLyricSlot) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (headerInlineLyric != null) {
+                    SpectrumHeaderHorizontalLyricBar(
+                        lyric = headerInlineLyric,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         Spacer(Modifier.width(12.dp))
         AnimatedVisibility(
@@ -2085,6 +2158,8 @@ private fun LyricTitleOnlyHeader(
     showBarSpectrum: Boolean = false,
     onToggleBarSpectrum: () -> Unit = {},
     onOpenSpectrumSettings: () -> Unit = {},
+    headerInlineLyric: SpectrumHeaderLyricLine? = null,
+    showHeaderInlineLyricSlot: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val animateLongText = LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere
@@ -2094,7 +2169,13 @@ private fun LyricTitleOnlyHeader(
             .height(60.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = if (showHeaderInlineLyricSlot) {
+                Modifier.widthIn(min = 120.dp, max = 230.dp)
+            } else {
+                Modifier.weight(1f)
+            }
+        ) {
             SharedMarqueeText(
                 text = currentSong?.displayName ?: stringResource(R.string.player_no_song),
                 explicitBadge = com.rawsmusic.core.common.model.LocalLyricExplicit.isExplicit(currentSong),
@@ -2118,6 +2199,23 @@ private fun LyricTitleOnlyHeader(
                     .height(23.dp),
                 visible = animateLongText
             )
+        }
+        if (showHeaderInlineLyricSlot) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (headerInlineLyric != null) {
+                    SpectrumHeaderHorizontalLyricBar(
+                        lyric = headerInlineLyric,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         OnlinePlaybackBusyBadge(
             song = currentSong,
@@ -2397,11 +2495,15 @@ private fun LyricSpectrumSettingsDialog(
     barWidthDp: Float,
     showPeakCaps: Boolean,
     showReflection: Boolean,
+    vinylCoverAlpha: Float,
+    showLyrics: Boolean,
     onSpectrumStyleChange: (Int) -> Unit,
     onWaveColorModeChange: (Int) -> Unit,
     onBarWidthChange: (Float) -> Unit,
     onShowPeakCapsChange: (Boolean) -> Unit,
     onShowReflectionChange: (Boolean) -> Unit,
+    onVinylCoverAlphaChange: (Float) -> Unit,
+    onShowLyricsChange: (Boolean) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2413,11 +2515,16 @@ private fun LyricSpectrumSettingsDialog(
         summary = stringResource(R.string.lyric_spectrum_settings_summary),
         onDismissRequest = onDismiss,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // 0. 频谱样式切换：经典柱状 / 极光波浪
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 配置项区域支持垂直滚动，防止横屏等矮视口下挤压底部操作按钮
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 0. 频谱样式切换：经典柱状 / 极光波浪
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.lyric_spectrum_style),
@@ -2536,9 +2643,69 @@ private fun LyricSpectrumSettingsDialog(
                 }
             }
 
-            Spacer(Modifier.height(2.dp))
+            // 通用：转盘封面透明度滑块（实时预览生效）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_vinyl_alpha),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Text(
+                        text = "${kotlin.math.round(vinylCoverAlpha.coerceIn(0.15f, 1f) * 100f).toInt()}%",
+                        color = scheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = vinylCoverAlpha.coerceIn(0.15f, 1.0f),
+                    onValueChange = { raw ->
+                        val snapped = (kotlin.math.round(raw * 20f) / 20f).coerceIn(0.15f, 1.0f)
+                        onVinylCoverAlphaChange(snapped)
+                    },
+                    valueRange = 0.15f..1.0f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
-            // 底部按钮行：恢复默认 + 完成
+            // 通用：频谱页顶部横向歌词显示开关
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onShowLyricsChange(!showLyrics) }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_show_lyrics),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_show_lyrics_summary),
+                        color = scheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(
+                    checked = showLyrics,
+                    onCheckedChange = onShowLyricsChange,
+                )
+            }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // 底部按钮行固定在滚动区域外，保证完整自然高度且主次分明
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2551,7 +2718,162 @@ private fun LyricSpectrumSettingsDialog(
                 TextButton(
                     text = stringResource(R.string.lyric_spectrum_done),
                     onClick = onDismiss,
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+private data class SpectrumHeaderLyricLine(
+    val key: String,
+    val text: String,
+    val nextText: String? = null,
+    val nextFadeProgress: Float = 0f,
+    val translation: String? = null,
+)
+
+private fun resolveActiveSpectrumLyric(
+    song: Song?,
+    positionMs: Long,
+    displayTranslation: Boolean,
+): SpectrumHeaderLyricLine? {
+    val lines = song?.lyrics.orEmpty()
+    if (lines.isEmpty()) return null
+    var activeIndex = -1
+    var firstValidIndex = -1
+    for (i in lines.indices) {
+        val line = lines[i]
+        val content = line.text.orEmpty().trim()
+        if (content.isEmpty()) continue
+        if (firstValidIndex < 0) firstValidIndex = i
+        if (line.begin <= positionMs) {
+            activeIndex = i
+        } else {
+            break
+        }
+    }
+    val chosenIndex = if (activeIndex >= 0) activeIndex else firstValidIndex
+    if (chosenIndex < 0) return null
+    val chosen = lines[chosenIndex]
+    val text = chosen.text.orEmpty().trim()
+    if (text.isEmpty()) return null
+
+    // 查找紧随其后的下一条非空歌词，用于双行展示与渐显预告
+    var nextLine: io.github.proify.lyricon.lyric.model.interfaces.IRichLyricLine? = null
+    for (j in (chosenIndex + 1) until lines.size) {
+        val cand = lines[j]
+        if (cand.text.orEmpty().trim().isNotEmpty()) {
+            nextLine = cand
+            break
+        }
+    }
+    val nextText = nextLine?.text?.trim()?.takeIf { it.isNotEmpty() }
+    val nextFadeProgress = if (nextLine != null && activeIndex >= 0) {
+        val span = (nextLine.begin - chosen.begin).coerceAtLeast(800L)
+        ((positionMs - chosen.begin).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    val translation = if (displayTranslation) {
+        chosen.translation?.trim()?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+    return SpectrumHeaderLyricLine(
+        key = "${chosenIndex}_${chosen.begin}_${text}",
+        text = text,
+        nextText = nextText,
+        nextFadeProgress = nextFadeProgress,
+        translation = translation,
+    )
+}
+
+/**
+ * 频谱全屏页顶部居中双行横向切换歌词条：
+ * 1. 第一行高亮展示当前歌词，换句时从右向左横向滑入/滑出；
+ * 2. 第二行展示下一句歌词（无下一句时回落显示翻译），换句后延迟渐显并随临近接唱逐渐增亮。
+ */
+@Composable
+private fun SpectrumHeaderHorizontalLyricBar(
+    lyric: SpectrumHeaderLyricLine,
+    primaryColor: Color,
+    secondaryColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val easing = remember { androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+    val latestNextFadeProgress by rememberUpdatedState(lyric.nextFadeProgress)
+
+    androidx.compose.animation.AnimatedContent(
+        targetState = lyric,
+        contentKey = { it.key },
+        transitionSpec = {
+            (slideInHorizontally(
+                animationSpec = androidx.compose.animation.core.tween(320, easing = easing),
+                initialOffsetX = { fullWidth -> (fullWidth * 0.24f).toInt().coerceAtLeast(24) },
+            ) + fadeIn(
+                animationSpec = androidx.compose.animation.core.tween(280, easing = easing),
+            )) togetherWith (slideOutHorizontally(
+                animationSpec = androidx.compose.animation.core.tween(220, easing = easing),
+                targetOffsetX = { fullWidth -> -(fullWidth * 0.24f).toInt().coerceAtLeast(24) },
+            ) + fadeOut(
+                animationSpec = androidx.compose.animation.core.tween(180),
+            ))
+        },
+        label = "spectrum-header-horizontal-lyric",
+        modifier = modifier.clip(RoundedCornerShape(12.dp)),
+    ) { current ->
+        val secondLineText = current.nextText ?: current.translation
+        val nextLineReveal = remember(current.key) { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(current.key) {
+            nextLineReveal.snapTo(0f)
+            delay(140L)
+            nextLineReveal.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 520,
+                    easing = easing,
+                ),
+            )
+        }
+        // 后一句歌词的渐显透明度：先从 0 柔和浮现至 0.44，再随播放临近下一句逐步渐亮至 0.78
+        val progressiveBoost = if (current.nextText != null) {
+            0.44f + 0.34f * latestNextFadeProgress
+        } else {
+            0.78f
+        }
+        val secondLineAlpha = (nextLineReveal.value * progressiveBoost).coerceIn(0f, 0.85f)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = current.text,
+                color = primaryColor.copy(alpha = 0.96f),
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!secondLineText.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = secondLineText,
+                    color = secondaryColor.copy(alpha = secondLineAlpha),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -3267,6 +3589,7 @@ private fun LyricVinylDiscOverlay(
     isPlaying: Boolean,
     vinylProgress: Float,
     spectrumMode: Boolean = false,
+    coverAlpha: Float = 1f,
     containerSizePx: androidx.compose.ui.unit.IntSize,
     containerRootOrigin: Offset,
     sourceCoverRectInRoot: PlayerLyricsRect?,
@@ -3331,31 +3654,31 @@ private fun LyricVinylDiscOverlay(
     val isLandscape = widthPx > heightPx
 
     // 目标中心：
-    // 横屏频谱模式下落在右侧 75%、垂直 54%（顶栏下方正视觉中心，与左侧频谱重心齐平）；
+    // 横屏频谱模式下悬停在右上方红圈位置（右侧 75%、垂直 34%），不压缩下方满屏频谱；
     // 横屏歌词模式下落在右侧 72%、垂直 48%；
-    // 竖屏频谱模式下落在中上部 34%，下方留给频谱完整展示。
+    // 竖屏频谱模式下落在中上部 31%，不压缩下方满屏频谱。
     val targetCenterX = if (isLandscape) {
         if (spectrumMode) widthPx * 0.75f else widthPx * 0.72f
     } else {
         widthPx * 0.50f
     }
     val targetCenterY = if (isLandscape) {
-        if (spectrumMode) heightPx * 0.54f else heightPx * 0.48f
+        if (spectrumMode) heightPx * 0.34f else heightPx * 0.48f
     } else {
-        if (spectrumMode) heightPx * 0.34f else heightPx * 0.46f
+        if (spectrumMode) heightPx * 0.31f else heightPx * 0.46f
     }
 
-    val minDiscPx = with(density) { (if (!isLandscape && spectrumMode) 180.dp else 210.dp).toPx() }
-    val maxDiscPx = with(density) { (if (!isLandscape && spectrumMode) 310.dp else 376.dp).toPx() }
+    val minDiscPx = with(density) { (if (spectrumMode) 170.dp else 210.dp).toPx() }
+    val maxDiscPx = with(density) { (if (spectrumMode) 300.dp else 376.dp).toPx() }
     val targetDiscDiameterPx = (if (isLandscape) {
         if (spectrumMode) {
-            minOf(heightPx * 0.56f, widthPx * 0.34f)
+            minOf(heightPx * 0.42f, widthPx * 0.27f)
         } else {
             minOf(heightPx * 0.56f, widthPx * 0.36f)
         }
     } else {
         if (spectrumMode) {
-            minOf(widthPx * 0.62f, heightPx * 0.34f)
+            minOf(widthPx * 0.58f, heightPx * 0.30f)
         } else {
             minOf(widthPx * 0.72f, heightPx * 0.42f)
         }
@@ -3377,6 +3700,9 @@ private fun LyricVinylDiscOverlay(
     val currentCoverSizeDp = with(density) { currentCoverSizePx.toDp() }
     val currentCornerDp = with(density) { currentCornerPx.toDp() }
 
+    val resolvedCoverAlpha = coverAlpha.coerceIn(0.15f, 1.0f)
+    val animatedCoverAlpha = 1f - (1f - resolvedCoverAlpha) * vinylProgress.coerceIn(0f, 1f)
+
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. 黑胶唱片底盘（heijiao.png），随进度柔和缩放淡入并与封面同轴旋转
         if (discReveal > 0.005f) {
@@ -3387,8 +3713,8 @@ private fun LyricVinylDiscOverlay(
                         translationX = currentCenterX - currentDiscDiameterPx * 0.5f
                         translationY = currentCenterY - currentDiscDiameterPx * 0.5f
                         rotationZ = displayRotationDeg
-                        alpha = discReveal
-                        shadowElevation = 24f * discReveal
+                        alpha = discReveal * resolvedCoverAlpha
+                        shadowElevation = 24f * discReveal * resolvedCoverAlpha
                         shape = androidx.compose.foundation.shape.CircleShape
                         clip = false
                     }
@@ -3416,6 +3742,7 @@ private fun LyricVinylDiscOverlay(
                     translationX = currentCenterX - currentCoverSizePx * 0.5f
                     translationY = currentCenterY - currentCoverSizePx * 0.5f
                     rotationZ = displayRotationDeg
+                    alpha = animatedCoverAlpha
                 }
                 .clip(RoundedCornerShape(currentCornerDp))
                 .background(Color.White.copy(alpha = 0.10f))

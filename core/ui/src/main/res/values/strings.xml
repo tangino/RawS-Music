@@ -211,6 +211,9 @@
     <string name="lyric_spectrum_wave_color_mode">波浪配色</string>
     <string name="lyric_spectrum_wave_color_neon">霓虹多色</string>
     <string name="lyric_spectrum_wave_color_cover">跟随封面</string>
+    <string name="lyric_spectrum_vinyl_alpha">转盘封面透明度</string>
+    <string name="lyric_spectrum_show_lyrics">频谱页显示歌词</string>
+    <string name="lyric_spectrum_show_lyrics_summary">在频谱页面顶部横向切换显示当前歌词</string>
     <string name="lyric_spectrum_reset_defaults">恢复默认</string>
     <string name="lyric_spectrum_done">完成</string>
     <string name="player_no_music">暂无音乐播放</string>

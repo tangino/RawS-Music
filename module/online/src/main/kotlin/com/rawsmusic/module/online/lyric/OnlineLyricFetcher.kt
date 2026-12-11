@@ -106,8 +106,8 @@ object OnlineLyricFetcher {
         if (!targetPlatform.isNullOrBlank() && !targetSongId.isNullOrBlank()) {
             val directLrc = withTimeoutOrNull(QQ_PHASE_BUDGET_MS) {
                 fetchDirectByPlatform(targetPlatform, targetSongId)
-            }
-            if (!directLrc.isNullOrBlank()) {
+            }?.takeIf { isUsableTimedLyric(it) }
+            if (directLrc != null) {
                 AppLogger.i(TAG, "Lyric hit direct: platform=$targetPlatform id=$targetSongId len=${directLrc.length}")
                 lyricCache.put(cacheKey, directLrc)
                 lyricMissCache.remove(cacheKey)
@@ -118,7 +118,7 @@ object OnlineLyricFetcher {
         // 2. 第一优先级：独立从 QQ 音乐平台抓取（命中即刻返回，彻底避免被其他慢平台拖死超时）
         val qqLrc = withTimeoutOrNull(QQ_PHASE_BUDGET_MS) {
             searchQQLyric(cleanTitle, cleanArtist)
-        }?.takeIf { it.isNotBlank() }
+        }?.takeIf { isUsableTimedLyric(it) }
 
         if (qqLrc != null) {
             AppLogger.i(TAG, "Lyric hit QQ: title=$cleanTitle artist=$cleanArtist len=${qqLrc.length}")
@@ -134,18 +134,18 @@ object OnlineLyricFetcher {
                 val kuwo = async { searchKuwoLyric(cleanTitle, cleanArtist) }
                 val kugou = async { searchKugouLyric(cleanTitle, cleanArtist) }
 
-                val neResult = netease.await()?.takeIf { it.isNotBlank() }
+                val neResult = netease.await()?.takeIf { isUsableTimedLyric(it) }
                 if (neResult != null) {
                     kuwo.cancel()
                     kugou.cancel()
                     return@coroutineScope "netease" to neResult
                 }
-                val kwResult = kuwo.await()?.takeIf { it.isNotBlank() }
+                val kwResult = kuwo.await()?.takeIf { isUsableTimedLyric(it) }
                 if (kwResult != null) {
                     kugou.cancel()
                     return@coroutineScope "kuwo" to kwResult
                 }
-                val kgResult = kugou.await()?.takeIf { it.isNotBlank() }
+                val kgResult = kugou.await()?.takeIf { isUsableTimedLyric(it) }
                 if (kgResult != null) {
                     return@coroutineScope "kugou" to kgResult
                 }
@@ -280,7 +280,7 @@ object OnlineLyricFetcher {
             }
             for (mid in matchedMids.take(3)) {
                 val lrc = fetchQQLyric(mid)
-                if (!lrc.isNullOrBlank()) return lrc
+                if (isUsableTimedLyric(lrc)) return lrc
             }
             null
         } catch (e: Exception) {
@@ -391,7 +391,7 @@ object OnlineLyricFetcher {
             }
             for (id in matchedIds.take(3)) {
                 val lrc = fetchNeteaseLyric(id.toString())
-                if (!lrc.isNullOrBlank()) return lrc
+                if (isUsableTimedLyric(lrc)) return lrc
             }
             null
         } catch (e: Exception) {
@@ -460,7 +460,7 @@ object OnlineLyricFetcher {
             }
             for (musicId in matchedIds.take(3)) {
                 val lrc = fetchKuwoLyric(musicId)
-                if (!lrc.isNullOrBlank()) return lrc
+                if (isUsableTimedLyric(lrc)) return lrc
             }
             null
         } catch (e: Exception) {
@@ -500,13 +500,42 @@ object OnlineLyricFetcher {
                 val encodedContent = parseJsonObjectSafe(dlRaw)?.optString("content").orEmpty().trim()
                 if (encodedContent.isEmpty()) continue
                 val decoded = String(Base64.decode(encodedContent, Base64.DEFAULT), Charsets.UTF_8).trim()
-                if (decoded.isNotBlank()) return decoded
+                if (isUsableTimedLyric(decoded)) return decoded
             }
             null
         } catch (e: Exception) {
             AppLogger.w(TAG, "searchKugouLyric failed for query=$query: ${e.message}")
             null
         }
+    }
+
+    private val LRC_TIMESTAMP_REGEX = Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?]")
+    private val INVALID_LYRIC_PLACEHOLDERS = listOf(
+        "纯音乐，请欣赏",
+        "纯音乐,请欣赏",
+        "此歌曲为没有填词的纯音乐",
+        "暂无歌词",
+        "没有歌词",
+    )
+
+    /**
+     * 校验抓取到的 LRC 文本是否为可用的有效时间轴歌词：
+     * 避免网易云等平台返回无时间戳纯文本、仅 1 行歌名/制作人信息或纯音乐占位词时提前截断其他平台并污染缓存。
+     */
+    internal fun isUsableTimedLyric(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        var timedContentLines = 0
+        for (line in raw.lineSequence()) {
+            if (!LRC_TIMESTAMP_REGEX.containsMatchIn(line)) continue
+            val content = LRC_TIMESTAMP_REGEX.replace(line, "").trim()
+            if (content.isEmpty()) continue
+            if (INVALID_LYRIC_PLACEHOLDERS.any { content.contains(it, ignoreCase = true) }) {
+                continue
+            }
+            timedContentLines++
+            if (timedContentLines >= 3) return true
+        }
+        return false
     }
 
     private fun parseJsonObjectSafe(raw: String): JSONObject? {

@@ -1327,7 +1327,7 @@ private fun LibraryTile(
                 )
                 if (coverLoaded) {
                     if (isBorrowedCover) {
-                        // 借图叠加轻度莫奈氛围融合遮罩 + 右下角类别微标，既与真实封面和谐共生又保留清晰辨识度
+                        // 借图叠加轻度莫奈氛围融合遮罩，与真实封面和谐共生
                         val tintAccent = pastelColorFor(scene.tag)
                         Box(
                             modifier = Modifier
@@ -1341,28 +1341,29 @@ private fun LibraryTile(
                                     )
                                 ),
                         )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color.Black.copy(alpha = 0.36f))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(9.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = painterResource(scene.homeCardFallbackIconRes()),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.92f)),
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.36f)))),
+                        )
+                    }
+                    // 所有有封面的主界面卡片统一补齐右下角类别图标微标，保持整页视觉一致
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.Black.copy(alpha = 0.36f))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(scene.homeCardFallbackIconRes()),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.92f)),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }

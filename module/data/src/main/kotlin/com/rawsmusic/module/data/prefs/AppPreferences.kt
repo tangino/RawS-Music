@@ -1007,6 +1007,16 @@ object AppPreferences {
             get() = kv.decodeInt("ui_lyric_spectrum_wave_color_mode", 0).coerceIn(0, 1)
             set(value) { kv.encode("ui_lyric_spectrum_wave_color_mode", value.coerceIn(0, 1)) }
 
+        /** 全屏频谱页：黑胶转盘封面透明度，范围 0.15f..1.0f，默认 1.0f。 */
+        var lyricVinylCoverAlpha: Float
+            get() = kv.decodeFloat("ui_lyric_vinyl_cover_alpha", 1.0f).coerceIn(0.15f, 1.0f)
+            set(value) { kv.encode("ui_lyric_vinyl_cover_alpha", value.coerceIn(0.15f, 1.0f)) }
+
+        /** 全屏频谱页：是否在顶部居中区域横向切换显示当前歌词，默认开启。 */
+        var lyricSpectrumShowLyrics: Boolean
+            get() = kv.decodeBool("ui_lyric_spectrum_show_lyrics", true)
+            set(value) { kv.encode("ui_lyric_spectrum_show_lyrics", value) }
+
         /** 大屏横屏播放页中间栏是否扩展占据歌词栏空间（双栏宽屏模式），默认关闭。 */
         var landscapePlayerMiddleColumnWideMode: Boolean
             get() = kv.decodeBool("ui_landscape_player_middle_column_wide_mode", false)

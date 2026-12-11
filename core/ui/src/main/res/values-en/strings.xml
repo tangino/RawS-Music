@@ -185,6 +185,9 @@
     <string name="lyric_spectrum_wave_color_mode">Wave color</string>
     <string name="lyric_spectrum_wave_color_neon">Neon multicolor</string>
     <string name="lyric_spectrum_wave_color_cover">Match cover</string>
+    <string name="lyric_spectrum_vinyl_alpha">Vinyl cover opacity</string>
+    <string name="lyric_spectrum_show_lyrics">Show lyrics on spectrum</string>
+    <string name="lyric_spectrum_show_lyrics_summary">Display current lyric horizontally at the top</string>
     <string name="lyric_spectrum_reset_defaults">Reset</string>
     <string name="lyric_spectrum_done">Done</string>
     <string name="player_no_music">No music playing</string>
