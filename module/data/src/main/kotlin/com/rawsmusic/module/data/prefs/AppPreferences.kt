@@ -982,6 +982,21 @@ object AppPreferences {
             get() = kv.decodeBool("ui_landscape_player_middle_column_show_spectrum", false)
             set(value) { kv.encode("ui_landscape_player_middle_column_show_spectrum", value) }
 
+        /** 全屏歌词/频谱页：柱状频谱单条宽度（dp），范围 3f..16f，默认 7.5f。 */
+        var lyricSpectrumBarWidthDp: Float
+            get() = kv.decodeFloat("ui_lyric_spectrum_bar_width_dp", 7.5f).coerceIn(3f, 16f)
+            set(value) { kv.encode("ui_lyric_spectrum_bar_width_dp", value.coerceIn(3f, 16f)) }
+
+        /** 全屏歌词/频谱页：是否显示频谱柱顶端的跳跃小块（峰值帽），默认开启。 */
+        var lyricSpectrumShowPeakCaps: Boolean
+            get() = kv.decodeBool("ui_lyric_spectrum_show_peak_caps", true)
+            set(value) { kv.encode("ui_lyric_spectrum_show_peak_caps", value) }
+
+        /** 全屏歌词/频谱页：是否显示频谱底部的柔和镜像倒影，默认开启。 */
+        var lyricSpectrumShowReflection: Boolean
+            get() = kv.decodeBool("ui_lyric_spectrum_show_reflection", true)
+            set(value) { kv.encode("ui_lyric_spectrum_show_reflection", value) }
+
         /** 大屏横屏播放页中间栏是否扩展占据歌词栏空间（双栏宽屏模式），默认关闭。 */
         var landscapePlayerMiddleColumnWideMode: Boolean
             get() = kv.decodeBool("ui_landscape_player_middle_column_wide_mode", false)

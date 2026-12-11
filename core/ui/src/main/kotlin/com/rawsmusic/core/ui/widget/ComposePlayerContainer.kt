@@ -431,11 +431,23 @@ fun ComposePlayerContainer(
     val middleColumnSpectrumVisible =
         com.rawsmusic.core.ui.widget.player.PlayerMiddleColumnSpectrumState.active &&
             visualizerPlayerPageVisible
+    val lyricPageVisible =
+        if (controllerIsTransitioning) {
+            controllerFromScene == PlayerSceneController.Scene.LYRIC ||
+                controllerToScene == PlayerSceneController.Scene.LYRIC
+        } else {
+            (controllerScene == PlayerSceneController.Scene.LYRIC) ||
+                (controllerScene == null && sceneState.currentScene == PlayerScene.LYRIC)
+        }
+    val lyricPageSpectrumVisible =
+        com.rawsmusic.core.ui.widget.player.LyricPageSpectrumState.active &&
+            lyricPageVisible
     val visualizerRuntimeActive =
         ((audioVisualizerEnabled &&
             (visualizerPlayerPageVisible || backgroundVisualizerLyricPageVisible)) ||
             musicSpineSpectrumVisible ||
-            middleColumnSpectrumVisible) &&
+            middleColumnSpectrumVisible ||
+            lyricPageSpectrumVisible) &&
         !inlineQueueVisible &&
         !overlaySuspended
     val latestOnAudioVisualizerRuntimeActiveChange by
@@ -1637,6 +1649,8 @@ private fun StandardComposePlayerContainer(
                 onModifyAlbumArt = onLyricModifyAlbumArt,
                 audioVisualizerEnabled = audioVisualizerEnabled,
                 onAudioVisualizerEnabledChange = onAudioVisualizerEnabledChange,
+                audioSpectrum = audioSpectrum,
+                audioSpectrumState = audioSpectrumState,
                 onModalVisibleChange = onModalVisibleChange,
                 onModalDismissActionChange = onModalDismissActionChange,
                 onBack = onBackToPlayer
@@ -2342,10 +2356,6 @@ private fun StandardPlayerLyricStack(
                 )
                 val start = down.position
                 val enabledAtDown =
-                    !usesInlinePlayerLyrics(
-                        context.resources.configuration.smallestScreenWidthDp,
-                        windowLayoutProfile.windowWidth.value, windowLayoutProfile.windowHeight.value,
-                    ) &&
                     latestPlayerLyricUpScene == PlayerSceneController.Scene.PLAYER &&
                         !latestPlayerLyricUpTransition &&
                         !latestPlayerLyricUpQueueVisible &&
@@ -2890,6 +2900,8 @@ private fun StandardPlayerLyricStack(
                 onOpenExternalTimingEditor = lyricControls.onOpenExternalTimingEditor,
                 audioVisualizerEnabled = audioVisualizerEnabled,
                 onAudioVisualizerEnabledChange = onAudioVisualizerEnabledChange,
+                audioSpectrum = audioSpectrum,
+                audioSpectrumState = audioSpectrumState,
                 onModalVisibleChange = onModalVisibleChange,
                 onModalDismissActionChange = onModalDismissActionChange,
                 onBack = onBackToPlayer,

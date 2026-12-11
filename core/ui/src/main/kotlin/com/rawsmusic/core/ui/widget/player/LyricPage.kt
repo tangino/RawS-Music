@@ -4,11 +4,16 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import com.rawsmusic.core.ui.widget.bitmaps.resolvePlaybackArtworkKey
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import com.rawsmusic.core.ui.systemui.rawStableStatusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -98,7 +104,9 @@ import com.rawsmusic.core.ui.widget.flow.usesReferenceStaticForeground
 import io.github.proify.lyricon.lyric.model.Song
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.TextButton
 import com.rawsmusic.core.ui.widget.RawWindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.rawsmusic.core.ui.widget.RawMiuixOverlayDialog
@@ -108,6 +116,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+
+/**
+ * 同步全屏歌词页是否正处于柱状频谱可视化模式，供播放器容器按需激活底层 FFT 频谱采集管线。
+ */
+object LyricPageSpectrumState {
+    var active by mutableStateOf(false)
+        internal set
+}
 
 @Composable
 fun LyricPage(
@@ -142,6 +158,8 @@ fun LyricPage(
     artworkTransitionState: PlaybackArtworkTransitionState? = null,
     audioVisualizerEnabled: Boolean? = null,
     onAudioVisualizerEnabledChange: ((Boolean) -> Unit)? = null,
+    audioSpectrum: FloatArray = FloatArray(0),
+    audioSpectrumState: androidx.compose.runtime.State<FloatArray>? = null,
     renderBackdrop: Boolean = true,
     contentAlpha: Float = 1f,
     // PLAYER and PLAYER<->LYRIC transition frames keep this page composed for geometry/state
@@ -160,6 +178,22 @@ fun LyricPage(
     )
     val lyricTextColor = resolvedLyricColor.primary
     var showLyricMore by remember { mutableStateOf(false) }
+    var showBarSpectrum by remember { mutableStateOf(false) }
+    var showSpectrumSettings by remember { mutableStateOf(false) }
+    var spectrumBarWidthDp by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumBarWidthDp) }
+    var spectrumShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowPeakCaps) }
+    var spectrumShowReflection by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowReflection) }
+    var vinylMode by remember { mutableStateOf(false) }
+    var containerSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var containerRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    val vinylProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (vinylMode) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = 560,
+            easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+        ),
+        label = "lyric-vinyl-transition",
+    )
     var lyricShareMode by remember { mutableStateOf<LyricShareMode?>(null) }
     var lyricMoreAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     var lyricMoreOverlayMounted by remember { mutableStateOf(false) }
@@ -390,6 +424,12 @@ fun LyricPage(
             onModalVisibleChange(false)
         }
     }
+    DisposableEffect(showBarSpectrum, interactionEnabled) {
+        LyricPageSpectrumState.active = showBarSpectrum && interactionEnabled
+        onDispose {
+            LyricPageSpectrumState.active = false
+        }
+    }
 
     val lyricContentBackdrop = rememberLayerBackdrop()
     val inheritedBackdrop = LocalAppBackdrop.current
@@ -428,6 +468,11 @@ fun LyricPage(
             modifier = Modifier
                 .fillMaxSize()
                 .rawStableStatusBarsPadding()
+                .onGloballyPositioned { coords ->
+                    containerSizePx = coords.size
+                    val rootBounds = coords.boundsInRoot()
+                    containerRootOrigin = Offset(rootBounds.left, rootBounds.top)
+                }
                 .graphicsLayer { alpha = contentAlpha.coerceIn(0f, 1f) }
                 .layerBackdrop(lyricContentBackdrop)
         ) {
@@ -455,7 +500,24 @@ fun LyricPage(
                             moreIconRes = moreIconRes,
                             onMore = { if (interactionEnabled) openLyricMore() },
                             onMoreBoundsChanged = { lyricMoreAnchorBounds = it },
-                            showCover = showHeaderCover && !lyricMoreOverlayMounted,
+                            showBarSpectrum = showBarSpectrum,
+                            onToggleBarSpectrum = {
+                                if (interactionEnabled) {
+                                    showBarSpectrum = !showBarSpectrum
+                                }
+                            },
+                            onOpenSpectrumSettings = {
+                                if (interactionEnabled) {
+                                    showSpectrumSettings = true
+                                }
+                            },
+                            vinylProgress = vinylProgress,
+                            showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
+                            onCoverClick = {
+                                if (interactionEnabled) {
+                                    vinylMode = !vinylMode
+                                }
+                            },
                             coverGestureModifier = headerSwipeModifier,
                             onCoverBoundsChanged = { scrollingHeaderCoverRect = it },
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
@@ -465,69 +527,123 @@ fun LyricPage(
                     null
                 }
 
-            ComposeLyricView(
-                song = song,
-                positionMs = positionMs,
-                isPlaying = isPlaying,
-                displayTranslation = displayTranslation,
-                displayRoma = displayRoma,
-                textColor = lyricTextColor,
-                dimColor = resolvedLyricColor.dim,
-                secondaryColor = resolvedLyricColor.secondary,
-                rainbowText = resolvedLyricColor.rainbow,
-                fontSizeSp = lyricFontSizeSp,
-                lineHorizontalPadding = 18.dp,
-                textPosition = lyricTextPosition,
-                blurEnabled = lyricBlurEnabled,
-                relativeLineProgressEnabled = relativeLineProgressEnabled,
-                highlightAll = lyricHighlightAllEnabled,
-                karaokeGlowEnabled = karaokeGlowEnabled,
-                karaokeLiftEnabled = karaokeLiftEnabled,
-                topPadding = fixedTopPadding,
-                bottomPadding = lyricBottomPaddingDp.dp,
-                scrollingHeader = scrollingHeaderContent,
-                scrollingHeaderSpacing = 18.dp,
-                onScrollingHeaderVisibilityChanged = { visible ->
-                    if (lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics) {
-                        onHeaderCoverVisibilityChange(visible)
-                    }
-                },
-                onScrollingHeaderViewportChanged = { state ->
-                    if (lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics) {
-                        scrollingHeaderViewport = state
-                    }
-                },
-                onLineClick = onSeek,
-                onDoubleTap = onPlayPause,
-                interactionEnabled = interactionEnabled,
-                onSwipeRight = onBack,
-                swipeRightGestureEnabled = interactionEnabled && !parentOwnsHorizontalSwipe,
-                onSwipeRightStart = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
-                    {
-                        latestPublishArtworkSnapshot()
-                        latestSwipeDownStart()
-                    }
-                } else null,
-                onSwipeRightProgress = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
-                    { ratio -> latestSwipeDownProgress(ratio) }
-                } else null,
-                onSwipeRightEnd = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
-                    { commit, velocity -> latestSwipeDownEnd(commit, velocity) }
-                } else null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .lyricAmViewportEdgeMask(
-                        // Fade the whole lyrics viewport from its physical top edge. RawS Music
-                        // additionally supports fixed headers; keep those pixels fully punched out
-                        // before starting the same 7%-of-viewport top feather.
-                        headerBottomPx = if (
-                            lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics
-                        ) 0f else fixedTopMaskStartPx,
-                        holdBelowHeader = if (
-                            lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics
-                        ) 0.dp else 8.dp,
+            val isWideVinylHost = containerSizePx.width > containerSizePx.height
+            val contentVinylEndPadding = if (isWideVinylHost && containerSizePx.width > 0) {
+                with(LocalDensity.current) {
+                    val ratio = if (showBarSpectrum) 0.45f else 0.44f
+                    (containerSizePx.width * ratio * vinylProgress).toDp()
+                }
+            } else {
+                0.dp
+            }
+            val portraitSpectrumVinylTopPadding = if (!isWideVinylHost && containerSizePx.height > 0) {
+                with(LocalDensity.current) {
+                    (containerSizePx.height * 0.36f * vinylProgress).toDp()
+                }
+            } else {
+                0.dp
+            }
+            androidx.compose.animation.AnimatedContent(
+                targetState = showBarSpectrum,
+                transitionSpec = {
+                    androidx.compose.animation.fadeIn(
+                        androidx.compose.animation.core.tween(220)
+                    ) togetherWith androidx.compose.animation.fadeOut(
+                        androidx.compose.animation.core.tween(180)
                     )
-            )
+                },
+                label = "lyric-page-spectrum-toggle",
+                modifier = Modifier.fillMaxSize(),
+            ) { spectrumMode ->
+                if (spectrumMode) {
+                    val spectrumCoverKey = remember(currentSong, coverPath) {
+                        currentSong?.resolvePlaybackArtworkKey(coverPath) ?: coverPath
+                    }
+                    val brightestColor = rememberBrightestCoverColor(spectrumCoverKey)
+                    FullScreenBarSpectrumView(
+                        audioSpectrum = audioSpectrum,
+                        audioSpectrumState = audioSpectrumState,
+                        isPlaying = isPlaying,
+                        brightColor = brightestColor,
+                        accentColor = accent,
+                        topPadding = (if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp) + portraitSpectrumVinylTopPadding,
+                        barWidthDp = spectrumBarWidthDp,
+                        showPeakCaps = spectrumShowPeakCaps,
+                        showReflection = spectrumShowReflection,
+                        vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
+                        resetTrigger = currentSong?.path,
+                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(end = contentVinylEndPadding),
+                    )
+                } else {
+                    ComposeLyricView(
+                        song = song,
+                        positionMs = positionMs,
+                        isPlaying = isPlaying,
+                        displayTranslation = displayTranslation,
+                        displayRoma = displayRoma,
+                        textColor = lyricTextColor,
+                        dimColor = resolvedLyricColor.dim,
+                        secondaryColor = resolvedLyricColor.secondary,
+                        rainbowText = resolvedLyricColor.rainbow,
+                        fontSizeSp = lyricFontSizeSp,
+                        lineHorizontalPadding = 18.dp,
+                        textPosition = if (vinylMode) LyricTextPosition.Center else lyricTextPosition,
+                        blurEnabled = lyricBlurEnabled,
+                        relativeLineProgressEnabled = relativeLineProgressEnabled,
+                        highlightAll = lyricHighlightAllEnabled,
+                        karaokeGlowEnabled = karaokeGlowEnabled,
+                        karaokeLiftEnabled = karaokeLiftEnabled,
+                        topPadding = fixedTopPadding,
+                        bottomPadding = lyricBottomPaddingDp.dp,
+                        scrollingHeader = scrollingHeaderContent,
+                        scrollingHeaderSpacing = 18.dp,
+                        onScrollingHeaderVisibilityChanged = { visible ->
+                            if (lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics) {
+                                onHeaderCoverVisibilityChange(visible)
+                            }
+                        },
+                        onScrollingHeaderViewportChanged = { state ->
+                            if (lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics) {
+                                scrollingHeaderViewport = state
+                            }
+                        },
+                        onLineClick = onSeek,
+                        onDoubleTap = onPlayPause,
+                        interactionEnabled = interactionEnabled,
+                        onSwipeRight = onBack,
+                        swipeRightGestureEnabled = interactionEnabled && !parentOwnsHorizontalSwipe,
+                        onSwipeRightStart = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
+                            {
+                                latestPublishArtworkSnapshot()
+                                latestSwipeDownStart()
+                            }
+                        } else null,
+                        onSwipeRightProgress = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
+                            { ratio -> latestSwipeDownProgress(ratio) }
+                        } else null,
+                        onSwipeRightEnd = if (interactiveHorizontalSwipe && !parentOwnsHorizontalSwipe) {
+                            { commit, velocity -> latestSwipeDownEnd(commit, velocity) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(end = contentVinylEndPadding)
+                            .lyricAmViewportEdgeMask(
+                                // Fade the whole lyrics viewport from its physical top edge. RawS Music
+                                // additionally supports fixed headers; keep those pixels fully punched out
+                                // before starting the same 7%-of-viewport top feather.
+                                headerBottomPx = if (
+                                    lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics
+                                ) 0f else fixedTopMaskStartPx,
+                                holdBelowHeader = if (
+                                    lyricTopLayoutStyle == LyricTopLayoutStyle.ScrollWithLyrics
+                                ) 0.dp else 8.dp,
+                            )
+                    )
+                }
+            }
 
             when (lyricTopLayoutStyle) {
                 LyricTopLayoutStyle.Current -> {
@@ -546,7 +662,24 @@ fun LyricPage(
                             moreIconRes = moreIconRes,
                             onMore = { if (interactionEnabled) openLyricMore() },
                             onMoreBoundsChanged = { lyricMoreAnchorBounds = it },
-                            showCover = showHeaderCover && !lyricMoreOverlayMounted,
+                            showBarSpectrum = showBarSpectrum,
+                            onToggleBarSpectrum = {
+                                if (interactionEnabled) {
+                                    showBarSpectrum = !showBarSpectrum
+                                }
+                            },
+                            onOpenSpectrumSettings = {
+                                if (interactionEnabled) {
+                                    showSpectrumSettings = true
+                                }
+                            },
+                            vinylProgress = vinylProgress,
+                            showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
+                            onCoverClick = {
+                                if (interactionEnabled) {
+                                    vinylMode = !vinylMode
+                                }
+                            },
                             coverGestureModifier = headerSwipeModifier,
                             onCoverBoundsChanged = { fixedHeaderCoverRect = it },
                             modifier = Modifier.padding(start = 18.dp, top = 8.dp, end = 18.dp)
@@ -568,12 +701,86 @@ fun LyricPage(
                             moreIconRes = moreIconRes,
                             onMore = { if (interactionEnabled) openLyricMore() },
                             onMoreBoundsChanged = { lyricMoreAnchorBounds = it },
+                            showBarSpectrum = showBarSpectrum,
+                            onToggleBarSpectrum = {
+                                if (interactionEnabled) showBarSpectrum = !showBarSpectrum
+                            },
+                            onOpenSpectrumSettings = {
+                                if (interactionEnabled) showSpectrumSettings = true
+                            },
                             modifier = headerSwipeModifier
                                 .padding(start = 18.dp, top = 4.dp, end = 18.dp)
                         )
                     }
                 }
-                LyricTopLayoutStyle.ScrollWithLyrics -> Unit
+                LyricTopLayoutStyle.ScrollWithLyrics -> {
+                    if (showBarSpectrum) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { fixedTopRegionHeightPx = it.height.toFloat() }
+                        ) {
+                            LyricHeader(
+                                currentSong = currentSong,
+                                coverPath = coverPath,
+                                primaryColor = headerTextColor,
+                                secondaryColor = headerTextColor.copy(
+                                    alpha = if (staticForeground || dark) 0.86f else 0.70f,
+                                ),
+                                moreIconRes = moreIconRes,
+                                onMore = { if (interactionEnabled) openLyricMore() },
+                                onMoreBoundsChanged = { lyricMoreAnchorBounds = it },
+                                showBarSpectrum = showBarSpectrum,
+                                onToggleBarSpectrum = {
+                                    if (interactionEnabled) {
+                                        showBarSpectrum = !showBarSpectrum
+                                    }
+                                },
+                                onOpenSpectrumSettings = {
+                                    if (interactionEnabled) {
+                                        showSpectrumSettings = true
+                                    }
+                                },
+                                vinylProgress = vinylProgress,
+                                showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
+                                onCoverClick = {
+                                    if (interactionEnabled) {
+                                        vinylMode = !vinylMode
+                                    }
+                                },
+                                coverGestureModifier = headerSwipeModifier,
+                                onCoverBoundsChanged = { fixedHeaderCoverRect = it },
+                                modifier = Modifier.padding(start = 18.dp, top = 8.dp, end = 18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 黑胶旋转浮层：封面从左上角丝滑飞移至右侧红圈位置并从方形变为正圆，伴随 heijiao.png 同步旋转
+            if (vinylProgress > 0.001f && containerSizePx.width > 0 && containerSizePx.height > 0) {
+                val measuredSourceRect = when (lyricTopLayoutStyle) {
+                    LyricTopLayoutStyle.ScrollWithLyrics -> scrollingHeaderCoverRect ?: fixedHeaderCoverRect
+                    else -> fixedHeaderCoverRect
+                }
+                val totalDurationMs = (currentSong?.duration?.takeIf { it > 0L }
+                    ?: song?.duration?.takeIf { it > 0L }
+                    ?: 210_000L)
+                LyricVinylDiscOverlay(
+                    coverPath = coverPath,
+                    title = currentSong?.displayName.orEmpty(),
+                    positionMs = positionMs,
+                    totalDurationMs = totalDurationMs,
+                    isPlaying = isPlaying,
+                    vinylProgress = vinylProgress,
+                    spectrumMode = showBarSpectrum,
+                    containerSizePx = containerSizePx,
+                    containerRootOrigin = containerRootOrigin,
+                    sourceCoverRectInRoot = measuredSourceRect,
+                    onToggleVinyl = {
+                        if (interactionEnabled) vinylMode = false
+                    },
+                )
             }
         }
 
@@ -682,6 +889,35 @@ fun LyricPage(
             displayTranslation = displayTranslation,
             displayRoma = displayRoma,
             onDismiss = { lyricShareMode = null },
+        )
+
+        LyricSpectrumSettingsDialog(
+            show = showSpectrumSettings,
+            barWidthDp = spectrumBarWidthDp,
+            showPeakCaps = spectrumShowPeakCaps,
+            showReflection = spectrumShowReflection,
+            onBarWidthChange = { newWidth ->
+                val clamped = newWidth.coerceIn(3f, 16f)
+                spectrumBarWidthDp = clamped
+                AppPreferences.UI.lyricSpectrumBarWidthDp = clamped
+            },
+            onShowPeakCapsChange = { enabled ->
+                spectrumShowPeakCaps = enabled
+                AppPreferences.UI.lyricSpectrumShowPeakCaps = enabled
+            },
+            onShowReflectionChange = { enabled ->
+                spectrumShowReflection = enabled
+                AppPreferences.UI.lyricSpectrumShowReflection = enabled
+            },
+            onResetDefaults = {
+                spectrumBarWidthDp = 7.5f
+                spectrumShowPeakCaps = true
+                spectrumShowReflection = true
+                AppPreferences.UI.lyricSpectrumBarWidthDp = 7.5f
+                AppPreferences.UI.lyricSpectrumShowPeakCaps = true
+                AppPreferences.UI.lyricSpectrumShowReflection = true
+            },
+            onDismiss = { showSpectrumSettings = false },
         )
     }
 }
@@ -1678,13 +1914,19 @@ private fun LyricHeader(
     @DrawableRes moreIconRes: Int,
     onMore: () -> Unit,
     onMoreBoundsChanged: (Rect) -> Unit,
+    showBarSpectrum: Boolean = false,
+    onToggleBarSpectrum: () -> Unit = {},
+    onOpenSpectrumSettings: () -> Unit = {},
+    vinylProgress: Float = 0f,
     showCover: Boolean,
+    onCoverClick: () -> Unit = {},
     coverGestureModifier: Modifier = Modifier,
     onCoverBoundsChanged: (PlayerLyricsRect?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val animateLongText = LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere
     val latestOnCoverBoundsChanged by rememberUpdatedState(onCoverBoundsChanged)
+    val coverShiftPx = with(LocalDensity.current) { (73.dp + 18.dp).toPx() }
     DisposableEffect(Unit) {
         onDispose { latestOnCoverBoundsChanged(null) }
     }
@@ -1697,6 +1939,11 @@ private fun LyricHeader(
             title = currentSong?.displayName.orEmpty(),
             modifier = coverGestureModifier
                 .size(73.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onCoverClick,
+                )
                 .onGloballyPositioned { coordinates ->
                     val bounds = coordinates.boundsInRoot()
                     latestOnCoverBoundsChanged(
@@ -1711,7 +1958,14 @@ private fun LyricHeader(
                 .graphicsLayer { alpha = if (showCover) 1f else 0f }
         )
         Spacer(Modifier.width(18.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer {
+                    // 黑胶展开封面飞走后，标题与歌手平滑左移补齐左边缘，消除左上角空洞
+                    translationX = -coverShiftPx * vinylProgress.coerceIn(0f, 1f)
+                }
+        ) {
             SharedMarqueeText(
                 text = currentSong?.displayName ?: stringResource(R.string.player_no_song),
                 explicitBadge = com.rawsmusic.core.common.model.LocalLyricExplicit.isExplicit(currentSong),
@@ -1744,6 +1998,26 @@ private fun LyricHeader(
             )
         }
         Spacer(Modifier.width(12.dp))
+        AnimatedVisibility(
+            visible = showBarSpectrum,
+            enter = fadeIn(androidx.compose.animation.core.tween(180)),
+            exit = fadeOut(androidx.compose.animation.core.tween(140)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LyricSpectrumSettingsButton(
+                    primaryColor = primaryColor,
+                    onClick = onOpenSpectrumSettings,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+        LyricSpectrumToggleChip(
+            showBarSpectrum = showBarSpectrum,
+            primaryColor = primaryColor,
+            secondaryColor = secondaryColor,
+            onClick = onToggleBarSpectrum,
+        )
+        Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
                 .size(58.dp)
@@ -1771,6 +2045,9 @@ private fun LyricTitleOnlyHeader(
     @DrawableRes moreIconRes: Int,
     onMore: () -> Unit,
     onMoreBoundsChanged: (Rect) -> Unit,
+    showBarSpectrum: Boolean = false,
+    onToggleBarSpectrum: () -> Unit = {},
+    onOpenSpectrumSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val animateLongText = LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere
@@ -1813,6 +2090,26 @@ private fun LyricTitleOnlyHeader(
             modifier = Modifier.padding(end = 8.dp),
         )
         Spacer(Modifier.width(12.dp))
+        AnimatedVisibility(
+            visible = showBarSpectrum,
+            enter = fadeIn(androidx.compose.animation.core.tween(180)),
+            exit = fadeOut(androidx.compose.animation.core.tween(140)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LyricSpectrumSettingsButton(
+                    primaryColor = primaryColor,
+                    onClick = onOpenSpectrumSettings,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+        LyricSpectrumToggleChip(
+            showBarSpectrum = showBarSpectrum,
+            primaryColor = primaryColor,
+            secondaryColor = secondaryColor,
+            onClick = onToggleBarSpectrum,
+        )
+        Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -1928,3 +2225,664 @@ private fun PlayerLyricsRect.toComposeRect(): Rect =
 private val Rect.isUsableForLyricMore: Boolean
     get() = left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() &&
         width > 1f && height > 1f
+
+@Composable
+private fun LyricSpectrumToggleChip(
+    showBarSpectrum: Boolean,
+    primaryColor: Color,
+    secondaryColor: Color,
+    onClick: () -> Unit,
+) {
+    val labelRes = if (showBarSpectrum) {
+        R.string.lyric_mode_switch_to_lyrics
+    } else {
+        R.string.lyric_mode_switch_to_spectrum
+    }
+    val iconRes = if (showBarSpectrum) {
+        R.drawable.ic_side_rail_lyrics
+    } else {
+        R.drawable.ic_equalizer_bars
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(primaryColor.copy(alpha = if (showBarSpectrum) 0.20f else 0.12f))
+            .border(
+                width = 0.75.dp,
+                color = primaryColor.copy(alpha = if (showBarSpectrum) 0.36f else 0.20f),
+                shape = RoundedCornerShape(999.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = stringResource(labelRes),
+            colorFilter = ColorFilter.tint(if (showBarSpectrum) primaryColor else secondaryColor),
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = stringResource(labelRes),
+            color = if (showBarSpectrum) primaryColor else secondaryColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun LyricSpectrumSettingsButton(
+    primaryColor: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(primaryColor.copy(alpha = 0.16f))
+            .border(
+                width = 0.75.dp,
+                color = primaryColor.copy(alpha = 0.30f),
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_settings),
+            contentDescription = stringResource(R.string.lyric_spectrum_settings),
+            colorFilter = ColorFilter.tint(primaryColor),
+            modifier = Modifier.size(17.dp),
+        )
+    }
+}
+
+@Composable
+private fun LyricSpectrumSettingsDialog(
+    show: Boolean,
+    barWidthDp: Float,
+    showPeakCaps: Boolean,
+    showReflection: Boolean,
+    onBarWidthChange: (Float) -> Unit,
+    onShowPeakCapsChange: (Boolean) -> Unit,
+    onShowReflectionChange: (Boolean) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!show) return
+    val scheme = MiuixTheme.colorScheme
+    RawMiuixOverlayDialog(
+        show = true,
+        title = stringResource(R.string.lyric_spectrum_settings),
+        summary = stringResource(R.string.lyric_spectrum_settings_summary),
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // 1. 频谱单条宽度滑块（实时生效）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_bar_width),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f dp", barWidthDp),
+                        color = scheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = barWidthDp.coerceIn(3f, 16f),
+                    onValueChange = { raw ->
+                        val snapped = (kotlin.math.round(raw * 2f) / 2f).coerceIn(3f, 16f)
+                        onBarWidthChange(snapped)
+                    },
+                    valueRange = 3f..16f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // 2. 显示顶端跳跃小块（峰值帽）开关
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onShowPeakCapsChange(!showPeakCaps) }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_show_peak_caps),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_show_peak_caps_summary),
+                        color = scheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(
+                    checked = showPeakCaps,
+                    onCheckedChange = onShowPeakCapsChange,
+                )
+            }
+
+            // 3. 显示底部镜像倒影开关
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onShowReflectionChange(!showReflection) }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.lyric_spectrum_show_reflection),
+                    color = scheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(
+                    checked = showReflection,
+                    onCheckedChange = onShowReflectionChange,
+                )
+            }
+
+            Spacer(Modifier.height(2.dp))
+
+            // 底部按钮行：恢复默认 + 完成
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    text = stringResource(R.string.lyric_spectrum_reset_defaults),
+                    onClick = onResetDefaults,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(R.string.lyric_spectrum_done),
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 全屏歌词页内的全屏实时柱状频谱可视化：
+ * 算法移植自 OrBitPlayer 的 PowerampSpectrumVisualizer（BARS_WITH_PEAKS）：
+ * 1. 基于容器真实宽度与用户可调单条宽度的自适应满宽柱数（最多 160 根）；
+ * 2. V-Sync withFrameNanos 帧率无关物理追踪：Attack 极速爆发 (exp(-36*dt))，Decay 阻尼缓降 (exp(-14*dt))；
+ * 3. Poweramp 经典悬浮顶峰缓降物理：顶峰滞留 120ms + 自由落体重力加速度 (2.4*dt)，支持开关；
+ * 4. 支持底部柔和镜像倒影开关，封面最亮色渐变渲染；
+ * 5. 横屏调出黑胶转盘时平滑调整上下边距与视觉基线，与右侧黑胶唱片保持同一水平重心。
+ */
+@Composable
+private fun FullScreenBarSpectrumView(
+    audioSpectrum: FloatArray,
+    audioSpectrumState: androidx.compose.runtime.State<FloatArray>?,
+    isPlaying: Boolean,
+    brightColor: Color,
+    accentColor: Color,
+    topPadding: Dp,
+    barWidthDp: Float = 7.5f,
+    showPeakCaps: Boolean = true,
+    showReflection: Boolean = true,
+    vinylProgress: Float = 0f,
+    resetTrigger: Any? = null,
+    onDoubleTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val maxBars = 160
+    val displayBars = remember { FloatArray(maxBars) }
+    val displayPeaks = remember { FloatArray(maxBars) }
+    val peakVelocities = remember { FloatArray(maxBars) }
+    val peakHoldTimes = remember { FloatArray(maxBars) }
+    val barBaselines = remember { FloatArray(maxBars) }
+    val animationTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+
+    var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
+    LaunchedEffect(resetTrigger) {
+        if (lastResetTrigger != resetTrigger) {
+            displayBars.fill(0f)
+            displayPeaks.fill(0f)
+            peakVelocities.fill(0f)
+            peakHoldTimes.fill(0f)
+            barBaselines.fill(0f)
+            lastResetTrigger = resetTrigger
+        }
+    }
+
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestSpectrum by rememberUpdatedState(audioSpectrum)
+    val latestSpectrumState by rememberUpdatedState(audioSpectrumState)
+
+    val topBarColor = remember(brightColor) {
+        androidx.compose.ui.graphics.lerp(brightColor.copy(alpha = 1f), Color.White, 0.22f)
+    }
+    val bottomBarColor = remember(brightColor, accentColor) {
+        androidx.compose.ui.graphics.lerp(brightColor.copy(alpha = 1f), accentColor.copy(alpha = 1f), 0.30f)
+            .copy(alpha = 0.85f)
+    }
+    val peakCapColor = remember(brightColor) {
+        androidx.compose.ui.graphics.lerp(brightColor.copy(alpha = 1f), Color.White, 0.55f)
+    }
+
+    val vp = vinylProgress.coerceIn(0f, 1f)
+    val startPad = (24f + 4f * vp).dp
+    val endPad = (24f - 10f * vp).dp
+    val topPad = topPadding + (10f + 26f * vp).dp
+    val bottomPad = (24f + 42f * vp).dp
+
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { onDoubleTap() },
+                )
+            }
+            .padding(
+                start = startPad,
+                end = endPad,
+                top = topPad,
+                bottom = bottomPad,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val clampedBarWidthDp = barWidthDp.coerceIn(3f, 16f)
+        val spacingDp = (clampedBarWidthDp * 0.35f).coerceIn(1.5f, 5.0f)
+        val barStepDp = clampedBarWidthDp + spacingDp
+        val availableWidthDp = maxWidth.value
+        val dynamicCount = if (availableWidthDp > 0f) {
+            ((availableWidthDp + spacingDp) / barStepDp).toInt().coerceIn(14, maxBars)
+        } else {
+            48
+        }
+        val currentDynamicCount by rememberUpdatedState(dynamicCount)
+        val latestShowPeakCaps by rememberUpdatedState(showPeakCaps)
+        val latestShowReflection by rememberUpdatedState(showReflection)
+
+        LaunchedEffect(Unit) {
+            var lastTime = androidx.compose.runtime.withFrameNanos { it }
+            while (true) {
+                val now = androidx.compose.runtime.withFrameNanos { it }
+                val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastTime = now
+
+                val playing = latestIsPlaying
+                val spectrum = latestSpectrumState?.value ?: latestSpectrum
+                val activeCount = currentDynamicCount
+                val effectiveLen = when {
+                    spectrum.isEmpty() -> 0
+                    spectrum.size >= 64 -> spectrum.size / 2
+                    else -> spectrum.size
+                }
+
+                fun mergedBin(bin: Int): Float {
+                    val lv = spectrum[bin].coerceIn(0f, 1f)
+                    val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
+                    return maxOf(lv, rv)
+                }
+
+                // 复用三栏小频谱算法：计算当前帧动态底噪基线，扣除常驻底噪并拉开高低起伏落差
+                var frameMin = 1f
+                if (playing && effectiveLen > 0) {
+                    for (b in 0 until effectiveLen) {
+                        val v = mergedBin(b)
+                        if (v < frameMin) frameMin = v
+                    }
+                } else {
+                    frameMin = 0f
+                }
+                val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
+
+                for (i in 0 until activeCount) {
+                    val targetMag = if (playing && effectiveLen > 0) {
+                        val startBin = ((i * effectiveLen) / activeCount).coerceIn(0, effectiveLen - 1)
+                        val endBin = (((i + 1) * effectiveLen) / activeCount)
+                            .coerceAtLeast(startBin + 1)
+                            .coerceAtMost(effectiveLen)
+                        var peak = 0f
+                        for (bin in startBin until endBin) {
+                            val combined = mergedBin(bin)
+                            if (combined > peak) peak = combined
+                        }
+
+                        // 扣除帧内底噪并做动态拉伸，避免柱子整体浮在半空显得平缓
+                        val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
+                            .coerceIn(0f, 1f)
+
+                        // 跟踪单柱慢速能量基线，提取人声开口/咬字与鼓点带来的瞬态跃变
+                        val prevBaseline = barBaselines[i]
+                        val nextBaseline = prevBaseline + (normalized - prevBaseline) * 0.08f
+                        barBaselines[i] = nextBaseline
+                        val transientBoost = (normalized - nextBaseline).coerceAtLeast(0f)
+
+                        // 人声核心频段（约 18%..68% 区间，中心 42%）施加钟形增益，强化频谱起伏
+                        val normPos = if (activeCount > 1) i.toFloat() / (activeCount - 1).toFloat() else 0.5f
+                        val vocalDistance = (normPos - 0.42f) / 0.26f
+                        val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+                        val vocalGain = 0.88f + 0.68f * vocalBell
+                        val vocalTransientWeight = 1.15f + 1.15f * vocalBell
+
+                        val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
+                            .coerceIn(0f, 1.35f)
+                        // 幂次对比度扩张：低谷压低、波峰拉高，波动层次更分明
+                        Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.28).toFloat()
+                    } else {
+                        barBaselines[i] = barBaselines[i] * 0.85f
+                        0f
+                    }
+
+                    // 与三栏小频谱一致的快攻利落追踪（上升 0.78 / 回落 0.30）
+                    val prev = displayBars[i]
+                    val next = if (targetMag >= prev) {
+                        prev + (targetMag - prev) * 0.78f
+                    } else {
+                        prev + (targetMag - prev) * 0.30f
+                    }
+                    displayBars[i] = if (next < 0.005f) 0f else next
+
+                    // 悬浮顶峰小块物理：滞留 120ms + 自由落体重力加速度 2.4*dt
+                    val currentBar = displayBars[i]
+                    if (currentBar >= displayPeaks[i]) {
+                        displayPeaks[i] = currentBar
+                        peakVelocities[i] = 0f
+                        peakHoldTimes[i] = 0.12f
+                    } else {
+                        if (peakHoldTimes[i] > 0f) {
+                            peakHoldTimes[i] -= dt
+                        } else {
+                            peakVelocities[i] += 2.4f * dt
+                            displayPeaks[i] = (displayPeaks[i] - peakVelocities[i] * dt).coerceAtLeast(currentBar)
+                        }
+                    }
+                    if (displayPeaks[i] < 0.005f) displayPeaks[i] = 0f
+                }
+
+                animationTickState.longValue = now
+            }
+        }
+
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            @Suppress("UNUSED_VARIABLE")
+            val tick = animationTickState.longValue
+            val count = dynamicCount
+            if (count <= 0) return@Canvas
+
+            val totalW = size.width
+            val totalH = size.height
+            val spacing = spacingDp.dp.toPx()
+            val barW = ((totalW - (count - 1) * spacing) / count).coerceAtLeast(1.5f)
+            val capHeight = (clampedBarWidthDp * 0.34f).coerceIn(2.0f, 4.2f).dp.toPx()
+            val cornerPx = (clampedBarWidthDp * 0.26f).coerceIn(1.2f, 4.5f).dp.toPx()
+            val corner = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx)
+
+            // 开启倒影时主柱占 82% 高度、下方 18% 为倒影；关闭倒影时主柱拉满至 96%
+            val baselineY = if (latestShowReflection) totalH * 0.82f else totalH * 0.96f
+            val maxBarH = (baselineY - capHeight - 4.dp.toPx()).coerceAtLeast(16.dp.toPx())
+            val reflectionBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(bottomBarColor.copy(alpha = 0.28f), Color.Transparent),
+                startY = baselineY + 3.dp.toPx(),
+                endY = totalH,
+            )
+
+            for (i in 0 until count) {
+                val mag = displayBars[i]
+                val peak = displayPeaks[i]
+
+                val barH = (mag * maxBarH).coerceAtLeast(3.dp.toPx())
+                val x = i * (barW + spacing)
+                val y = baselineY - barH
+
+                drawRoundRect(
+                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                        colors = listOf(topBarColor, bottomBarColor.copy(alpha = 0.95f), bottomBarColor),
+                        startY = y,
+                        endY = baselineY,
+                    ),
+                    topLeft = Offset(x, y),
+                    size = androidx.compose.ui.geometry.Size(barW, barH),
+                    cornerRadius = corner,
+                )
+
+                // 悬浮缓降峰值帽（可开关）
+                if (latestShowPeakCaps && peak > 0.04f) {
+                    val peakH = (peak * maxBarH).coerceAtLeast(barH)
+                    val peakY = (baselineY - peakH - capHeight - 2.dp.toPx()).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = peakCapColor,
+                        topLeft = Offset(x, peakY),
+                        size = androidx.compose.ui.geometry.Size(barW, capHeight),
+                        cornerRadius = corner,
+                    )
+                }
+
+                // 柔和镜像倒影（可开关）
+                if (latestShowReflection) {
+                    val reflectionH = (barH * 0.22f).coerceAtMost((totalH - baselineY - 3.dp.toPx()).coerceAtLeast(0f))
+                    if (reflectionH > 1f) {
+                        drawRoundRect(
+                            brush = reflectionBrush,
+                            topLeft = Offset(x, baselineY + 3.dp.toPx()),
+                            size = androidx.compose.ui.geometry.Size(barW, reflectionH),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 全屏歌词页黑胶旋转浮层：
+ * 1. 细腻过渡动画：封面从左上角原位沿柔和弧线飞移至右侧目标位置，尺寸同步放大，形状由圆角方形平滑变形为正圆；
+ * 2. 黑胶背景：使用 heijiao.png（ic_vinyl_disc），随进度缩放淡入并与圆形封面同轴同步旋转；
+ * 3. 精准回正转速：按歌曲总时长计算整数圈数（约 22 秒/圈），由实时播放进度推演角度，保证歌曲结束时封面严格回正至 0°；
+ * 4. 退出黑胶模式时，沿最短路径平滑回正至 0° 并飞回左上角恢复方形。
+ */
+@Composable
+private fun LyricVinylDiscOverlay(
+    coverPath: String?,
+    title: String,
+    positionMs: Long,
+    totalDurationMs: Long,
+    isPlaying: Boolean,
+    vinylProgress: Float,
+    spectrumMode: Boolean = false,
+    containerSizePx: androidx.compose.ui.unit.IntSize,
+    containerRootOrigin: Offset,
+    sourceCoverRectInRoot: PlayerLyricsRect?,
+    onToggleVinyl: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val safeDurationMs = totalDurationMs.coerceAtLeast(1_000L)
+    // 以每圈约 22 秒为基准取最近整数圈数，使 t = totalDurationMs 时恰好转完整数圈回到 0°
+    val totalRotations = remember(safeDurationMs) {
+        kotlin.math.round(safeDurationMs.toDouble() / 22_000.0).toInt().coerceAtLeast(1)
+    }
+
+    // 高帧率时间插值器：在外部 positionMs 回调之间按实际帧间隔平滑推进，暂停或拖动进度条时立即同步
+    var anchorPositionMs by remember(safeDurationMs) { mutableStateOf(positionMs.coerceIn(0L, safeDurationMs)) }
+    var anchorNanoTime by remember(safeDurationMs) { mutableStateOf(System.nanoTime()) }
+    var livePositionMs by remember(safeDurationMs) { mutableStateOf(positionMs.coerceIn(0L, safeDurationMs)) }
+
+    LaunchedEffect(positionMs, isPlaying, safeDurationMs) {
+        val clamped = positionMs.coerceIn(0L, safeDurationMs)
+        anchorPositionMs = clamped
+        anchorNanoTime = System.nanoTime()
+        livePositionMs = clamped
+    }
+
+    LaunchedEffect(isPlaying, safeDurationMs) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                val elapsedMs = ((now - anchorNanoTime) / 1_000_000L).coerceAtLeast(0L)
+                livePositionMs = (anchorPositionMs + elapsedMs).coerceIn(0L, safeDurationMs)
+            }
+        }
+    }
+
+    val rawDegrees = remember(livePositionMs, safeDurationMs, totalRotations) {
+        val fraction = (livePositionMs.toDouble() / safeDurationMs.toDouble()).coerceIn(0.0, 1.0)
+        ((fraction * totalRotations * 360.0) % 360.0).toFloat()
+    }
+    // 展开/收起过渡时沿最短角路径平滑回正到 0°（例如 350° 回正走 +10° 而非倒转 350°）
+    val displayRotationDeg = remember(rawDegrees, vinylProgress) {
+        if (vinylProgress >= 0.999f) {
+            rawDegrees
+        } else {
+            val shortestFromZero = if (rawDegrees > 180f) rawDegrees - 360f else rawDegrees
+            shortestFromZero * vinylProgress
+        }
+    }
+
+    val defaultSourceSizePx = with(density) { 73.dp.toPx() }
+    val originSizePx = sourceCoverRectInRoot?.let {
+        minOf(it.right - it.left, it.bottom - it.top).takeIf { s -> s > 1f }
+    } ?: defaultSourceSizePx
+    val originCenterX = sourceCoverRectInRoot?.let {
+        ((it.left + it.right) * 0.5f) - containerRootOrigin.x
+    } ?: with(density) { (18.dp + 36.5.dp).toPx() }
+    val originCenterY = sourceCoverRectInRoot?.let {
+        ((it.top + it.bottom) * 0.5f) - containerRootOrigin.y
+    } ?: with(density) { (8.dp + 36.5.dp).toPx() }
+
+    val widthPx = containerSizePx.width.toFloat()
+    val heightPx = containerSizePx.height.toFloat()
+    val isLandscape = widthPx > heightPx
+
+    // 目标中心：
+    // 横屏频谱模式下落在右侧 75%、垂直 54%（顶栏下方正视觉中心，与左侧频谱重心齐平）；
+    // 横屏歌词模式下落在右侧 72%、垂直 48%；
+    // 竖屏频谱模式下落在中上部 34%，下方留给频谱完整展示。
+    val targetCenterX = if (isLandscape) {
+        if (spectrumMode) widthPx * 0.75f else widthPx * 0.72f
+    } else {
+        widthPx * 0.50f
+    }
+    val targetCenterY = if (isLandscape) {
+        if (spectrumMode) heightPx * 0.54f else heightPx * 0.48f
+    } else {
+        if (spectrumMode) heightPx * 0.34f else heightPx * 0.46f
+    }
+
+    val minDiscPx = with(density) { (if (!isLandscape && spectrumMode) 180.dp else 210.dp).toPx() }
+    val maxDiscPx = with(density) { (if (!isLandscape && spectrumMode) 310.dp else 376.dp).toPx() }
+    val targetDiscDiameterPx = (if (isLandscape) {
+        if (spectrumMode) {
+            minOf(heightPx * 0.56f, widthPx * 0.34f)
+        } else {
+            minOf(heightPx * 0.56f, widthPx * 0.36f)
+        }
+    } else {
+        if (spectrumMode) {
+            minOf(widthPx * 0.62f, heightPx * 0.34f)
+        } else {
+            minOf(widthPx * 0.72f, heightPx * 0.42f)
+        }
+    }).coerceIn(minDiscPx, maxDiscPx)
+    // 圆形封面直径占黑胶外径 73%（参考红圈比例），完整覆盖中心标签并保留精致黑胶外环
+    val targetCoverDiameterPx = targetDiscDiameterPx * 0.73f
+
+    // 细腻弧线位移 + 尺寸插值 + 方形圆角(10dp)平滑变形为正圆(50%)
+    val arcOffsetY = kotlin.math.sin(vinylProgress * Math.PI).toFloat() * with(density) { 18.dp.toPx() }
+    val currentCenterX = originCenterX + (targetCenterX - originCenterX) * vinylProgress
+    val currentCenterY = originCenterY + (targetCenterY - originCenterY) * vinylProgress + arcOffsetY
+    val currentCoverSizePx = originSizePx + (targetCoverDiameterPx - originSizePx) * vinylProgress
+    val startCornerPx = with(density) { 10.dp.toPx() }
+    val currentCornerPx = startCornerPx + (currentCoverSizePx * 0.5f - startCornerPx) * vinylProgress
+
+    val discReveal = ((vinylProgress - 0.14f) / 0.86f).coerceIn(0f, 1f)
+    val currentDiscDiameterPx = targetDiscDiameterPx * (0.62f + 0.38f * discReveal)
+    val currentDiscDiameterDp = with(density) { currentDiscDiameterPx.toDp() }
+    val currentCoverSizeDp = with(density) { currentCoverSizePx.toDp() }
+    val currentCornerDp = with(density) { currentCornerPx.toDp() }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 1. 黑胶唱片底盘（heijiao.png），随进度柔和缩放淡入并与封面同轴旋转
+        if (discReveal > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .size(currentDiscDiameterDp)
+                    .graphicsLayer {
+                        translationX = currentCenterX - currentDiscDiameterPx * 0.5f
+                        translationY = currentCenterY - currentDiscDiameterPx * 0.5f
+                        rotationZ = displayRotationDeg
+                        alpha = discReveal
+                        shadowElevation = 24f * discReveal
+                        shape = androidx.compose.foundation.shape.CircleShape
+                        clip = false
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleVinyl,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_vinyl_disc),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // 2. 变形飞行中的专辑封面（从左上角圆角方形无缝变形为黑胶中央正圆并同步旋转）
+        Box(
+            modifier = Modifier
+                .size(currentCoverSizeDp)
+                .graphicsLayer {
+                    translationX = currentCenterX - currentCoverSizePx * 0.5f
+                    translationY = currentCenterY - currentCoverSizePx * 0.5f
+                    rotationZ = displayRotationDeg
+                }
+                .clip(RoundedCornerShape(currentCornerDp))
+                .background(Color.White.copy(alpha = 0.10f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onToggleVinyl,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!coverPath.isNullOrBlank()) {
+                CrossfadeAlbumArt(
+                    key = coverPath,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    lowResSize = 256,
+                    hiResSize = 640,
+                    fadeMillis = 120,
+                    holdPreviousOnKeyChange = true,
+                    priority = com.rawsmusic.core.ui.widget.bitmaps.BitmapRequest.Priority.LOADING_WIDGET,
+                )
+            } else {
+                Text("*", color = Color.White.copy(alpha = 0.5f), fontSize = 22.sp)
+            }
+        }
+    }
+}

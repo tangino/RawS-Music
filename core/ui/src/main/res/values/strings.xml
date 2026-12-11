@@ -197,6 +197,16 @@
     <string name="player_wide_mode_lyrics_only">只显示歌词</string>
     <string name="player_wide_mode_both">显示封面与歌词</string>
     <string name="player_middle_toggle_spectrum">切换当前歌曲频谱显示</string>
+    <string name="lyric_mode_switch_to_spectrum">频谱</string>
+    <string name="lyric_mode_switch_to_lyrics">歌词</string>
+    <string name="lyric_spectrum_settings">频谱设置</string>
+    <string name="lyric_spectrum_settings_summary">实时调整全屏柱状频谱的外观参数</string>
+    <string name="lyric_spectrum_bar_width">频谱单条宽度</string>
+    <string name="lyric_spectrum_show_peak_caps">显示顶端跳跃小块</string>
+    <string name="lyric_spectrum_show_peak_caps_summary">在每根频谱柱顶端显示缓降峰值方块</string>
+    <string name="lyric_spectrum_show_reflection">显示底部镜像倒影</string>
+    <string name="lyric_spectrum_reset_defaults">恢复默认</string>
+    <string name="lyric_spectrum_done">完成</string>
     <string name="player_no_music">暂无音乐播放</string>
     <string name="player_unknown_artist">未知艺术家</string>
     <string name="player_no_lyric">暂无歌词</string>

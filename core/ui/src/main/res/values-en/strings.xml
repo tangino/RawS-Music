@@ -171,6 +171,16 @@
     <string name="player_wide_mode_lyrics_only">Lyrics only</string>
     <string name="player_wide_mode_both">Show both</string>
     <string name="player_middle_toggle_spectrum">Toggle current track spectrum</string>
+    <string name="lyric_mode_switch_to_spectrum">Spectrum</string>
+    <string name="lyric_mode_switch_to_lyrics">Lyrics</string>
+    <string name="lyric_spectrum_settings">Spectrum settings</string>
+    <string name="lyric_spectrum_settings_summary">Adjust full-screen bar spectrum appearance in real time</string>
+    <string name="lyric_spectrum_bar_width">Bar width</string>
+    <string name="lyric_spectrum_show_peak_caps">Show floating peak caps</string>
+    <string name="lyric_spectrum_show_peak_caps_summary">Display falling peak blocks above each bar</string>
+    <string name="lyric_spectrum_show_reflection">Show bottom reflection</string>
+    <string name="lyric_spectrum_reset_defaults">Reset</string>
+    <string name="lyric_spectrum_done">Done</string>
     <string name="player_no_music">No music playing</string>
     <string name="player_unknown_artist">Unknown artist</string>
     <string name="player_no_lyric">No lyrics</string>

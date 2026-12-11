@@ -1561,16 +1561,10 @@ class MainActivity : ComponentActivity() {
                 fullCover = playerSceneState.currentScene == com.rawsmusic.core.ui.widget.PlayerScene.FULL_COVER,
             )
             val windowLayoutProfile = com.rawsmusic.core.ui.scene.rememberRawWindowLayoutProfile()
-            val inlinePlayerLyrics = com.rawsmusic.core.ui.widget.usesInlinePlayerLyrics(
-                androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp,
-                windowLayoutProfile.windowWidth.value, windowLayoutProfile.windowHeight.value,
-            )
             SideEffect {
                 if (::playerSceneController.isInitialized) {
-                    playerSceneController.standaloneLyricsEnabled = !inlinePlayerLyrics
-                    if (inlinePlayerLyrics && playerSceneController.currentScene == PlayerSceneController.Scene.LYRIC) {
-                        playerSceneController.switchToSceneSilent(PlayerSceneController.Scene.PLAYER)
-                    }
+                    // 大屏幕横屏同样开放独立全屏歌词页，允许上滑封面进入歌词模式
+                    playerSceneController.standaloneLyricsEnabled = true
                 }
             }
             // Library and player are sibling surfaces. Both must see the same real window;
@@ -3492,7 +3486,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val localStandardAudioSpectrumState = if (
                     !composeImmersiveEnabled &&
-                    controllerVisualScene == PlayerSceneController.Scene.PLAYER
+                    (controllerVisualScene == PlayerSceneController.Scene.PLAYER ||
+                        controllerVisualScene == PlayerSceneController.Scene.LYRIC)
                 ) {
                     remember {
                         androidx.compose.runtime.derivedStateOf { visualizerSpectrum }

@@ -707,28 +707,27 @@ fun PlayerMainPage(
                             onInlineLyricSeek = onInlineLyricSeek,
                             showLyrics = middleColumnState.wideLeftDisplayMode != PlayerWideLeftDisplayMode.COVER_ONLY,
                             lyricWeight = if (middleColumnState.wideLeftDisplayMode == PlayerWideLeftDisplayMode.BOTH) 0.72f else 1f,
-                            betweenLyricAndProgressContent = if (audioInfoSlotVisible) {
-                                {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        AudioInfoCapsule(
-                                            song = currentSong,
-                                            coverPath = coverPath,
-                                            text = audioInfoText,
-                                            playbackChainText = audioInfoPlaybackChainText,
-                                            smartTransitionVisible = smartTransitionVisible,
-                                            onClick = onAudioQuality,
-                                            onLongClick = onAudioQualityLongPress,
-                                            overrideBackgroundColor = wideCoverHighlightColor,
-                                            overrideContentColor = wideCoverHighlightColor.toBrightCapsuleContentColor(),
-                                            overrideBorderColor = wideCoverHighlightColor.toBrightCoverBorderColor(),
-                                        )
-                                    }
-                                }
-                            } else null,
                         )
+                        if (audioInfoSlotVisible) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AudioInfoCapsule(
+                                    song = currentSong,
+                                    coverPath = coverPath,
+                                    text = audioInfoText,
+                                    playbackChainText = audioInfoPlaybackChainText,
+                                    smartTransitionVisible = smartTransitionVisible,
+                                    onClick = onAudioQuality,
+                                    onLongClick = onAudioQualityLongPress,
+                                    overrideBackgroundColor = wideCoverHighlightColor,
+                                    overrideContentColor = wideCoverHighlightColor.toBrightCapsuleContentColor(),
+                                    overrideBorderColor = wideCoverHighlightColor.toBrightCoverBorderColor(),
+                                )
+                            }
+                        }
                     }
                     if (tabletPlayerChrome) {
                         Spacer(Modifier.height(if (isTabletWindow) 12.dp else 0.dp))
