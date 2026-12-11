@@ -997,6 +997,16 @@ object AppPreferences {
             get() = kv.decodeBool("ui_lyric_spectrum_show_reflection", true)
             set(value) { kv.encode("ui_lyric_spectrum_show_reflection", value) }
 
+        /** 全屏歌词/频谱页：频谱样式，0=经典柱状，1=多频段极光波浪。 */
+        var lyricSpectrumStyle: Int
+            get() = kv.decodeInt("ui_lyric_spectrum_style", 0).coerceIn(0, 1)
+            set(value) { kv.encode("ui_lyric_spectrum_style", value.coerceIn(0, 1)) }
+
+        /** 全屏歌词/频谱页：极光波浪配色模式，0=霓虹多色（默认），1=跟随封面。 */
+        var lyricSpectrumWaveColorMode: Int
+            get() = kv.decodeInt("ui_lyric_spectrum_wave_color_mode", 0).coerceIn(0, 1)
+            set(value) { kv.encode("ui_lyric_spectrum_wave_color_mode", value.coerceIn(0, 1)) }
+
         /** 大屏横屏播放页中间栏是否扩展占据歌词栏空间（双栏宽屏模式），默认关闭。 */
         var landscapePlayerMiddleColumnWideMode: Boolean
             get() = kv.decodeBool("ui_landscape_player_middle_column_wide_mode", false)

@@ -180,6 +180,8 @@ fun LyricPage(
     var showLyricMore by remember { mutableStateOf(false) }
     var showBarSpectrum by remember { mutableStateOf(false) }
     var showSpectrumSettings by remember { mutableStateOf(false) }
+    var spectrumStyle by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumStyle) }
+    var spectrumWaveColorMode by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumWaveColorMode) }
     var spectrumBarWidthDp by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumBarWidthDp) }
     var spectrumShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowPeakCaps) }
     var spectrumShowReflection by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowReflection) }
@@ -560,23 +562,42 @@ fun LyricPage(
                         currentSong?.resolvePlaybackArtworkKey(coverPath) ?: coverPath
                     }
                     val brightestColor = rememberBrightestCoverColor(spectrumCoverKey)
-                    FullScreenBarSpectrumView(
-                        audioSpectrum = audioSpectrum,
-                        audioSpectrumState = audioSpectrumState,
-                        isPlaying = isPlaying,
-                        brightColor = brightestColor,
-                        accentColor = accent,
-                        topPadding = (if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp) + portraitSpectrumVinylTopPadding,
-                        barWidthDp = spectrumBarWidthDp,
-                        showPeakCaps = spectrumShowPeakCaps,
-                        showReflection = spectrumShowReflection,
-                        vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
-                        resetTrigger = currentSong?.path,
-                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(end = contentVinylEndPadding),
-                    )
+                    val spectrumTopPadding = (if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp) + portraitSpectrumVinylTopPadding
+                    if (spectrumStyle == 1) {
+                        FullScreenAuroraWaveSpectrumView(
+                            audioSpectrum = audioSpectrum,
+                            audioSpectrumState = audioSpectrumState,
+                            isPlaying = isPlaying,
+                            brightColor = brightestColor,
+                            accentColor = accent,
+                            followCoverColor = spectrumWaveColorMode == 1,
+                            topPadding = spectrumTopPadding,
+                            vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
+                            resetTrigger = currentSong?.path,
+                            onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = contentVinylEndPadding),
+                        )
+                    } else {
+                        FullScreenBarSpectrumView(
+                            audioSpectrum = audioSpectrum,
+                            audioSpectrumState = audioSpectrumState,
+                            isPlaying = isPlaying,
+                            brightColor = brightestColor,
+                            accentColor = accent,
+                            topPadding = spectrumTopPadding,
+                            barWidthDp = spectrumBarWidthDp,
+                            showPeakCaps = spectrumShowPeakCaps,
+                            showReflection = spectrumShowReflection,
+                            vinylProgress = if (isWideVinylHost) vinylProgress else 0f,
+                            resetTrigger = currentSong?.path,
+                            onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = contentVinylEndPadding),
+                        )
+                    }
                 } else {
                     ComposeLyricView(
                         song = song,
@@ -893,9 +914,21 @@ fun LyricPage(
 
         LyricSpectrumSettingsDialog(
             show = showSpectrumSettings,
+            spectrumStyle = spectrumStyle,
+            waveColorMode = spectrumWaveColorMode,
             barWidthDp = spectrumBarWidthDp,
             showPeakCaps = spectrumShowPeakCaps,
             showReflection = spectrumShowReflection,
+            onSpectrumStyleChange = { style ->
+                val clamped = style.coerceIn(0, 1)
+                spectrumStyle = clamped
+                AppPreferences.UI.lyricSpectrumStyle = clamped
+            },
+            onWaveColorModeChange = { mode ->
+                val clamped = mode.coerceIn(0, 1)
+                spectrumWaveColorMode = clamped
+                AppPreferences.UI.lyricSpectrumWaveColorMode = clamped
+            },
             onBarWidthChange = { newWidth ->
                 val clamped = newWidth.coerceIn(3f, 16f)
                 spectrumBarWidthDp = clamped
@@ -910,9 +943,13 @@ fun LyricPage(
                 AppPreferences.UI.lyricSpectrumShowReflection = enabled
             },
             onResetDefaults = {
+                spectrumStyle = 0
+                spectrumWaveColorMode = 0
                 spectrumBarWidthDp = 7.5f
                 spectrumShowPeakCaps = true
                 spectrumShowReflection = true
+                AppPreferences.UI.lyricSpectrumStyle = 0
+                AppPreferences.UI.lyricSpectrumWaveColorMode = 0
                 AppPreferences.UI.lyricSpectrumBarWidthDp = 7.5f
                 AppPreferences.UI.lyricSpectrumShowPeakCaps = true
                 AppPreferences.UI.lyricSpectrumShowReflection = true
@@ -2301,11 +2338,67 @@ private fun LyricSpectrumSettingsButton(
 }
 
 @Composable
+private fun SpectrumOptionSegmentRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.65f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        if (selected) scheme.primary.copy(alpha = 0.18f) else Color.Transparent
+                    )
+                    .then(
+                        if (selected) {
+                            Modifier.border(
+                                width = 0.75.dp,
+                                color = scheme.primary.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(11.dp),
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) scheme.primary else scheme.onSurfaceVariantSummary,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LyricSpectrumSettingsDialog(
     show: Boolean,
+    spectrumStyle: Int,
+    waveColorMode: Int,
     barWidthDp: Float,
     showPeakCaps: Boolean,
     showReflection: Boolean,
+    onSpectrumStyleChange: (Int) -> Unit,
+    onWaveColorModeChange: (Int) -> Unit,
     onBarWidthChange: (Float) -> Unit,
     onShowPeakCapsChange: (Boolean) -> Unit,
     onShowReflectionChange: (Boolean) -> Unit,
@@ -2324,85 +2417,123 @@ private fun LyricSpectrumSettingsDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. 频谱单条宽度滑块（实时生效）
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 0. 频谱样式切换：经典柱状 / 极光波浪
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.lyric_spectrum_style),
+                    color = scheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                )
+                SpectrumOptionSegmentRow(
+                    options = listOf(
+                        stringResource(R.string.lyric_spectrum_style_bars),
+                        stringResource(R.string.lyric_spectrum_style_aurora),
+                    ),
+                    selectedIndex = spectrumStyle.coerceIn(0, 1),
+                    onSelect = onSpectrumStyleChange,
+                )
+            }
+
+            if (spectrumStyle == 1) {
+                // 极光波浪模式：配色方案切换（霓虹多色 / 跟随封面）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_wave_color_mode),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.lyric_spectrum_wave_color_neon),
+                            stringResource(R.string.lyric_spectrum_wave_color_cover),
+                        ),
+                        selectedIndex = waveColorMode.coerceIn(0, 1),
+                        onSelect = onWaveColorModeChange,
+                    )
+                }
+            } else {
+                // 1. 经典柱状：频谱单条宽度滑块（实时生效）
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_bar_width),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1f dp", barWidthDp),
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = barWidthDp.coerceIn(3f, 16f),
+                        onValueChange = { raw ->
+                            val snapped = (kotlin.math.round(raw * 2f) / 2f).coerceIn(3f, 16f)
+                            onBarWidthChange(snapped)
+                        },
+                        valueRange = 3f..16f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                // 2. 显示顶端跳跃小块（峰值帽）开关
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onShowPeakCapsChange(!showPeakCaps) }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_show_peak_caps),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_show_peak_caps_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = showPeakCaps,
+                        onCheckedChange = onShowPeakCapsChange,
+                    )
+                }
+
+                // 3. 显示底部镜像倒影开关
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onShowReflectionChange(!showReflection) }
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.lyric_spectrum_bar_width),
+                        text = stringResource(R.string.lyric_spectrum_show_reflection),
                         color = scheme.onSurface,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
                     )
-                    Text(
-                        text = String.format(java.util.Locale.US, "%.1f dp", barWidthDp),
-                        color = scheme.primary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Slider(
-                    value = barWidthDp.coerceIn(3f, 16f),
-                    onValueChange = { raw ->
-                        val snapped = (kotlin.math.round(raw * 2f) / 2f).coerceIn(3f, 16f)
-                        onBarWidthChange(snapped)
-                    },
-                    valueRange = 3f..16f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            // 2. 显示顶端跳跃小块（峰值帽）开关
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onShowPeakCapsChange(!showPeakCaps) }
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = stringResource(R.string.lyric_spectrum_show_peak_caps),
-                        color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                    Text(
-                        text = stringResource(R.string.lyric_spectrum_show_peak_caps_summary),
-                        color = scheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
+                    Switch(
+                        checked = showReflection,
+                        onCheckedChange = onShowReflectionChange,
                     )
                 }
-                Switch(
-                    checked = showPeakCaps,
-                    onCheckedChange = onShowPeakCapsChange,
-                )
-            }
-
-            // 3. 显示底部镜像倒影开关
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onShowReflectionChange(!showReflection) }
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.lyric_spectrum_show_reflection),
-                    color = scheme.onSurface,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                )
-                Switch(
-                    checked = showReflection,
-                    onCheckedChange = onShowReflectionChange,
-                )
             }
 
             Spacer(Modifier.height(2.dp))
@@ -2421,6 +2552,432 @@ private fun LyricSpectrumSettingsDialog(
                     text = stringResource(R.string.lyric_spectrum_done),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+private data class AuroraBandSpec(
+    val startNorm: Float,
+    val endNorm: Float,
+    val centerPos: Float,
+    val spread: Float,
+    val direction: Float,
+    val freqCycles: Float,
+    val phaseSpeed: Float,
+    val amplitudeWeight: Float,
+    val primaryColor: Color,
+    val secondaryColor: Color,
+)
+
+private fun buildAuroraPalette(
+    followCoverColor: Boolean,
+    brightColor: Color,
+    accentColor: Color,
+): List<Pair<Color, Color>> {
+    if (!followCoverColor) {
+        // 默认经典霓虹多色：炽红暖橙（低频）、电光蓝（低中频）、极光青（人声核心）、品红紫（中高频）、暖金珊瑚（高频）
+        return listOf(
+            Color(0xFFFF2E54) to Color(0xFFFF8A2B),
+            Color(0xFF1D6BFF) to Color(0xFF38BDF8),
+            Color(0xFF00F5D4) to Color(0xFF4CC9F0),
+            Color(0xFFFF3CAC) to Color(0xFFA855F7),
+            Color(0xFFFFD166) to Color(0xFFFF5E62),
+        )
+    }
+    // 跟随封面模式：以封面主色/亮色为基点在 HSV 空间微幅色相偏移，区分不同频段同时统一氛围
+    val baseArgb = android.graphics.Color.argb(
+        255,
+        (accentColor.red * 255f).toInt().coerceIn(0, 255),
+        (accentColor.green * 255f).toInt().coerceIn(0, 255),
+        (accentColor.blue * 255f).toInt().coerceIn(0, 255),
+    )
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(baseArgb, hsv)
+    val baseHue = hsv[0]
+    val baseSat = hsv[1].coerceIn(0.42f, 0.92f)
+    val baseVal = hsv[2].coerceIn(0.76f, 1.0f)
+    fun shifted(hueOffset: Float, satMul: Float = 1f, valBoost: Float = 0f): Color {
+        val h = ((baseHue + hueOffset) % 360f + 360f) % 360f
+        val s = (baseSat * satMul).coerceIn(0.28f, 0.96f)
+        val v = (baseVal + valBoost).coerceIn(0.72f, 1.0f)
+        return Color(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)))
+    }
+    return listOf(
+        shifted(-36f, 1.08f, 0.04f) to shifted(-16f, 0.95f, 0.12f),
+        shifted(-14f, 1.02f, 0.02f) to shifted(8f, 0.90f, 0.10f),
+        brightColor.copy(alpha = 1f) to shifted(0f, 0.72f, 0.16f),
+        shifted(24f, 1.05f, 0.04f) to shifted(44f, 0.92f, 0.12f),
+        shifted(52f, 0.96f, 0.08f) to shifted(28f, 0.80f, 0.15f),
+    )
+}
+
+/**
+ * 全屏歌词页内的「多频段丝绸极光波浪」实时频谱：
+ * 1. 静音/暂停态：中央呈现一条两端渐隐的极细流光水平线；
+ * 2. 播放态：将实时 FFT 划分为 5 个独立频段（底鼓/低中频/人声核心/中高频/高频），
+ *    采用三栏小频谱同款高灵敏度动态底噪扣除 + 瞬态增强算法驱动，
+ *    不同颜色对应不同频段的上下双向起伏；
+ * 3. 每条频段由「半透明渐变薄纱填充 + 内层谐波丝线 + 外缘高光轮廓」组成，
+ *    通过 BlendMode.Screen 叠加在交汇中心泛出通透白光核，左右边缘通过窗函数自然收尖归零。
+ */
+@Composable
+private fun FullScreenAuroraWaveSpectrumView(
+    audioSpectrum: FloatArray,
+    audioSpectrumState: androidx.compose.runtime.State<FloatArray>?,
+    isPlaying: Boolean,
+    brightColor: Color,
+    accentColor: Color,
+    followCoverColor: Boolean,
+    topPadding: Dp,
+    vinylProgress: Float = 0f,
+    resetTrigger: Any? = null,
+    onDoubleTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val subBandCount = 32
+    val bandCount = 5
+    val samplePoints = 96
+
+    val smoothedBins = remember { FloatArray(subBandCount) }
+    val binBaselines = remember { FloatArray(subBandCount) }
+    val bandEnergies = remember { FloatArray(bandCount) }
+    val bandPhases = remember { FloatArray(bandCount) { it * 1.35f } }
+    val animationTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+
+    val fillPath = remember { androidx.compose.ui.graphics.Path() }
+    val strokePath = remember { androidx.compose.ui.graphics.Path() }
+    val innerSilkPath1 = remember { androidx.compose.ui.graphics.Path() }
+    val innerSilkPath2 = remember { androidx.compose.ui.graphics.Path() }
+    val ysBuffer = remember { FloatArray(samplePoints + 1) }
+
+    var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
+    LaunchedEffect(resetTrigger) {
+        if (lastResetTrigger != resetTrigger) {
+            smoothedBins.fill(0f)
+            binBaselines.fill(0f)
+            bandEnergies.fill(0f)
+            lastResetTrigger = resetTrigger
+        }
+    }
+
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestSpectrum by rememberUpdatedState(audioSpectrum)
+    val latestSpectrumState by rememberUpdatedState(audioSpectrumState)
+
+    val palette = remember(followCoverColor, brightColor, accentColor) {
+        buildAuroraPalette(
+            followCoverColor = followCoverColor,
+            brightColor = brightColor,
+            accentColor = accentColor,
+        )
+    }
+
+    val bandSpecs = remember(palette) {
+        listOf(
+            // 低频 / 鼓点：偏向左中、大幅向上主峰
+            AuroraBandSpec(0.00f, 0.16f, 0.34f, 0.23f, -1f, 2.3f, 2.1f, 1.08f, palette[0].first, palette[0].second),
+            // 低中频 / 节奏：偏向左中、向下错峰呼应
+            AuroraBandSpec(0.14f, 0.34f, 0.41f, 0.25f, 1f, 2.8f, 2.5f, 0.96f, palette[1].first, palette[1].second),
+            // 中频 / 人声核心：居中舒展、主丝带响应最灵敏
+            AuroraBandSpec(0.30f, 0.58f, 0.52f, 0.27f, -1f, 3.2f, 3.0f, 1.05f, palette[2].first, palette[2].second),
+            // 中高频 / 泛音与人声亮度：偏右中、向上与向下交错
+            AuroraBandSpec(0.54f, 0.78f, 0.62f, 0.24f, 1f, 3.8f, 3.4f, 0.92f, palette[3].first, palette[3].second),
+            // 高频 / 镲片与空气感：偏右轻盈细波
+            AuroraBandSpec(0.74f, 1.00f, 0.70f, 0.22f, -1f, 4.6f, 3.9f, 0.80f, palette[4].first, palette[4].second),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        var lastTime = androidx.compose.runtime.withFrameNanos { it }
+        while (true) {
+            val now = androidx.compose.runtime.withFrameNanos { it }
+            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            lastTime = now
+
+            val playing = latestIsPlaying
+            val spectrum = latestSpectrumState?.value ?: latestSpectrum
+            val effectiveLen = when {
+                spectrum.isEmpty() -> 0
+                spectrum.size >= 64 -> spectrum.size / 2
+                else -> spectrum.size
+            }
+
+            fun mergedBin(bin: Int): Float {
+                val lv = spectrum[bin].coerceIn(0f, 1f)
+                val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
+                return maxOf(lv, rv)
+            }
+
+            var frameMin = 1f
+            if (playing && effectiveLen > 0) {
+                for (b in 0 until effectiveLen) {
+                    val v = mergedBin(b)
+                    if (v < frameMin) frameMin = v
+                }
+            } else {
+                frameMin = 0f
+            }
+            val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
+
+            for (i in 0 until subBandCount) {
+                val target = if (playing && effectiveLen > 0) {
+                    val startBin = ((i * effectiveLen) / subBandCount).coerceIn(0, effectiveLen - 1)
+                    val endBin = (((i + 1) * effectiveLen) / subBandCount)
+                        .coerceAtLeast(startBin + 1)
+                        .coerceAtMost(effectiveLen)
+                    var peak = 0f
+                    for (bin in startBin until endBin) {
+                        val combined = mergedBin(bin)
+                        if (combined > peak) peak = combined
+                    }
+                    val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
+                        .coerceIn(0f, 1f)
+                    val prevBase = binBaselines[i]
+                    val nextBase = prevBase + (normalized - prevBase) * 0.08f
+                    binBaselines[i] = nextBase
+                    val transientBoost = (normalized - nextBase).coerceAtLeast(0f)
+
+                    val normPos = i.toFloat() / (subBandCount - 1).toFloat()
+                    val vocalDistance = (normPos - 0.42f) / 0.26f
+                    val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+                    val vocalGain = 0.88f + 0.68f * vocalBell
+                    val vocalTransientWeight = 1.15f + 1.15f * vocalBell
+
+                    val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
+                        .coerceIn(0f, 1.35f)
+                    Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.25).toFloat()
+                } else {
+                    binBaselines[i] *= 0.85f
+                    0f
+                }
+
+                val prev = smoothedBins[i]
+                val next = if (target >= prev) {
+                    prev + (target - prev) * 0.74f
+                } else {
+                    prev + (target - prev) * 0.24f
+                }
+                smoothedBins[i] = if (next < 0.004f) 0f else next
+            }
+
+            // 聚合 5 个频段能量并推进各频段独立流动相位
+            for (b in 0 until bandCount) {
+                val spec = bandSpecs[b]
+                val sIdx = (spec.startNorm * subBandCount).toInt().coerceIn(0, subBandCount - 1)
+                val eIdx = (spec.endNorm * subBandCount).toInt().coerceIn(sIdx + 1, subBandCount)
+                var peakE = 0f
+                var avgE = 0f
+                for (k in sIdx until eIdx) {
+                    val v = smoothedBins[k]
+                    if (v > peakE) peakE = v
+                    avgE += v
+                }
+                avgE /= (eIdx - sIdx).coerceAtLeast(1)
+                val combinedBand = (peakE * 0.65f + avgE * 0.35f).coerceIn(0f, 1f)
+                val prevE = bandEnergies[b]
+                val nextE = if (combinedBand >= prevE) {
+                    prevE + (combinedBand - prevE) * 0.68f
+                } else {
+                    prevE + (combinedBand - prevE) * 0.20f
+                }
+                bandEnergies[b] = if (nextE < 0.003f) 0f else nextE
+                bandPhases[b] += dt * (spec.phaseSpeed * (0.45f + bandEnergies[b] * 1.65f))
+            }
+
+            animationTickState.longValue = now
+        }
+    }
+
+    val vp = vinylProgress.coerceIn(0f, 1f)
+    val startPad = (20f + 8f * vp).dp
+    val endPad = (20f - 6f * vp).dp
+    val topPad = topPadding + (8f + 18f * vp).dp
+    val bottomPad = (20f + 22f * vp).dp
+
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { onDoubleTap() },
+                )
+            }
+            .padding(
+                start = startPad,
+                end = endPad,
+                top = topPad,
+                bottom = bottomPad,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            @Suppress("UNUSED_VARIABLE")
+            val tick = animationTickState.longValue
+            val width = size.width
+            val height = size.height
+            if (width <= 4f || height <= 4f) return@Canvas
+
+            val centerY = height * 0.50f
+            val maxHalfAmp = (height * 0.42f).coerceAtLeast(24.dp.toPx())
+            val strokeMainPx = 1.8.dp.toPx()
+            val strokeSilkPx = 0.95.dp.toPx()
+            val baseLinePx = 1.15.dp.toPx()
+
+            // 1. 静音/基础水平发光细线（两端渐隐至透明）
+            var totalEnergy = 0f
+            for (b in 0 until bandCount) totalEnergy += bandEnergies[b]
+            val avgEnergy = (totalEnergy / bandCount).coerceIn(0f, 1f)
+            val baseLineAlpha = (0.42f + avgEnergy * 0.45f).coerceIn(0.38f, 0.88f)
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.16f to palette[1].first.copy(alpha = baseLineAlpha * 0.72f),
+                        0.50f to Color.White.copy(alpha = baseLineAlpha),
+                        0.84f to palette[4].first.copy(alpha = baseLineAlpha * 0.72f),
+                        1.00f to Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                ),
+                start = Offset(0f, centerY),
+                end = Offset(width, centerY),
+                strokeWidth = baseLinePx,
+                blendMode = BlendMode.Screen,
+            )
+
+            if (avgEnergy <= 0.003f) return@Canvas
+
+            // 2. 绘制 5 个独立频段的丝绸极光波浪（不同颜色对应不同频段起伏）
+            for (b in 0 until bandCount) {
+                val energy = bandEnergies[b]
+                if (energy <= 0.004f) continue
+                val spec = bandSpecs[b]
+                val phase = bandPhases[b]
+
+                // 在 96 个采样点上计算当前频段的连续起伏波形
+                for (s in 0..samplePoints) {
+                    val u = s.toFloat() / samplePoints.toFloat()
+                    // 两端严格收尖归零的平滑窗函数
+                    val edgeSin = kotlin.math.sin(u * Math.PI).toFloat().coerceAtLeast(0f)
+                    val edgeWindow = edgeSin * edgeSin
+
+                    // 频段专属空间钟形权重（错落分布波峰，同时保留全域丝绸延展）
+                    val dist = (u - spec.centerPos) / spec.spread
+                    val spatialBell = kotlin.math.exp((-dist * dist).toDouble()).toFloat()
+                    val spatialWeight = 0.24f + 0.76f * spatialBell
+
+                    // 从该频段区间内插值取局部真实 FFT 细节，增强每一处峰谷的真实音频响应
+                    val binPos = (spec.startNorm + u * (spec.endNorm - spec.startNorm)) * (subBandCount - 1)
+                    val b0 = binPos.toInt().coerceIn(0, subBandCount - 1)
+                    val b1 = (b0 + 1).coerceIn(0, subBandCount - 1)
+                    val bf = binPos - b0
+                    val localBin = smoothedBins[b0] * (1f - bf) + smoothedBins[b1] * bf
+
+                    // 叠加主流动波与次级谐波，形成自然交织的丝绸波峰（上下双向均有柔和起伏）
+                    val wavePrimary = kotlin.math.sin(u * Math.PI * spec.freqCycles + phase).toFloat()
+                    val waveHarmonic = kotlin.math.sin(u * Math.PI * (spec.freqCycles * 1.75f) - phase * 1.32f).toFloat()
+                    val shapedWave = 0.52f + 0.34f * wavePrimary + 0.14f * waveHarmonic
+
+                    val combinedAmp = (energy * 0.62f + localBin * 0.38f) * spec.amplitudeWeight
+                    val signedDisplacement = spec.direction * edgeWindow * spatialWeight * shapedWave * combinedAmp * maxHalfAmp
+                    ysBuffer[s] = centerY + signedDisplacement
+                }
+
+                // 组装主丝绸填充路径与轮廓路径
+                fillPath.reset()
+                strokePath.reset()
+                innerSilkPath1.reset()
+                innerSilkPath2.reset()
+
+                fillPath.moveTo(0f, centerY)
+                strokePath.moveTo(0f, ysBuffer[0])
+                innerSilkPath1.moveTo(0f, centerY)
+                innerSilkPath2.moveTo(0f, centerY)
+
+                for (s in 1..samplePoints) {
+                    val x = width * (s.toFloat() / samplePoints.toFloat())
+                    val y = ysBuffer[s]
+                    val dy = y - centerY
+                    fillPath.lineTo(x, y)
+                    strokePath.lineTo(x, y)
+                    // 两条内层丝绸细丝（0.68x 振幅与 -0.30x 反向柔和镜像波，形成参考图中的多层薄纱交织感）
+                    innerSilkPath1.lineTo(x, centerY + dy * 0.66f)
+                    innerSilkPath2.lineTo(x, centerY - dy * 0.32f)
+                }
+                fillPath.lineTo(width, centerY)
+                fillPath.close()
+
+                val fillAlphaTop = (0.34f + energy * 0.24f).coerceIn(0.24f, 0.58f)
+                val fillBrush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.15f to spec.primaryColor.copy(alpha = fillAlphaTop * 0.72f),
+                        0.50f to spec.secondaryColor.copy(alpha = fillAlphaTop),
+                        0.85f to spec.primaryColor.copy(alpha = fillAlphaTop * 0.72f),
+                        1.00f to Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                )
+
+                // A. 半透明薄纱丝带主体填充
+                drawPath(
+                    path = fillPath,
+                    brush = fillBrush,
+                    blendMode = BlendMode.Screen,
+                )
+
+                // B. 内层细微丝绸谐波线条（叠加层次）
+                drawPath(
+                    path = innerSilkPath1,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            spec.secondaryColor.copy(alpha = 0.44f),
+                            Color.White.copy(alpha = 0.36f),
+                            spec.primaryColor.copy(alpha = 0.44f),
+                            Color.Transparent,
+                        ),
+                        startX = 0f,
+                        endX = width,
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeSilkPx),
+                    blendMode = BlendMode.Screen,
+                )
+                drawPath(
+                    path = innerSilkPath2,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            spec.primaryColor.copy(alpha = 0.32f),
+                            spec.secondaryColor.copy(alpha = 0.38f),
+                            Color.Transparent,
+                        ),
+                        startX = 0f,
+                        endX = width,
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeSilkPx),
+                    blendMode = BlendMode.Screen,
+                )
+
+                // C. 波峰外缘高光主轮廓线
+                drawPath(
+                    path = strokePath,
+                    brush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.14f to spec.primaryColor.copy(alpha = 0.82f),
+                            0.50f to androidx.compose.ui.graphics.lerp(spec.secondaryColor, Color.White, 0.38f).copy(alpha = 0.94f),
+                            0.86f to spec.primaryColor.copy(alpha = 0.82f),
+                            1.00f to Color.Transparent,
+                        ),
+                        startX = 0f,
+                        endX = width,
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeMainPx),
+                    blendMode = BlendMode.Screen,
                 )
             }
         }

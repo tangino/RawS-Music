@@ -205,6 +205,12 @@
     <string name="lyric_spectrum_show_peak_caps">显示顶端跳跃小块</string>
     <string name="lyric_spectrum_show_peak_caps_summary">在每根频谱柱顶端显示缓降峰值方块</string>
     <string name="lyric_spectrum_show_reflection">显示底部镜像倒影</string>
+    <string name="lyric_spectrum_style">频谱样式</string>
+    <string name="lyric_spectrum_style_bars">经典柱状</string>
+    <string name="lyric_spectrum_style_aurora">极光波浪</string>
+    <string name="lyric_spectrum_wave_color_mode">波浪配色</string>
+    <string name="lyric_spectrum_wave_color_neon">霓虹多色</string>
+    <string name="lyric_spectrum_wave_color_cover">跟随封面</string>
     <string name="lyric_spectrum_reset_defaults">恢复默认</string>
     <string name="lyric_spectrum_done">完成</string>
     <string name="player_no_music">暂无音乐播放</string>

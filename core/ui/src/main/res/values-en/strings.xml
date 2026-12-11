@@ -179,6 +179,12 @@
     <string name="lyric_spectrum_show_peak_caps">Show floating peak caps</string>
     <string name="lyric_spectrum_show_peak_caps_summary">Display falling peak blocks above each bar</string>
     <string name="lyric_spectrum_show_reflection">Show bottom reflection</string>
+    <string name="lyric_spectrum_style">Spectrum style</string>
+    <string name="lyric_spectrum_style_bars">Classic bars</string>
+    <string name="lyric_spectrum_style_aurora">Aurora waves</string>
+    <string name="lyric_spectrum_wave_color_mode">Wave color</string>
+    <string name="lyric_spectrum_wave_color_neon">Neon multicolor</string>
+    <string name="lyric_spectrum_wave_color_cover">Match cover</string>
     <string name="lyric_spectrum_reset_defaults">Reset</string>
     <string name="lyric_spectrum_done">Done</string>
     <string name="player_no_music">No music playing</string>
