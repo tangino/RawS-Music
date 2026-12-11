@@ -12,6 +12,7 @@ import com.rawsmusic.core.ui.widget.bitmaps.resolvePlaybackArtworkKey
 import com.rawsmusic.core.ui.widget.flow.RawFlowBackground
 import com.rawsmusic.core.ui.widget.flow.RawFlowMode
 import com.rawsmusic.core.ui.widget.background.CustomMediaBackground
+import com.rawsmusic.core.ui.widget.background.CustomMediaBackgroundState
 
 private const val PERSISTENT_BACKGROUND_FRAME_INTERVAL_MS = 16L
 
@@ -126,6 +127,10 @@ internal fun PersistentSceneBackgroundLayers(
             )
         }
 
+        val customMediaCoversScreen =
+            CustomMediaBackgroundState.enabled &&
+                CustomMediaBackgroundState.sourceUri.isNotBlank() &&
+                !CustomMediaBackgroundState.showFullImage
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -142,7 +147,7 @@ internal fun PersistentSceneBackgroundLayers(
                         toHome && !fromHome -> 1f - progress
                         else -> 1f
                     }
-                    alpha = if (rawBackgroundAllowed) rawLayerAlpha else 0f
+                    alpha = if (rawBackgroundAllowed && !customMediaCoversScreen) rawLayerAlpha else 0f
                 },
         ) {
             RawFlowBackground(
@@ -152,11 +157,12 @@ internal fun PersistentSceneBackgroundLayers(
                 // Keep the retained pixels during another Activity's predictive-back preview.
                 // Foreground controls motion, not whether the background still exists.
                 active = rawBackgroundAllowed &&
+                    !customMediaCoversScreen &&
                     (frameActive || !fromHome || toHome || homeCarouselBackdropTransitionActive),
                 // FLOW uses a global phase epoch and catches up on re-enable. Keep the caller's
                 // normal demand-driven motion policy during scene handoff instead of waking a
                 // full-screen 16 ms animation loop underneath every VirtualList PivotTransition frame.
-                motionEnabled = persistentRawFlowMotionEnabled(
+                motionEnabled = !customMediaCoversScreen && persistentRawFlowMotionEnabled(
                     normalMotionActive = rawFlowMotionActive && uiForeground,
                     sceneTransitionActive = frameActive,
                 ),

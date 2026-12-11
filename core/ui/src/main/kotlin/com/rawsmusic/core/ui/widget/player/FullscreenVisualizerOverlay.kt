@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,9 +48,19 @@ fun FullscreenVisualizerOverlay(
     audioSpectrumState: State<FloatArray>?,
     isPlaying: Boolean,
     currentSong: AudioFile?,
+    onActiveChanged: (Boolean) -> Unit = {},
 ) {
     var isVisualizerMaximized by remember {
         mutableStateOf(AppPreferences.UI.Visualizer.isMaximized)
+    }
+    val overlayActive = isVisualizerMaximized && audioVisualizerEnabled
+    LaunchedEffect(overlayActive) {
+        onActiveChanged(overlayActive)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onActiveChanged(false)
+        }
     }
     val context = LocalContext.current
     DisposableEffect(context) {
@@ -77,7 +88,7 @@ fun FullscreenVisualizerOverlay(
     }
 
     AnimatedVisibility(
-        visible = isVisualizerMaximized && audioVisualizerEnabled,
+        visible = overlayActive,
         enter = fadeIn(tween(300)),
         exit = fadeOut(tween(250)),
     ) {

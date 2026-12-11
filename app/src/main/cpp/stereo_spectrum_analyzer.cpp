@@ -56,6 +56,21 @@ MonoSpectrumAnalyzer::MonoSpectrumAnalyzer()
             2.0f * kPi * static_cast<float>(i) / static_cast<float>(kFftSize - 1)
         );
     }
+    const float maxFrequency = std::min(kMaximumFrequency, kAnalysisSampleRate * 0.49f);
+    const float ratio = maxFrequency / kMinimumFrequency;
+    for (int band = 0; band < kBandCount; ++band) {
+        const float lowT = static_cast<float>(band) / kBandCount;
+        const float highT = static_cast<float>(band + 1) / kBandCount;
+        const float lowFrequency = kMinimumFrequency * std::pow(ratio, lowT);
+        const float highFrequency = kMinimumFrequency * std::pow(ratio, highT);
+        int lowBin = static_cast<int>(std::floor(lowFrequency * kFftSize / kAnalysisSampleRate));
+        int highBin = static_cast<int>(std::ceil(highFrequency * kFftSize / kAnalysisSampleRate));
+        lowBin = std::clamp(lowBin, 1, kFftSize / 2 - 1);
+        highBin = std::clamp(std::max(lowBin, highBin), lowBin, kFftSize / 2 - 1);
+        m_bandLowBins[band] = lowBin;
+        m_bandHighBins[band] = highBin;
+        m_bandTilts[band] = 1.06f - 0.16f * highT;
+    }
 }
 
 bool MonoSpectrumAnalyzer::analyzePcm(
@@ -80,6 +95,10 @@ bool MonoSpectrumAnalyzer::analyzePcm(
 
     if (sourceSampleRate != m_sourceSampleRate) {
         m_sourceSampleRate = sourceSampleRate;
+        m_lowPassAlpha = 1.0f - std::exp(
+            -2.0f * kPi * std::min(kAnalysisLowPassHz, sourceSampleRate * 0.42f) /
+            static_cast<float>(sourceSampleRate)
+        );
         m_resampleAccumulator = 0;
         m_lowPassMono = 0.0f;
     }
@@ -146,6 +165,7 @@ void MonoSpectrumAnalyzer::reset() {
     m_writeIndex = 0;
     m_validFrames = 0;
     m_sourceSampleRate = 0;
+    m_lowPassAlpha = 1.0f;
     m_resampleAccumulator = 0;
     m_lowPassMono = 0.0f;
     m_lastAnalyzeSeconds = 0.0;
@@ -202,11 +222,7 @@ void MonoSpectrumAnalyzer::appendSourceFrame(float mono, int sourceSampleRate) {
     const float safeMono = std::isfinite(mono) ? mono : 0.0f;
 
     // Dedicated anti-alias branch. Playback samples remain untouched.
-    const float alpha = 1.0f - std::exp(
-        -2.0f * kPi * std::min(kAnalysisLowPassHz, sourceSampleRate * 0.42f) /
-        static_cast<float>(sourceSampleRate)
-    );
-    m_lowPassMono += alpha * (safeMono - m_lowPassMono);
+    m_lowPassMono += m_lowPassAlpha * (safeMono - m_lowPassMono);
 
     m_resampleAccumulator += kAnalysisSampleRate;
     while (m_resampleAccumulator >= sourceSampleRate) {
@@ -241,18 +257,10 @@ void MonoSpectrumAnalyzer::transform(std::array<float, kBandCount>& targetBands)
     }
     fft(m_fftBuffer);
 
-    const float maxFrequency = std::min(kMaximumFrequency, kAnalysisSampleRate * 0.49f);
-    const float ratio = maxFrequency / kMinimumFrequency;
     const float magnitudeScale = 4.0f / static_cast<float>(kFftSize);
     for (int band = 0; band < kBandCount; ++band) {
-        const float lowT = static_cast<float>(band) / kBandCount;
-        const float highT = static_cast<float>(band + 1) / kBandCount;
-        const float lowFrequency = kMinimumFrequency * std::pow(ratio, lowT);
-        const float highFrequency = kMinimumFrequency * std::pow(ratio, highT);
-        int lowBin = static_cast<int>(std::floor(lowFrequency * kFftSize / kAnalysisSampleRate));
-        int highBin = static_cast<int>(std::ceil(highFrequency * kFftSize / kAnalysisSampleRate));
-        lowBin = std::clamp(lowBin, 1, kFftSize / 2 - 1);
-        highBin = std::clamp(std::max(lowBin, highBin), lowBin, kFftSize / 2 - 1);
+        const int lowBin = m_bandLowBins[band];
+        const int highBin = m_bandHighBins[band];
 
         float peakMagnitude = 0.0f;
         float energy = 0.0f;
@@ -273,8 +281,7 @@ void MonoSpectrumAnalyzer::transform(std::array<float, kBandCount>& targetBands)
         );
 
         // Keep the natural low-to-high energy slope instead of lifting weak treble into a wall.
-        const float tilt = 1.06f - 0.16f * highT;
-        targetBands[band] = std::clamp(std::pow(normalized, 1.45f) * tilt, 0.0f, 1.0f);
+        targetBands[band] = std::clamp(std::pow(normalized, 1.45f) * m_bandTilts[band], 0.0f, 1.0f);
     }
 }
 
@@ -355,7 +362,7 @@ void MonoSpectrumAnalyzer::updateSmoothedBands(
 float MonoSpectrumAnalyzer::nextDeltaSeconds() {
     const double now = monotonicSeconds();
     const float deltaSeconds = m_lastAnalyzeSeconds > 0.0
-        ? static_cast<float>(std::clamp(now - m_lastAnalyzeSeconds, 0.008, 0.050))
+        ? static_cast<float>(std::clamp(now - m_lastAnalyzeSeconds, 0.004, 0.050))
         : 1.0f / 60.0f;
     m_lastAnalyzeSeconds = now;
     return deltaSeconds;

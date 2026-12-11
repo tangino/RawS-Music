@@ -2867,16 +2867,24 @@ private fun MiddleRowSpectrumBars(
 ) {
     val smoothedLevels = remember { FloatArray(48) }
     val barBaselines = remember { FloatArray(48) }
-    val agcPeakHolder = remember { floatArrayOf(0.55f) }
     val frameTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val lastFrameNsHolder = remember { longArrayOf(0L) }
     val topHighlight = remember(accentColor) {
         androidx.compose.ui.graphics.lerp(accentColor.copy(alpha = 1f), Color.White, 0.34f)
     }
     val bottomColor = remember(accentColor) {
         accentColor.copy(alpha = 0.76f)
     }
+    val cachedBrushHolder = remember(topHighlight, bottomColor) {
+        arrayOfNulls<androidx.compose.ui.graphics.Brush>(1)
+    }
+    val cachedHeightHolder = remember(topHighlight, bottomColor) {
+        floatArrayOf(Float.NaN)
+    }
+    LyricMotionFrameRateHint(enabled = isPlaying)
 
     LaunchedEffect(isPlaying) {
+        lastFrameNsHolder[0] = 0L
         while (true) {
             androidx.compose.runtime.withFrameNanos { now ->
                 frameTickState.longValue = now
@@ -2888,26 +2896,40 @@ private fun MiddleRowSpectrumBars(
     }
 
     Canvas(modifier = modifier) {
-        @Suppress("UNUSED_VARIABLE")
         val tick = frameTickState.longValue
+        val prevNs = lastFrameNsHolder[0]
+        val dt = if (prevNs == 0L || tick <= prevNs) {
+            1f / 60f
+        } else {
+            ((tick - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        }
+        lastFrameNsHolder[0] = tick
         val spectrum = audioSpectrumState?.value ?: audioSpectrum
-        val barWidthPx = 3.dp.toPx()
-        val gapPx = 2.5.dp.toPx()
+        val barWidthPx = 3f * density
+        val gapPx = 2.5f * density
         val stepPx = barWidthPx + gapPx
         val barCount = ((size.width + gapPx) / stepPx).toInt().coerceIn(8, smoothedLevels.size)
         val totalWidth = barCount * barWidthPx + (barCount - 1) * gapPx
         val startX = ((size.width - totalWidth) * 0.5f).coerceAtLeast(0f)
         // 上下各预留安全呼吸留白，防止高潮段柱条顶撞或溢出列表卡片上下边缘
-        val verticalInset = 3.dp.toPx().coerceAtMost(size.height * 0.16f)
-        val availableHeight = (size.height - verticalInset * 2f).coerceAtLeast(4.dp.toPx())
-        val minBarHeight = 2.6.dp.toPx().coerceAtMost(availableHeight * 0.25f)
+        val verticalInset = (3f * density).coerceAtMost(size.height * 0.16f)
+        val availableHeight = (size.height - verticalInset * 2f).coerceAtLeast(4f * density)
+        val minBarHeight = (2.6f * density).coerceAtMost(availableHeight * 0.25f)
         val maxBarHeight = availableHeight
         val cornerRadius = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
-        val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-            colors = listOf(topHighlight, bottomColor),
-            startY = verticalInset,
-            endY = size.height - verticalInset,
-        )
+        if (cachedHeightHolder[0] != size.height || cachedBrushHolder[0] == null) {
+            cachedHeightHolder[0] = size.height
+            cachedBrushHolder[0] = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(topHighlight, bottomColor),
+                startY = verticalInset,
+                endY = size.height - verticalInset,
+            )
+        }
+        val brush = cachedBrushHolder[0] ?: return@Canvas
+        val baseAlpha = (1.0 - Math.pow(0.92, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
+        val idleDecay = Math.pow(0.85, (dt * 60f).toDouble()).toFloat()
+        val attackAlpha = (1.0 - Math.pow(0.22, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
+        val decayAlpha = (1.0 - Math.pow(0.70, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
 
         // StereoSpectrumAnalyzer 输出通常包含左右声道（前半/后半），若长度 >= 64 取有效前半并合并双声道峰值
         val effectiveLen = when {
@@ -2952,7 +2974,7 @@ private fun MiddleRowSpectrumBars(
 
                 // 跟踪单柱慢速能量基线，提取人声开口/咬字与鼓点带来的瞬态跃变
                 val prevBaseline = barBaselines[i]
-                val nextBaseline = prevBaseline + (normalized - prevBaseline) * 0.08f
+                val nextBaseline = prevBaseline + (normalized - prevBaseline) * baseAlpha
                 barBaselines[i] = nextBaseline
                 val transientBoost = (normalized - nextBaseline).coerceAtLeast(0f)
 
@@ -2968,16 +2990,12 @@ private fun MiddleRowSpectrumBars(
                 // 幂次对比度扩张：低谷压低、波峰拉高，波动层次更分明
                 Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.28).toFloat()
             } else {
-                barBaselines[i] = barBaselines[i] * 0.85f
+                barBaselines[i] = barBaselines[i] * idleDecay
                 0f
             }
 
             val prev = smoothedLevels[i]
-            val next = if (target >= prev) {
-                prev + (target - prev) * 0.78f
-            } else {
-                prev + (target - prev) * 0.30f
-            }
+            val next = prev + (target - prev) * if (target >= prev) attackAlpha else decayAlpha
             smoothedLevels[i] = if (next < 0.005f) 0f else next
 
             val barHeight = minBarHeight + (maxBarHeight - minBarHeight) * smoothedLevels[i]

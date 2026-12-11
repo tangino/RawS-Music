@@ -281,6 +281,18 @@ internal class ArtworkColorRenderer(
     private var outputPixels = IntArray(0)
     private var toolkitAvailable = true
 
+    // 缓存 ColorMatrixColorFilter 与上一帧渲染参数，避免无变化重绘时重复执行 CPU 旋转绘制与 Toolkit.blur
+    private var cachedFilterSaturation = Float.NaN
+    private var cachedFilterBrightness = Float.NaN
+    private var lastSourceId = 0
+    private var lastSourceGenId = 0
+    private var lastBufferWidth = -1
+    private var lastBufferHeight = -1
+    private var lastMotionTimeSeconds = Float.NaN
+    private var lastRenderSaturation = Float.NaN
+    private var lastRenderBrightness = Float.NaN
+    private var shaderMatrixDirty = true
+
     private fun ensureBuffers(width: Int, height: Int) {
         val active = workingBitmap
         if (
@@ -304,6 +316,9 @@ internal class ArtworkColorRenderer(
         ).also { outputPaint.shader = it }
         inputPixels = IntArray(width * height)
         outputPixels = IntArray(width * height)
+        shaderMatrixDirty = true
+        lastBufferWidth = -1
+        lastBufferHeight = -1
     }
 
     private fun rotation(timeSeconds: Float, durationSeconds: Float, direction: Float): Float {
@@ -407,74 +422,105 @@ internal class ArtworkColorRenderer(
         ).toInt().coerceAtLeast(2)
         ensureBuffers(bufferWidth, bufferHeight)
 
-        val working = requireNotNull(workingBitmap)
-        val lowCanvas = requireNotNull(workingCanvas)
-        working.eraseColor(0)
-
-        colorMatrix.reset()
-        colorMatrix.setSaturation(ARTWORK_BACKGROUND_SATURATION * saturationScale)
-        if (brightnessScale != 1f) {
-            brightnessMatrix.setScale(brightnessScale, brightnessScale, brightnessScale, 1f)
-            colorMatrix.postConcat(brightnessMatrix)
-        }
-        sourcePaint.colorFilter = ColorMatrixColorFilter(colorMatrix)
-        sourcePaint.alpha = 255
-
-        val fieldSide = kotlin.math.round(
-            max(bufferWidth, bufferHeight) * ARTWORK_BACKGROUND_BUFFER_OVERSCAN
-        )
-        val scale = fieldSide / source.height.toFloat().coerceAtLeast(1f)
-        val centerOffsetX = (-(fieldSide - bufferWidth)) * 0.5f
-        val centerOffsetY = (-(fieldSide - bufferHeight)) * 0.5f
-        val fieldPivot = fieldSide * 0.5f
-
         val motionTimeSeconds = timeSeconds * motionSpeed.coerceIn(0.25f, 6f)
-        val r1 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_1_SECONDS, -1f)
-        val r2 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_2_SECONDS, 1f)
-        val r3 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_3_SECONDS, 1f)
+        val sourceId = System.identityHashCode(source)
+        val sourceGenId = source.generationId
+        val canReuseBlurred =
+            outputShader != null &&
+                blurredBitmap?.isRecycled == false &&
+                lastSourceId == sourceId &&
+                lastSourceGenId == sourceGenId &&
+                lastBufferWidth == bufferWidth &&
+                lastBufferHeight == bufferHeight &&
+                lastMotionTimeSeconds == motionTimeSeconds &&
+                lastRenderSaturation == saturationScale &&
+                lastRenderBrightness == brightnessScale
 
-        drawSource(
-            canvas = lowCanvas,
-            source = source,
-            scale = scale,
-            rotation = r1,
-            pivot = fieldPivot,
-            offsetX = centerOffsetX,
-            offsetY = centerOffsetY,
-        )
-        drawSource(
-            canvas = lowCanvas,
-            source = source,
-            scale = scale,
-            rotation = r2,
-            pivot = fieldPivot,
-            offsetX = centerOffsetX - 0.95f * bufferWidth,
-            offsetY = centerOffsetY - 0.70f * bufferHeight,
-        )
-        drawSource(
-            canvas = lowCanvas,
-            source = source,
-            scale = scale,
-            rotation = r3,
-            pivot = fieldPivot,
-            offsetX = centerOffsetX - 0.50f * bufferWidth,
-            offsetY = centerOffsetY + 0.70f * bufferHeight,
-            secondRotationPivotX = bufferWidth * 0.5f,
-            secondRotationPivotY = bufferHeight * 0.5f,
-        )
+        if (!canReuseBlurred) {
+            val working = requireNotNull(workingBitmap)
+            val lowCanvas = requireNotNull(workingCanvas)
+            working.eraseColor(0)
 
-        // Apply the dark scrim at 30%, then the light scrim at 10%.
-        lowCanvas.drawColor(0x4D000000)
-        lowCanvas.drawColor(0x1AFFFFFF)
-        blurWorkingBuffer(bufferWidth, bufferHeight)
+            if (cachedFilterSaturation != saturationScale || cachedFilterBrightness != brightnessScale) {
+                colorMatrix.reset()
+                colorMatrix.setSaturation(ARTWORK_BACKGROUND_SATURATION * saturationScale)
+                if (brightnessScale != 1f) {
+                    brightnessMatrix.setScale(brightnessScale, brightnessScale, brightnessScale, 1f)
+                    colorMatrix.postConcat(brightnessMatrix)
+                }
+                sourcePaint.colorFilter = ColorMatrixColorFilter(colorMatrix)
+                cachedFilterSaturation = saturationScale
+                cachedFilterBrightness = brightnessScale
+            }
+            sourcePaint.alpha = 255
 
-        outputMatrix.reset()
-        outputMatrix.setScale(downsampleScale, downsampleScale)
-        outputMatrix.preTranslate(
-            (-(bufferWidth - (bufferWidth / ARTWORK_BACKGROUND_BUFFER_OVERSCAN))) * 0.5f,
-            (-(bufferHeight - (bufferHeight / ARTWORK_BACKGROUND_BUFFER_OVERSCAN))) * 0.5f,
-        )
-        requireNotNull(outputShader).setLocalMatrix(outputMatrix)
+            val fieldSide = kotlin.math.round(
+                max(bufferWidth, bufferHeight) * ARTWORK_BACKGROUND_BUFFER_OVERSCAN
+            )
+            val scale = fieldSide / source.height.toFloat().coerceAtLeast(1f)
+            val centerOffsetX = (-(fieldSide - bufferWidth)) * 0.5f
+            val centerOffsetY = (-(fieldSide - bufferHeight)) * 0.5f
+            val fieldPivot = fieldSide * 0.5f
+
+            val r1 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_1_SECONDS, -1f)
+            val r2 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_2_SECONDS, 1f)
+            val r3 = rotation(motionTimeSeconds, ARTWORK_BACKGROUND_ROTATION_3_SECONDS, 1f)
+
+            drawSource(
+                canvas = lowCanvas,
+                source = source,
+                scale = scale,
+                rotation = r1,
+                pivot = fieldPivot,
+                offsetX = centerOffsetX,
+                offsetY = centerOffsetY,
+            )
+            drawSource(
+                canvas = lowCanvas,
+                source = source,
+                scale = scale,
+                rotation = r2,
+                pivot = fieldPivot,
+                offsetX = centerOffsetX - 0.95f * bufferWidth,
+                offsetY = centerOffsetY - 0.70f * bufferHeight,
+            )
+            drawSource(
+                canvas = lowCanvas,
+                source = source,
+                scale = scale,
+                rotation = r3,
+                pivot = fieldPivot,
+                offsetX = centerOffsetX - 0.50f * bufferWidth,
+                offsetY = centerOffsetY + 0.70f * bufferHeight,
+                secondRotationPivotX = bufferWidth * 0.5f,
+                secondRotationPivotY = bufferHeight * 0.5f,
+            )
+
+            // Apply the dark scrim at 30%, then the light scrim at 10%.
+            lowCanvas.drawColor(0x4D000000)
+            lowCanvas.drawColor(0x1AFFFFFF)
+            blurWorkingBuffer(bufferWidth, bufferHeight)
+
+            lastSourceId = sourceId
+            lastSourceGenId = sourceGenId
+            lastBufferWidth = bufferWidth
+            lastBufferHeight = bufferHeight
+            lastMotionTimeSeconds = motionTimeSeconds
+            lastRenderSaturation = saturationScale
+            lastRenderBrightness = brightnessScale
+            shaderMatrixDirty = true
+        }
+
+        if (shaderMatrixDirty) {
+            outputMatrix.reset()
+            outputMatrix.setScale(downsampleScale, downsampleScale)
+            outputMatrix.preTranslate(
+                (-(bufferWidth - (bufferWidth / ARTWORK_BACKGROUND_BUFFER_OVERSCAN))) * 0.5f,
+                (-(bufferHeight - (bufferHeight / ARTWORK_BACKGROUND_BUFFER_OVERSCAN))) * 0.5f,
+            )
+            requireNotNull(outputShader).setLocalMatrix(outputMatrix)
+            shaderMatrixDirty = false
+        }
         outputPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
         canvas.drawRect(0f, 0f, width, height, outputPaint)
     }
@@ -779,21 +825,23 @@ internal fun RawAlbumColorTransitionBackground(
                     targetCoverKey != currentCoverKey
             }
             ?.bitmap
-        if (currentTexture != null) {
+        val drawTimeSeconds = timeState.value
+        val targetFullyOpaque = targetTexture != null && (currentTexture == null || progress >= 0.999f)
+        if (currentTexture != null && !targetFullyOpaque) {
             drawAlbumColorScene(
                 renderer = currentRenderer,
                 texture = currentTexture,
-                timeSeconds = timeState.value,
+                timeSeconds = drawTimeSeconds,
                 saturationScale = saturation,
                 brightnessScale = brightness,
                 motionSpeed = motionSpeed,
             )
         }
-        if (targetTexture != null && (currentTexture == null || progress > 0f)) {
+        if (targetTexture != null && (currentTexture == null || progress > 0.001f)) {
             drawAlbumColorScene(
                 renderer = targetRenderer,
                 texture = targetTexture,
-                timeSeconds = timeState.value,
+                timeSeconds = drawTimeSeconds,
                 saturationScale = saturation,
                 brightnessScale = brightness,
                 motionSpeed = motionSpeed,

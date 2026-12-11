@@ -249,15 +249,19 @@ class MainActivity : ComponentActivity() {
     }
     private val realtimeSpectrumPipeline by lazy {
         com.rawsmusic.module.player.dsp.RealtimeSpectrumPipeline { spectrum ->
-            runOnUiThread {
-                if (visualizerUiRequested && activityForegroundForPower) {
-                    if (composeAudioVisualizerEnabled) {
-                        audioVisualizerHapticController.onSpectrum(
-                            spectrum = spectrum,
-                            enabled = composeAudioVisualizerHapticsEnabled,
-                        )
+            if (visualizerUiRequested && activityForegroundForPower) {
+                // 直接原子更新无锁频谱引用，由各频谱组件的 V-Sync 帧回调采样，
+                // 彻底避免每帧 runOnUiThread 排队延迟与 Compose Snapshot 顶层全树重组。
+                latestVisualizerSpectrum = spectrum
+                if (composeAudioVisualizerEnabled && composeAudioVisualizerHapticsEnabled) {
+                    runOnUiThread {
+                        if (visualizerUiRequested && activityForegroundForPower && composeAudioVisualizerEnabled) {
+                            audioVisualizerHapticController.onSpectrum(
+                                spectrum = spectrum,
+                                enabled = composeAudioVisualizerHapticsEnabled,
+                            )
+                        }
                     }
-                    visualizerSpectrum = spectrum
                 }
             }
         }
@@ -272,7 +276,7 @@ class MainActivity : ComponentActivity() {
             setEnabled = { composeAudioVisualizerEnabled = it },
             hasPermission = { audioPermissionHelper.isVisualizerPermissionGranted() },
             isPlaying = { playerController?.playState?.value == PlayState.PLAYING },
-            setSpectrum = { visualizerSpectrum = it },
+            setSpectrum = { latestVisualizerSpectrum = it },
         )
     }
     private val libraryMetadataCoordinator by lazy {
@@ -2951,9 +2955,14 @@ class MainActivity : ComponentActivity() {
     private val miniPlayerIsPlaying get() = miniPlayerCoordinator.isPlaying
     private val miniPlayerProgress get() = miniPlayerCoordinator.progress
     private val miniPlayerCoverPath get() = miniPlayerCoordinator.coverPath
-    private var visualizerSpectrum by mutableStateOf(
+    @Volatile
+    private var latestVisualizerSpectrum: FloatArray =
         FloatArray(com.rawsmusic.module.player.dsp.NativeStereoSpectrumAnalyzer.OUTPUT_SIZE)
-    )
+    private val liveVisualizerSpectrumState: androidx.compose.runtime.State<FloatArray> =
+        object : androidx.compose.runtime.State<FloatArray> {
+            override val value: FloatArray
+                get() = latestVisualizerSpectrum
+        }
     private var playerAlbumSongs by mutableStateOf<List<AudioFile>>(emptyList())
     private var playerAlbumCoverPath by mutableStateOf<String?>(null)
     private val overlayCoordinator by lazy {
@@ -3484,24 +3493,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     null
                 }
-                val localStandardAudioSpectrumState = if (
-                    !composeImmersiveEnabled &&
-                    (controllerVisualScene == PlayerSceneController.Scene.PLAYER ||
-                        controllerVisualScene == PlayerSceneController.Scene.LYRIC)
-                ) {
-                    remember {
-                        androidx.compose.runtime.derivedStateOf { visualizerSpectrum }
-                    }
-                } else {
-                    null
-                }
-                val playerAudioSpectrum = if (
-                    prewarmStandardPlayerSurface || localStandardAudioSpectrumState != null
-                ) {
-                    remember { FloatArray(0) }
-                } else {
-                    visualizerSpectrum
-                }
+                val localStandardAudioSpectrumState = liveVisualizerSpectrumState
+                val playerAudioSpectrum = remember { FloatArray(0) }
                 val isPlayerReturningToMain =
                     playerSceneController.composeIsTransitioning &&
                         (

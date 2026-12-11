@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.rawsmusic.module.data.prefs.AppPreferences
 import kotlin.math.exp
 import kotlin.math.max
@@ -90,6 +92,87 @@ internal class BarsWithPeaksMotion(private val capacity: Int = 128) {
     }
 }
 
+private data class AuroraVisualizerConfig(
+    val barAlpha: Float,
+    val peakDecayEnabled: Boolean,
+    val primaryColor: Color,
+    val secondaryColor: Color,
+    val peakColor: Color,
+)
+
+private fun readAuroraVisualizerConfig(): AuroraVisualizerConfig {
+    val barAlpha = AppPreferences.UI.Visualizer.barAlpha.coerceIn(0.1f, 1f)
+    val singleColor = AppPreferences.UI.Visualizer.singleColor
+    val customColor = AppPreferences.UI.Visualizer.customColorArgb
+    val customColor2 = AppPreferences.UI.Visualizer.customColor2Argb
+    val peakDecayEnabled = AppPreferences.UI.Visualizer.peakDecayEnabled
+    val colorScheme = VisualizerColorScheme.fromId(AppPreferences.UI.Visualizer.colorSchemeId)
+    val (primaryColor, secondaryColor, peakColor) = colorScheme.resolveColors(
+        isSingleColor = singleColor,
+        customColorArgb = customColor,
+        customColor2Argb = customColor2,
+    )
+    return AuroraVisualizerConfig(
+        barAlpha = barAlpha,
+        peakDecayEnabled = peakDecayEnabled,
+        primaryColor = primaryColor,
+        secondaryColor = secondaryColor,
+        peakColor = peakColor,
+    )
+}
+
+private class AuroraDrawCache(count: Int) {
+    val path = Path()
+    val fillPath = Path()
+    val pointX = FloatArray(count)
+    val pointY = FloatArray(count)
+
+    private var cachedHeight = Float.NaN
+    private var cachedConfig: AuroraVisualizerConfig? = null
+    private var cachedDensity = Float.NaN
+
+    var fillBrush: Brush? = null
+        private set
+    var strokeBrush: Brush? = null
+        private set
+    var strokeStyle: Stroke? = null
+        private set
+    var peakDrawColor: Color = Color.White
+        private set
+
+    fun ensure(totalH: Float, density: Float, config: AuroraVisualizerConfig) {
+        if (cachedHeight != totalH || cachedConfig != config) {
+            val effectiveAlpha = config.barAlpha
+            fillBrush = Brush.verticalGradient(
+                colors = listOf(
+                    config.secondaryColor.copy(alpha = 0.50f * effectiveAlpha),
+                    config.primaryColor.copy(alpha = 0.20f * effectiveAlpha),
+                    Color.Transparent,
+                ),
+                startY = 0f,
+                endY = totalH,
+            )
+            strokeBrush = Brush.horizontalGradient(
+                colors = listOf(
+                    config.primaryColor.copy(alpha = effectiveAlpha),
+                    config.peakColor.copy(alpha = effectiveAlpha),
+                    config.secondaryColor.copy(alpha = effectiveAlpha),
+                ),
+            )
+            peakDrawColor = config.peakColor.copy(alpha = effectiveAlpha)
+            cachedHeight = totalH
+            cachedConfig = config
+        }
+        if (cachedDensity != density || strokeStyle == null) {
+            strokeStyle = Stroke(
+                width = 2.6f * density,
+                cap = StrokeCap.Round,
+            )
+            cachedDensity = density
+        }
+    }
+}
+
 /**
  * 形态 7：平滑极光山脉波形 (AuroraMountain)。
  * 基于三次贝塞尔平滑流光曲线拟合 + 底部渐变填充 + 峰值星点。
@@ -102,7 +185,7 @@ fun AuroraMountainSpectrumOverlay(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (visible) 240 else 170,
@@ -112,14 +195,44 @@ fun AuroraMountainSpectrumOverlay(
     )
     val motion = remember { DisplaySpectrumMotion() }
     val barsMotion = remember { BarsWithPeaksMotion(64) }
+    val count = 48
+    val drawCache = remember { AuroraDrawCache(count) }
 
-    if (reveal <= 0.001f && !visible && !motion.hasVisibleEnergy() && !barsMotion.hasMotion()) {
+    val context = LocalContext.current
+    var config by remember { mutableStateOf(readAuroraVisualizerConfig()) }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == "com.rawsmusic.action.AUDIO_VISUALIZER_SETTING_CHANGED") {
+                    config = readAuroraVisualizerConfig()
+                }
+            }
+        }
+        val filter = android.content.IntentFilter("com.rawsmusic.action.AUDIO_VISUALIZER_SETTING_CHANGED")
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose {
+            context.unregisterReceiver(receiver)
+        }
+    }
+
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy() || barsMotion.hasMotion()
+        }
+    }
+    if (!shouldMount) {
         return
     }
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Canvas(
         modifier = modifier
-            .graphicsLayer { alpha = reveal }
+            .graphicsLayer { alpha = revealState.value }
             .audioVisualizerFrame(
                 motion = motion,
                 spectrum = spectrum,
@@ -131,22 +244,8 @@ fun AuroraMountainSpectrumOverlay(
     ) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
 
-        val barAlpha = AppPreferences.UI.Visualizer.barAlpha
-        val singleColor = AppPreferences.UI.Visualizer.singleColor
-        val customColor = AppPreferences.UI.Visualizer.customColorArgb
-        val customColor2 = AppPreferences.UI.Visualizer.customColor2Argb
-        val peakDecayEnabled = AppPreferences.UI.Visualizer.peakDecayEnabled
-        val colorScheme = VisualizerColorScheme.fromId(AppPreferences.UI.Visualizer.colorSchemeId)
-
-        val (primaryColor, secondaryColor, peakColor) = colorScheme.resolveColors(
-            isSingleColor = singleColor,
-            customColorArgb = customColor,
-            customColor2Argb = customColor2,
-        )
-
         val totalW = size.width
         val totalH = size.height
-        val count = 48
 
         barsMotion.advance(
             timeSeconds = motion.animationTimeSeconds,
@@ -155,75 +254,74 @@ fun AuroraMountainSpectrumOverlay(
             playing = isPlaying,
         )
 
-        if (count < 2) return@Canvas
+        val currentConfig = config
+        drawCache.ensure(totalH = totalH, density = density, config = currentConfig)
 
         val stepX = totalW / (count - 1)
-        val path = Path()
-        val fillPath = Path()
-
-        val points = Array(count) { i ->
+        val topPaddingPx = 8f * density
+        val usableH = totalH - topPaddingPx
+        val pointX = drawCache.pointX
+        val pointY = drawCache.pointY
+        for (i in 0 until count) {
             val mag = barsMotion.displayBars[i]
-            val y = totalH - (mag * (totalH - 8.dp.toPx())).coerceAtLeast(3f)
-            Offset(i * stepX, y)
+            pointX[i] = i * stepX
+            pointY[i] = totalH - (mag * usableH).coerceAtLeast(3f)
         }
 
-        path.moveTo(points[0].x, points[0].y)
+        val path = drawCache.path
+        val fillPath = drawCache.fillPath
+        path.reset()
+        fillPath.reset()
+
+        path.moveTo(pointX[0], pointY[0])
         fillPath.moveTo(0f, totalH)
-        fillPath.lineTo(points[0].x, points[0].y)
+        fillPath.lineTo(pointX[0], pointY[0])
 
         for (i in 0 until count - 1) {
-            val p0 = points[i]
-            val p1 = points[i + 1]
-            val cx = (p0.x + p1.x) / 2f
-            path.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
-            fillPath.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+            val x0 = pointX[i]
+            val y0 = pointY[i]
+            val x1 = pointX[i + 1]
+            val y1 = pointY[i + 1]
+            val cx = (x0 + x1) * 0.5f
+            path.cubicTo(cx, y0, cx, y1, x1, y1)
+            fillPath.cubicTo(cx, y0, cx, y1, x1, y1)
         }
 
         fillPath.lineTo(totalW, totalH)
         fillPath.close()
 
-        val effectiveAlpha = barAlpha.coerceIn(0.1f, 1f)
-
         // 1. 底部半透明垂直渐变填充
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    secondaryColor.copy(alpha = 0.50f * effectiveAlpha),
-                    primaryColor.copy(alpha = 0.20f * effectiveAlpha),
-                    Color.Transparent,
-                ),
-                startY = 0f,
-                endY = totalH,
-            ),
-        )
+        drawCache.fillBrush?.let { brush ->
+            drawPath(
+                path = fillPath,
+                brush = brush,
+            )
+        }
 
         // 2. 顶部平滑流光描边光带
-        drawPath(
-            path = path,
-            brush = Brush.horizontalGradient(
-                colors = listOf(
-                    primaryColor.copy(alpha = effectiveAlpha),
-                    peakColor.copy(alpha = effectiveAlpha),
-                    secondaryColor.copy(alpha = effectiveAlpha),
-                ),
-            ),
-            style = Stroke(
-                width = 2.6.dp.toPx(),
-                cap = StrokeCap.Round,
-            ),
-        )
+        val strokeBrush = drawCache.strokeBrush
+        val strokeStyle = drawCache.strokeStyle
+        if (strokeBrush != null && strokeStyle != null) {
+            drawPath(
+                path = path,
+                brush = strokeBrush,
+                style = strokeStyle,
+            )
+        }
 
         // 3. 极值浮标星点 (Peak Points)
-        if (peakDecayEnabled) {
+        if (currentConfig.peakDecayEnabled) {
+            val peakOffsetPx = 4f * density
+            val peakRadiusPx = 2.0f * density
+            val peakColor = drawCache.peakDrawColor
             for (i in 0 until count step 2) {
                 val peak = barsMotion.displayPeaks[i]
                 if (peak > 0.05f) {
-                    val peakY = (totalH - (peak * (totalH - 8.dp.toPx())) - 4.dp.toPx()).coerceAtLeast(2f)
+                    val peakY = (totalH - (peak * usableH) - peakOffsetPx).coerceAtLeast(2f)
                     drawCircle(
-                        color = peakColor.copy(alpha = effectiveAlpha),
-                        radius = 2.0.dp.toPx(),
-                        center = Offset(points[i].x, peakY),
+                        color = peakColor,
+                        radius = peakRadiusPx,
+                        center = Offset(pointX[i], peakY),
                     )
                 }
             }

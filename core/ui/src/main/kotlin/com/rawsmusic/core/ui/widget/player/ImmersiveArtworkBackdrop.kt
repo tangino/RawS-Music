@@ -19,7 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -79,7 +79,7 @@ internal fun ImmersiveBackdrop(
         }
     }
     val density = LocalDensity.current
-    val clearArtworkPresence by animateFloatAsState(
+    val clearArtworkPresenceState = animateFloatAsState(
         targetValue = if (clearArtworkVisible) 1f else 0f,
         animationSpec = tween(
             durationMillis = 520,
@@ -122,6 +122,7 @@ internal fun ImmersiveBackdrop(
                     .graphicsLayer {
                         val livePage = pageProgressState?.value ?: pageProgress
                         val playerProgress = (1f - abs(livePage - 1f)).coerceIn(0f, 1f)
+                        val clearArtworkPresence = clearArtworkPresenceState.value
                         val hiddenFraction = 1f - clearArtworkPresence
                         // During the MAIN <-> PLAYER morph a single retained bitmap actor owns
                         // the moving clear artwork. Keep the actual lane mounted and prepared,
@@ -236,69 +237,98 @@ private fun Modifier.immersiveArtworkEdgeFeather(
     .graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
     }
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
+        val trailingWidth = if (trailingFadePx > 0f) trailingFadePx.coerceAtMost(size.width) else 0f
+        val trailingBrush = if (trailingWidth > 0f) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.White),
+                startX = size.width - trailingWidth,
+                endX = size.width
+            )
+        } else null
+        val trailingTopLeft = Offset(size.width - trailingWidth, 0f)
+        val trailingSize = Size(trailingWidth, size.height)
 
-        if (trailingFadePx > 0f) {
-            val width = trailingFadePx.coerceAtMost(size.width)
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color.White),
-                    startX = size.width - width,
-                    endX = size.width
-                ),
-                topLeft = Offset(size.width - width, 0f),
-                size = Size(width, size.height),
-                blendMode = BlendMode.DstOut
+        val topHeight = if (topFadePx > 0f) topFadePx.coerceAtMost(size.height) else 0f
+        val topBrush = if (topHeight > 0f) {
+            Brush.verticalGradient(
+                colors = listOf(Color.White, Color.Transparent),
+                startY = 0f,
+                endY = topFadePx
             )
-        }
+        } else null
+        val topSize = Size(size.width, topHeight)
 
-        if (topFadePx > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White, Color.Transparent),
-                    startY = 0f,
-                    endY = topFadePx
-                ),
-                size = Size(size.width, topFadePx.coerceAtMost(size.height)),
-                blendMode = BlendMode.DstOut
+        val sideWidth = if (sideFadePx > 0f) sideFadePx.coerceAtMost(size.width * 0.12f) else 0f
+        val leftBrush = if (sideWidth > 0f) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.White, Color.Transparent),
+                startX = 0f,
+                endX = sideWidth
             )
-        }
+        } else null
+        val rightBrush = if (sideWidth > 0f) {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.White),
+                startX = size.width - sideWidth,
+                endX = size.width
+            )
+        } else null
+        val sideSize = Size(sideWidth, size.height)
+        val rightTopLeft = Offset(size.width - sideWidth, 0f)
 
-        if (sideFadePx > 0f) {
-            val width = sideFadePx.coerceAtMost(size.width * 0.12f)
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.White, Color.Transparent),
-                    startX = 0f,
-                    endX = width
-                ),
-                size = Size(width, size.height),
-                blendMode = BlendMode.DstOut
+        val bottomHeight = if (bottomFadePx > 0f) bottomFadePx.coerceAtMost(size.height) else 0f
+        val bottomBrush = if (bottomHeight > 0f) {
+            Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.White),
+                startY = size.height - bottomHeight,
+                endY = size.height
             )
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color.White),
-                    startX = size.width - width,
-                    endX = size.width
-                ),
-                topLeft = Offset(size.width - width, 0f),
-                size = Size(width, size.height),
-                blendMode = BlendMode.DstOut
-            )
-        }
+        } else null
+        val bottomTopLeft = Offset(0f, size.height - bottomHeight)
+        val bottomSize = Size(size.width, bottomHeight)
 
-        if (bottomFadePx > 0f) {
-            val height = bottomFadePx.coerceAtMost(size.height)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.White),
-                    startY = size.height - height,
-                    endY = size.height
-                ),
-                topLeft = Offset(0f, size.height - height),
-                size = Size(size.width, height),
-                blendMode = BlendMode.DstOut
-            )
+        onDrawWithContent {
+            drawContent()
+
+            if (trailingBrush != null) {
+                drawRect(
+                    brush = trailingBrush,
+                    topLeft = trailingTopLeft,
+                    size = trailingSize,
+                    blendMode = BlendMode.DstOut
+                )
+            }
+
+            if (topBrush != null) {
+                drawRect(
+                    brush = topBrush,
+                    size = topSize,
+                    blendMode = BlendMode.DstOut
+                )
+            }
+
+            if (leftBrush != null && rightBrush != null) {
+                drawRect(
+                    brush = leftBrush,
+                    size = sideSize,
+                    blendMode = BlendMode.DstOut
+                )
+                drawRect(
+                    brush = rightBrush,
+                    topLeft = rightTopLeft,
+                    size = sideSize,
+                    blendMode = BlendMode.DstOut
+                )
+            }
+
+            if (bottomBrush != null) {
+                drawRect(
+                    brush = bottomBrush,
+                    topLeft = bottomTopLeft,
+                    size = bottomSize,
+                    blendMode = BlendMode.DstOut
+                )
+            }
         }
     }

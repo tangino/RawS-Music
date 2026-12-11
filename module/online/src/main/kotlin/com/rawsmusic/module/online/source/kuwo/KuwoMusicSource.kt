@@ -7,12 +7,17 @@ import com.rawsmusic.module.online.model.OnlinePlaylistTag
 import com.rawsmusic.module.online.model.OnlineSongItem
 import com.rawsmusic.module.online.source.OnlinePlatformSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -79,10 +84,66 @@ class KuwoMusicSource(
         return trimmed
     }
 
+    /**
+     * 安全升级酷我短路径封面尺寸：仅替换路径最开头的尺寸目录（如 70/、120/），
+     * 避免 replace("70/", "500/") 误把子目录名 s4s70/、170/ 等替换成 s4s500/ 导致 404。
+     */
+    internal fun formatKuwoShortCover(shortPath: String, baseUrl: String): String {
+        val trimmed = shortPath.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("//")) {
+            return formatKuwoImg(trimmed)
+        }
+        val normalized = trimmed.trimStart('/')
+        val upgraded = KUWO_LEADING_SIZE_REGEX.replaceFirst(normalized, "500/")
+        return "${baseUrl.trimEnd('/')}/$upgraded"
+    }
+
     @Volatile
     private var dynamicTags: List<OnlinePlaylistTag>? = null
 
+    private val ridCoverCache = ConcurrentHashMap<String, String>()
+
+    /**
+     * 通过酷我官方单曲封面接口按 rid 补齐搜索结果中缺失的封面（size=0 返回清晰原图）。
+     */
+    private suspend fun fetchKuwoRidCover(rid: String): String {
+        val cleanRid = rid.trim()
+        if (cleanRid.isEmpty()) return ""
+        ridCoverCache[cleanRid]?.let { return it }
+        val resolved = withTimeoutOrNull(2500L) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val url = "http://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=url&size=0&rid=$cleanRid"
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", userAgent)
+                        .get()
+                        .build()
+                    client.newCall(request).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use ""
+                        val body = resp.body?.string()?.trim().orEmpty()
+                        if (body.startsWith("http://") || body.startsWith("https://")) {
+                            formatKuwoImg(body)
+                        } else {
+                            ""
+                        }
+                    }
+                }.getOrDefault("")
+            }
+        }.orEmpty()
+        if (resolved.isNotEmpty()) {
+            if (ridCoverCache.size > 1000) {
+                ridCoverCache.clear()
+            }
+            ridCoverCache[cleanRid] = resolved
+        }
+        return resolved
+    }
+
     companion object {
+        private val KUWO_LEADING_SIZE_REGEX = Regex("^(?:70|120)/")
+
         /**
          * 酷我音乐官方真实分类 ID 预设（与官方 getTagPlayList id 严格对应）
          */
@@ -461,9 +522,7 @@ class KuwoMusicSource(
                 if (pic.isEmpty() || !pic.startsWith("http")) {
                     val albumShort = obj.optString("web_albumpic_short").ifEmpty { obj.optString("albumpic") }
                     if (albumShort.isNotEmpty()) {
-                        val formatted = albumShort.replace("120/", "500/").replace("70/", "500/")
-                        pic = if (formatted.startsWith("/")) "https://img1.kuwo.cn/star/albumcover$formatted"
-                              else "https://img1.kuwo.cn/star/albumcover/$formatted"
+                        pic = formatKuwoShortCover(albumShort, "https://img1.kuwo.cn/star/albumcover")
                     }
                 }
                 // 3. 解析短路径歌手头像 web_artistpic_short / web_artistpic / artistpic
@@ -472,9 +531,14 @@ class KuwoMusicSource(
                         obj.optString("web_artistpic").ifEmpty { obj.optString("artistpic") }
                     }
                     if (artistShort.isNotEmpty()) {
-                        val formatted = artistShort.replace("120/", "500/").replace("70/", "500/")
-                        pic = if (formatted.startsWith("/")) "https://img1.kuwo.cn/star/starheads$formatted"
-                              else "https://img1.kuwo.cn/star/starheads/$formatted"
+                        pic = formatKuwoShortCover(artistShort, "https://img1.kuwo.cn/star/starheads")
+                    }
+                }
+                // 4. 若仍为空，回退 MV 封面
+                if (pic.isEmpty() || !pic.startsWith("http")) {
+                    val mvPic = obj.optString("hts_MVPIC")
+                    if (mvPic.startsWith("http")) {
+                        pic = formatKuwoImg(mvPic)
                     }
                 }
 
@@ -494,6 +558,20 @@ class KuwoMusicSource(
                             isVip = parseKuwoIsVip(obj)
                         )
                     )
+                }
+            }
+            // 对搜索结果中依然缺失封面的歌曲（如无专辑信息的 DJ 版单曲），并发按 rid 补齐官方单曲封面
+            val missingIndices = songs.indices.filter { songs[it].coverUrl.isNullOrBlank() }
+            if (missingIndices.isNotEmpty()) {
+                val resolvedCovers = coroutineScope {
+                    missingIndices.map { idx ->
+                        async { idx to fetchKuwoRidCover(songs[idx].id) }
+                    }.awaitAll()
+                }
+                for ((idx, resolvedUrl) in resolvedCovers) {
+                    if (resolvedUrl.isNotEmpty()) {
+                        songs[idx] = songs[idx].copy(coverUrl = resolvedUrl)
+                    }
                 }
             }
             songs
@@ -627,9 +705,7 @@ class KuwoMusicSource(
         val artistName = root.optString("artist").ifEmpty { root.optString("artist_name") }
         var cover = root.optString("pic").ifEmpty { root.optString("albumpic") }
         if (cover.isNotEmpty() && !cover.startsWith("http")) {
-            val formatted = cover.replace("120/", "500/")
-            cover = if (formatted.startsWith("/")) "https://img1.kuwo.cn/star/albumcover$formatted"
-                    else "https://img1.kuwo.cn/star/albumcover/$formatted"
+            cover = formatKuwoShortCover(cover, "https://img1.kuwo.cn/star/albumcover")
         }
         val pubTime = root.optString("pub").ifEmpty { root.optString("publish_time") }
         val info = root.optString("info").ifEmpty { root.optString("intro") }
@@ -650,9 +726,7 @@ class KuwoMusicSource(
             if (pic.isEmpty() || !pic.startsWith("http")) {
                 val albumShort = obj.optString("web_albumpic_short").ifEmpty { obj.optString("albumpic") }
                 if (albumShort.isNotEmpty()) {
-                    val formatted = albumShort.replace("120/", "500/").replace("70/", "500/")
-                    pic = if (formatted.startsWith("/")) "https://img1.kuwo.cn/star/albumcover$formatted"
-                          else "https://img1.kuwo.cn/star/albumcover/$formatted"
+                    pic = formatKuwoShortCover(albumShort, "https://img1.kuwo.cn/star/albumcover")
                 } else {
                     pic = cover
                 }

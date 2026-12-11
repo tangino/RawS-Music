@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -129,10 +130,29 @@ fun DynamicCoverBackground(
     val dim = state.backgroundDimAmount
     val blurredStyle = state.blurredCoverStyleEnabled
 
+    val clipPathObj = remember { Path() }
+    val srcRect = remember { android.graphics.Rect() }
+    val dstRect = remember { android.graphics.RectF() }
+    val bitmapPaint = remember {
+        android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+        )
+    }
+    val saturatedColorFilter = remember {
+        val cm = android.graphics.ColorMatrix().apply { setSaturation(2.5f) }
+        android.graphics.ColorMatrixColorFilter(cm)
+    }
+    val defaultScrimBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(Color.Black.copy(alpha = 0.22f), Color.Black.copy(alpha = 0.55f))
+        )
+    }
+
     Canvas(modifier.fillMaxSize()) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         val clip = if (corner > 0f) {
-            Path().apply {
+            clipPathObj.apply {
+                reset()
                 addRoundRect(
                     RoundRect(
                         rect = Rect(0f, 0f, size.width, size.height),
@@ -155,20 +175,15 @@ fun DynamicCoverBackground(
                 val cropH = (bitmap.height * 0.6f).roundToInt().coerceAtLeast(1)
                 val cropX = (bitmap.width - cropW) / 2
                 val cropY = (bitmap.height - cropH) / 2
-                val src = android.graphics.Rect(cropX, cropY, cropX + cropW, cropY + cropH)
+                srcRect.set(cropX, cropY, cropX + cropW, cropY + cropH)
+                dstRect.set(0f, 0f, size.width, size.height)
+                bitmapPaint.colorFilter = if (blurredStyle) saturatedColorFilter else null
                 drawIntoCanvas { canvas ->
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
-                        if (blurredStyle) {
-                            val cm = android.graphics.ColorMatrix()
-                            cm.setSaturation(2.5f)
-                            colorFilter = android.graphics.ColorMatrixColorFilter(cm)
-                        }
-                    }
                     canvas.nativeCanvas.drawBitmap(
                         bitmap,
-                        src,
-                        android.graphics.RectF(0f, 0f, size.width, size.height),
-                        paint
+                        srcRect,
+                        dstRect,
+                        bitmapPaint
                     )
                 }
                 if (blurredStyle) {
@@ -176,9 +191,7 @@ fun DynamicCoverBackground(
                     drawRect(Color.White.copy(alpha = 0.08f), topLeft = Offset.Zero, size = size)
                 } else {
                     drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.22f), Color.Black.copy(alpha = 0.55f))
-                        ),
+                        brush = defaultScrimBrush,
                         topLeft = Offset.Zero,
                         size = size
                     )

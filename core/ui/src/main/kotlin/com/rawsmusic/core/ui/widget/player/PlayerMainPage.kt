@@ -1305,7 +1305,6 @@ private fun AlbumArtCard(
     onArtworkLocalBoundsChanged: (Rect?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val resolvedAudioSpectrum = audioSpectrumState?.value ?: audioSpectrum
     val surfaceFrameActive = com.rawsmusic.core.ui.scene.LocalUiFrameAnimationActive.current
     val visualizerRenderEnabled = audioVisualizerEnabled && surfaceFrameActive
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1802,7 +1801,8 @@ private fun AlbumArtCard(
                 )
             }
             AlbumArtworkSpectrumOverlay(
-                spectrum = resolvedAudioSpectrum,
+                spectrum = audioSpectrum,
+                spectrumState = audioSpectrumState,
                 visible = behindVisible,
                 isPlaying = isPlaying,
                 layer = AudioVisualizerLayer.BehindArtwork,
@@ -1851,7 +1851,8 @@ private fun AlbumArtCard(
                 )
             }
             AlbumArtworkSpectrumOverlay(
-                spectrum = resolvedAudioSpectrum,
+                spectrum = audioSpectrum,
+                spectrumState = audioSpectrumState,
                 visible = foregroundVisible,
                 isPlaying = isPlaying,
                 layer = AudioVisualizerLayer.Foreground,

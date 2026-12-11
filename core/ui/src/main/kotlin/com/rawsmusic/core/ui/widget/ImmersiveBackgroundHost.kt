@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -103,6 +104,17 @@ fun ImmersiveBackground(
     val isDarkMode = state.isDarkMode
     val dominantColor = state.dominantColor
 
+    val paint = remember {
+        android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+        )
+    }
+    val topSrc = remember { android.graphics.Rect() }
+    val fullSrc = remember { android.graphics.Rect() }
+    val fullCropSrc = remember { android.graphics.Rect() }
+    val topDst = remember { android.graphics.RectF() }
+    val fullDst = remember { android.graphics.RectF() }
+
     Canvas(modifier.fillMaxSize()) {
         if (!shouldDraw || bitmap.isRecycled || size.width <= 0f || size.height <= 0f) {
             return@Canvas
@@ -116,9 +128,11 @@ fun ImmersiveBackground(
         val blurStartY = splitY - h * 0.1f
         val bmpRatio = bitmap.width.toFloat() / bitmap.height.toFloat()
         val isSquare = abs(bmpRatio - 1f) < 0.15f
-        val topSrc = calculateImmersiveCropRect(bitmap, w, splitY)
-        val fullSrc = android.graphics.Rect(0, 0, bitmap.width, bitmap.height)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        calculateImmersiveCropRect(bitmap, w, splitY, topSrc)
+        calculateImmersiveCropRect(bitmap, w, h, fullCropSrc)
+        fullSrc.set(0, 0, bitmap.width, bitmap.height)
+        topDst.set(0f, 0f, w, splitY)
+        fullDst.set(0f, 0f, w, h)
 
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -126,25 +140,25 @@ fun ImmersiveBackground(
                 native.save()
                 native.clipRect(0f, 0f, w, splitY)
                 paint.alpha = (coverAlpha * 255f).toInt().coerceIn(0, 255)
-                native.drawBitmap(bitmap, fullSrc, android.graphics.RectF(0f, 0f, w, splitY), paint)
+                native.drawBitmap(bitmap, fullSrc, topDst, paint)
                 native.restore()
             }
 
             native.save()
             native.clipRect(0f, 0f, w, splitY)
             paint.alpha = (coverAlpha * 255f).toInt().coerceIn(0, 255)
-            native.drawBitmap(bitmap, topSrc, android.graphics.RectF(0f, 0f, w, splitY), paint)
+            native.drawBitmap(bitmap, topSrc, topDst, paint)
             native.restore()
 
             native.save()
             native.clipRect(0f, splitY, w, h)
             native.scale(1f, -1f, w / 2f, splitY)
             paint.alpha = 255
-            native.drawBitmap(bitmap, topSrc, android.graphics.RectF(0f, 0f, w, splitY), paint)
+            native.drawBitmap(bitmap, topSrc, topDst, paint)
             native.restore()
 
             paint.alpha = 130
-            native.drawBitmap(bitmap, calculateImmersiveCropRect(bitmap, w, h), android.graphics.RectF(0f, 0f, w, h), paint)
+            native.drawBitmap(bitmap, fullCropSrc, fullDst, paint)
             paint.alpha = 255
         }
 
@@ -171,11 +185,17 @@ fun ImmersiveBackground(
     }
 }
 
-private fun calculateImmersiveCropRect(bitmap: Bitmap, destW: Float, destH: Float): android.graphics.Rect {
+private fun calculateImmersiveCropRect(
+    bitmap: Bitmap,
+    destW: Float,
+    destH: Float,
+    out: android.graphics.Rect
+) {
     val bmpW = bitmap.width.toFloat()
     val bmpH = bitmap.height.toFloat()
     if (bmpW <= 0f || bmpH <= 0f || destW <= 0f || destH <= 0f) {
-        return android.graphics.Rect(0, 0, bitmap.width, bitmap.height)
+        out.set(0, 0, bitmap.width, bitmap.height)
+        return
     }
     val bmpRatio = bmpW / bmpH
     val isSquare = abs(bmpRatio - 1f) < 0.15f
@@ -188,5 +208,5 @@ private fun calculateImmersiveCropRect(bitmap: Bitmap, destW: Float, destH: Floa
     val cropTop = (top / scale).toInt().coerceIn(0, bitmap.height)
     val cropRight = ((left + destW) / scale).toInt().coerceIn(cropLeft, bitmap.width)
     val cropBottom = ((top + destH) / scale).toInt().coerceIn(cropTop, bitmap.height)
-    return android.graphics.Rect(cropLeft, cropTop, cropRight, cropBottom)
+    out.set(cropLeft, cropTop, cropRight, cropBottom)
 }

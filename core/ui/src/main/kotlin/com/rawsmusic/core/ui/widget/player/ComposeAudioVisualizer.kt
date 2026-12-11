@@ -1,5 +1,10 @@
 package com.rawsmusic.core.ui.widget.player
 
+import android.graphics.LinearGradient
+import android.graphics.Paint as AndroidPaint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Shader
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -8,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -22,6 +28,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DrawModifierNode
@@ -95,6 +102,7 @@ internal class DisplaySpectrumMotion {
     val levels = FloatArray(MONO_BAND_COUNT)
     var animationTimeSeconds: Float = 0f
 
+    private val velocities = FloatArray(MONO_BAND_COUNT)
     private val targets = FloatArray(MONO_BAND_COUNT)
     private val spatialScratch = FloatArray(MONO_BAND_COUNT)
 
@@ -105,28 +113,63 @@ internal class DisplaySpectrumMotion {
             // Keep the display stable between adjacent logarithmic bins without hiding attacks.
             val previous = if (index > 0 && index - 1 < count) source[index - 1].coerceIn(0f, 1f) else raw
             val next = if (index + 1 < count) source[index + 1].coerceIn(0f, 1f) else raw
-            spatialScratch[index] = (raw * 0.78f + previous * 0.11f + next * 0.11f)
+            spatialScratch[index] = (raw * 0.72f + previous * 0.14f + next * 0.14f)
                 .coerceIn(0f, 1f)
         }
         spatialScratch.copyInto(targets)
     }
 
+    /**
+     * Critically damped second-order spring (exact analytical solution).
+     *
+     * Unlike first-order exponential tracking (which jumps ~40-65% on the first frame and creates
+     * sharp velocity discontinuities at peaks that look choppy/low-FPS), a critically damped spring
+     * keeps C1 velocity continuity across peaks and valleys with zero overshoot and identical
+     * trajectories at 60/90/120 Hz.
+     */
     fun advance(deltaSeconds: Float, playing: Boolean) {
         val dt = deltaSeconds.coerceIn(1f / 240f, 1f / 20f)
         animationTimeSeconds = (animationTimeSeconds + dt) % 4096f
-        val attack = 1f - exp((-dt * 62f).toDouble()).toFloat()
-        val releaseRate = if (playing) 28f else 8f
-        val release = 1f - exp((-dt * releaseRate).toDouble()).toFloat()
+
+        val omegaAttack = 42f
+        val omegaRelease = if (playing) 17f else 9f
+        val expAttack = exp((-omegaAttack * dt).toDouble()).toFloat()
+        val expRelease = exp((-omegaRelease * dt).toDouble()).toFloat()
 
         for (index in levels.indices) {
             val target = targets[index]
             val level = levels[index]
-            val response = if (target > level) attack else release
-            levels[index] = (level + (target - level) * response).coerceIn(0f, 1f)
+            val velocity = velocities[index]
+            val rising = target > level
+            val omega = if (rising) omegaAttack else omegaRelease
+            val decay = if (rising) expAttack else expRelease
+
+            val disp = level - target
+            val temp = velocity + omega * disp
+            var nextLevel = target + (disp + temp * dt) * decay
+            var nextVelocity = (velocity - temp * omega * dt) * decay
+
+            if (nextLevel <= 0.0005f && target <= 0.0005f) {
+                nextLevel = 0f
+                nextVelocity = 0f
+            } else if (nextLevel < 0f) {
+                nextLevel = 0f
+                nextVelocity = 0f
+            } else if (nextLevel > 1f) {
+                nextLevel = 1f
+                nextVelocity = 0f
+            }
+            levels[index] = nextLevel
+            velocities[index] = nextVelocity
         }
     }
 
-    fun hasVisibleEnergy(): Boolean = levels.any { it > 0.002f }
+    fun hasVisibleEnergy(): Boolean {
+        for (index in levels.indices) {
+            if (levels[index] > 0.002f || abs(velocities[index]) > 0.005f) return true
+        }
+        return false
+    }
 }
 
 private class ParticleFieldLayout {
@@ -573,6 +616,106 @@ enum class AudioVisualizerLayer {
     Foreground
 }
 
+private class SpectrumBarDrawCache {
+    val haloPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    val corePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    val axisPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        strokeCap = AndroidPaint.Cap.ROUND
+    }
+    val sourceStart = IntArray(MONO_BAND_COUNT)
+    val sourceEnd = IntArray(MONO_BAND_COUNT)
+    val barHalfHeight = FloatArray(MONO_BAND_COUNT)
+    val barHasHalo = BooleanArray(MONO_BAND_COUNT)
+
+    private var cachedBarCount = -1
+    private var cachedAxisY = Float.NaN
+    private var cachedMaxHalfHeight = Float.NaN
+    private var cachedTotalAlpha = Float.NaN
+
+    fun ensureBandMapping(barCount: Int) {
+        if (cachedBarCount == barCount) return
+        cachedBarCount = barCount
+        for (band in 0 until barCount) {
+            val start = floor(band * MONO_BAND_COUNT.toFloat() / barCount)
+                .toInt()
+                .coerceIn(0, MONO_BAND_COUNT - 1)
+            val end = ceil((band + 1) * MONO_BAND_COUNT.toFloat() / barCount)
+                .toInt()
+                .coerceIn(start + 1, MONO_BAND_COUNT)
+            sourceStart[band] = start
+            sourceEnd[band] = end
+        }
+    }
+
+    fun ensureCoreShader(axisY: Float, maximumHalfHeight: Float, totalAlpha: Float) {
+        if (
+            cachedAxisY == axisY &&
+            cachedMaxHalfHeight == maximumHalfHeight &&
+            cachedTotalAlpha == totalAlpha &&
+            corePaint.shader != null
+        ) {
+            return
+        }
+        cachedAxisY = axisY
+        cachedMaxHalfHeight = maximumHalfHeight
+        cachedTotalAlpha = totalAlpha
+        val a70 = ((0.70f * totalAlpha).coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 24 or 0x00FFFFFF
+        val a88 = ((0.88f * totalAlpha).coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 24 or 0x00FFFFFF
+        val a98 = ((0.98f * totalAlpha).coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 24 or 0x00FFFFFF
+        corePaint.shader = LinearGradient(
+            0f,
+            axisY - maximumHalfHeight,
+            0f,
+            axisY + maximumHalfHeight,
+            intArrayOf(a70, a88, a98, a88, a70),
+            floatArrayOf(0.00f, 0.37f, 0.50f, 0.63f, 1.00f),
+            Shader.TileMode.CLAMP,
+        )
+        haloPaint.color = (((0.07f * totalAlpha).coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 24) or 0x00FFFFFF
+    }
+}
+
+private class ParticleDrawCache {
+    val corePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    val plusPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    }
+    val drawX = FloatArray(PARTICLE_COUNT)
+    val drawY = FloatArray(PARTICLE_COUNT)
+    val drawRadius = FloatArray(PARTICLE_COUNT)
+    val drawAlpha = FloatArray(PARTICLE_COUNT)
+    val drawGlowStrength = FloatArray(PARTICLE_COUNT)
+    val drawGlowRgb = IntArray(PARTICLE_COUNT)
+}
+
+private class RingStrokeDrawCache {
+    val plusPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    }
+    val corePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+    }
+}
+
+private inline fun argbWithAlpha(rgb: Int, alpha: Float): Int {
+    val a = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+    return (a shl 24) or (rgb and 0x00FFFFFF)
+}
+
+private fun lerpRgbToWhite(rgb: Int, fraction: Float): Int {
+    val t = fraction.coerceIn(0f, 1f)
+    if (t <= 0.0001f) return rgb and 0x00FFFFFF
+    val r = (rgb ushr 16) and 0xFF
+    val g = (rgb ushr 8) and 0xFF
+    val b = rgb and 0xFF
+    val outR = (r + (255 - r) * t + 0.5f).toInt().coerceIn(0, 255)
+    val outG = (g + (255 - g) * t + 0.5f).toInt().coerceIn(0, 255)
+    val outB = (b + (255 - b) * t + 0.5f).toInt().coerceIn(0, 255)
+    return (outR shl 16) or (outG shl 8) or outB
+}
+
 /**
  * Mirrored inverted FFT presentation.
  *
@@ -589,7 +732,7 @@ fun AlbumArtworkSpectrumOverlay(
     layer: AudioVisualizerLayer,
     modifier: Modifier = Modifier
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (visible) 260 else 170,
@@ -598,11 +741,18 @@ fun AlbumArtworkSpectrumOverlay(
         label = "album-spectrum-layer"
     )
     val motion = remember { DisplaySpectrumMotion() }
+    val drawCache = remember { SpectrumBarDrawCache() }
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy()
+        }
+    }
 
-    if (reveal <= 0.001f && !visible && !motion.hasVisibleEnergy()) return
+    if (!shouldMount) return
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Box(
-        modifier = modifier.graphicsLayer { alpha = reveal }
+        modifier = modifier.graphicsLayer { alpha = revealState.value }
     ) {
         Canvas(
             modifier = Modifier
@@ -623,7 +773,6 @@ fun AlbumArtworkSpectrumOverlay(
             val barCount = (widthDp / if (foreground) 3.2f else 3.0f)
                 .roundToInt()
                 .coerceIn(72, MONO_BAND_COUNT)
-            val horizontalInset = 0f
             val availableWidth = size.width
             if (availableWidth <= 0f) return@Canvas
 
@@ -631,8 +780,8 @@ fun AlbumArtworkSpectrumOverlay(
             val barWidth = (slotWidth * if (foreground) 0.34f else 0.40f)
                 .coerceIn(0.55f * density, 1.15f * density)
             val haloWidth = (barWidth * 1.32f).coerceAtMost(slotWidth * 0.58f)
-            val coreRadius = CornerRadius(barWidth * 0.5f, barWidth * 0.5f)
-            val haloRadius = CornerRadius(haloWidth * 0.5f, haloWidth * 0.5f)
+            val barHalfW = barWidth * 0.5f
+            val haloHalfW = haloWidth * 0.5f
             val axisY = size.height * if (foreground) 0.535f else 0.555f
             val maximumHalfHeight = size.height * if (foreground) 0.465f else 0.42f
             val minimumHalfHeight = (if (foreground) 1.0f else 1.35f) * density
@@ -640,76 +789,76 @@ fun AlbumArtworkSpectrumOverlay(
             val pausedAlpha = if (isPlaying) 1f else 0.86f
             val totalAlpha = layerAlpha * pausedAlpha
 
-            val coreBrush = Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = 0.70f * totalAlpha),
-                0.37f to Color.White.copy(alpha = 0.88f * totalAlpha),
-                0.50f to Color.White.copy(alpha = 0.98f * totalAlpha),
-                0.63f to Color.White.copy(alpha = 0.88f * totalAlpha),
-                1.00f to Color.White.copy(alpha = 0.70f * totalAlpha),
-                startY = axisY - maximumHalfHeight,
-                endY = axisY + maximumHalfHeight
-            )
-            val haloColor = Color.White.copy(alpha = 0.07f * totalAlpha)
+            drawCache.ensureBandMapping(barCount)
+            drawCache.ensureCoreShader(axisY, maximumHalfHeight, totalAlpha)
 
-            fun sampledValue(displayBand: Int): Float {
-                val sourceStart = floor(displayBand * MONO_BAND_COUNT.toFloat() / barCount)
-                    .toInt()
-                    .coerceIn(0, MONO_BAND_COUNT - 1)
-                val sourceEnd = ceil((displayBand + 1) * MONO_BAND_COUNT.toFloat() / barCount)
-                    .toInt()
-                    .coerceIn(sourceStart + 1, MONO_BAND_COUNT)
+            val levels = motion.levels
+            val sourceStarts = drawCache.sourceStart
+            val sourceEnds = drawCache.sourceEnd
+            val barHalfHeights = drawCache.barHalfHeight
+            val barHasHalos = drawCache.barHasHalo
+
+            for (band in 0 until barCount) {
+                val sStart = sourceStarts[band]
+                val sEnd = sourceEnds[band]
                 var maximum = 0f
                 var squareSum = 0f
-                var count = 0
-                for (sourceBand in sourceStart until sourceEnd) {
-                    val value = motion.levels[sourceBand].coerceIn(0f, 1f)
-                    maximum = max(maximum, value)
+                for (sourceBand in sStart until sEnd) {
+                    val value = levels[sourceBand].coerceIn(0f, 1f)
+                    if (value > maximum) maximum = value
                     squareSum += value * value
-                    count++
                 }
+                val count = sEnd - sStart
                 val rms = if (count > 0) sqrt(squareSum / count) else 0f
-                return (maximum * 0.76f + rms * 0.24f).coerceIn(0f, 1f)
-            }
-
-            fun drawSpectrumBar(x: Float, level: Float) {
+                val level = (maximum * 0.76f + rms * 0.24f).coerceIn(0f, 1f)
                 val gated = ((level - 0.006f) / 0.994f).coerceIn(0f, 1f)
                 val shaped = gated.pow(0.96f)
-                val halfHeight = minimumHalfHeight + maximumHalfHeight * shaped
-                val top = axisY - halfHeight
-                val fullHeight = halfHeight * 2f
+                barHalfHeights[band] = minimumHalfHeight + maximumHalfHeight * shaped
+                barHasHalos[band] = shaped > 0.01f
+            }
 
-                if (shaped > 0.01f) {
-                    drawRoundRect(
-                        color = haloColor,
-                        topLeft = Offset(x - haloWidth * 0.5f, top - 0.5f * density),
-                        size = Size(haloWidth, fullHeight + density),
-                        cornerRadius = haloRadius
-                    )
-                }
-                drawRoundRect(
-                    brush = coreBrush,
-                    topLeft = Offset(x - barWidth * 0.5f, top),
-                    size = Size(barWidth, fullHeight),
-                    cornerRadius = coreRadius
+            val nativeCanvas = drawContext.canvas.nativeCanvas
+            val haloExtraY = 0.5f * density
+
+            // Pass 1: 批量绘制所有 Halo，减少 Paint/Shader 状态切换
+            val haloPaint = drawCache.haloPaint
+            for (band in 0 until barCount) {
+                if (!barHasHalos[band]) continue
+                val x = (band + 0.5f) * slotWidth
+                val halfH = barHalfHeights[band]
+                nativeCanvas.drawRoundRect(
+                    x - haloHalfW,
+                    axisY - halfH - haloExtraY,
+                    x + haloHalfW,
+                    axisY + halfH + haloExtraY,
+                    haloHalfW,
+                    haloHalfW,
+                    haloPaint,
                 )
             }
 
-            // Native bands are already ordered logarithmically from 25 Hz to 20 kHz.
+            // Pass 2: 批量绘制所有 Core 柱体
+            val corePaint = drawCache.corePaint
             for (band in 0 until barCount) {
-                val level = sampledValue(band)
                 val x = (band + 0.5f) * slotWidth
-                drawSpectrumBar(x, level)
+                val halfH = barHalfHeights[band]
+                nativeCanvas.drawRoundRect(
+                    x - barHalfW,
+                    axisY - halfH,
+                    x + barHalfW,
+                    axisY + halfH,
+                    barHalfW,
+                    barHalfW,
+                    corePaint,
+                )
             }
 
-            drawLine(
-                color = Color.White.copy(alpha = if (foreground) 0.16f else 0.09f),
-                start = Offset(horizontalInset, axisY),
-                end = Offset(size.width - horizontalInset, axisY),
-                strokeWidth = 0.7f * density,
-                cap = StrokeCap.Round
-            )
+            // Pass 3: 绘制水平中轴线
+            val axisPaint = drawCache.axisPaint
+            axisPaint.color = argbWithAlpha(0x00FFFFFF, if (foreground) 0.16f else 0.09f)
+            axisPaint.strokeWidth = 0.7f * density
+            nativeCanvas.drawLine(0f, axisY, size.width, axisY, axisPaint)
         }
-
     }
 }
 
@@ -717,7 +866,7 @@ fun AlbumArtworkSpectrumOverlay(
  * Bottom particle field driven by the same smoothed 112-band spectrum as the original visualizer.
  *
  * Particle topology is allocated once. The display hot path only samples Float arrays and issues
- * Canvas draw calls, so 90/120 Hz animation stays outside Compose Snapshot/recomposition.
+ * batched native Canvas draw calls split by BlendMode, keeping GPU state switches to 2 per frame.
  */
 @Composable
 fun BottomParticleSpectrumOverlay(
@@ -728,7 +877,7 @@ fun BottomParticleSpectrumOverlay(
     showTrails: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (visible) 240 else 170,
@@ -738,20 +887,22 @@ fun BottomParticleSpectrumOverlay(
     )
     val motion = remember { DisplaySpectrumMotion() }
     val particles = remember { ParticleFieldLayout() }
+    val drawCache = remember { ParticleDrawCache() }
     val particleColorMode = LocalAudioVisualizerParticleColorMode.current
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy() || particles.hasMotion()
+        }
+    }
 
-    if (
-        reveal <= 0.001f &&
-        !visible &&
-        !motion.hasVisibleEnergy() &&
-        !particles.hasMotion()
-    ) {
+    if (!shouldMount) {
         return
     }
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Canvas(
         modifier = modifier
-            .graphicsLayer { alpha = reveal }
+            .graphicsLayer { alpha = revealState.value }
             .audioVisualizerFrame(
                 motion = motion,
                 spectrum = spectrum,
@@ -773,7 +924,18 @@ fun BottomParticleSpectrumOverlay(
         val bass = (bassSum / 18f).coerceIn(0f, 1f)
         val baseRadius = 0.68f * density
         val floorY = size.height - 5f * density
+        val isRainbow = particleColorMode == AudioVisualizerParticleColorMode.Rainbow
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        val corePaint = drawCache.corePaint
+        val plusPaint = drawCache.plusPaint
+        val drawX = drawCache.drawX
+        val drawY = drawCache.drawY
+        val drawRadius = drawCache.drawRadius
+        val drawAlpha = drawCache.drawAlpha
+        val drawGlowStrength = drawCache.drawGlowStrength
+        val drawGlowRgb = drawCache.drawGlowRgb
 
+        // Pass 1: 计算本帧粒子几何并批量绘制全部 SrcOver 粒子核心（零 BlendMode 切换）
         for (index in 0 until PARTICLE_COUNT) {
             val level = motion.levels[particles.band[index]].coerceIn(0f, 1f)
             val depth = particles.depth[index]
@@ -797,84 +959,78 @@ fun BottomParticleSpectrumOverlay(
                     bass * 0.045f -
                     airborne * 0.05f
                 ).coerceIn(0.08f, 0.68f)
-            val glowColor = if (particleColorMode == AudioVisualizerParticleColorMode.Rainbow) {
-                Color(particles.rainbowArgb[index])
-            } else {
-                Color.White
-            }
+            val glowRgb = if (isRainbow) particles.rainbowArgb[index] and 0x00FFFFFF else 0x00FFFFFF
             val glowStrength = (
                 shaped * 0.82f +
                     bass * 0.10f +
                     airborne * 0.08f
                 ).coerceIn(0f, 1f)
 
+            drawX[index] = x
+            drawY[index] = y
+            drawRadius[index] = radius
+            drawAlpha[index] = alpha
+            drawGlowStrength[index] = glowStrength
+            drawGlowRgb[index] = glowRgb
+
+            val coreRgb = if (isRainbow) {
+                lerpRgbToWhite(glowRgb, ((glowStrength - 0.34f) / 0.54f).coerceIn(0f, 1f))
+            } else {
+                0x00FFFFFF
+            }
+            corePaint.color = argbWithAlpha(coreRgb, alpha)
+            nativeCanvas.drawCircle(x, y, radius, corePaint)
+        }
+
+        // Pass 2: 批量绘制全部 BlendMode.Plus 拖尾与多层光晕（同一 ADD Xfermode，最大化 GPU 批处理）
+        for (index in 0 until PARTICLE_COUNT) {
+            val glowStrength = drawGlowStrength[index]
+            val alpha = drawAlpha[index]
+            val radius = drawRadius[index]
+            val glowRgb = drawGlowRgb[index]
+
             if (
                 showTrails &&
                 particles.heightDp[index] > 4f &&
                 (glowStrength > 0.12f || abs(particles.velocityYDp[index]) > 42f)
             ) {
+                val particleBaseX = particles.baseX[index] * size.width
+                val floorOffset = particles.floorOffsetDp[index]
                 for (framesAgo in PARTICLE_TRAIL_HISTORY - 1 downTo 1) {
                     val trailAlpha =
                         alpha * (0.018f + (PARTICLE_TRAIL_HISTORY - framesAgo) * 0.020f)
                     val trailX = (
-                        particles.baseX[index] * size.width +
+                        particleBaseX +
                             particles.trailOffsetX(index, framesAgo) * density
                         ).coerceIn(0f, size.width)
                     val trailY = (
                         floorY -
-                            (
-                                particles.floorOffsetDp[index] +
-                                    particles.trailHeight(index, framesAgo)
-                                ) * density
+                            (floorOffset + particles.trailHeight(index, framesAgo)) * density
                         ).coerceIn(0f, floorY)
-                    drawCircle(
-                        color = glowColor.copy(alpha = trailAlpha),
-                        radius = radius * (0.66f + framesAgo * 0.07f),
-                        center = Offset(trailX, trailY),
-                        blendMode = BlendMode.Plus,
+                    plusPaint.color = argbWithAlpha(glowRgb, trailAlpha)
+                    nativeCanvas.drawCircle(
+                        trailX,
+                        trailY,
+                        radius * (0.66f + framesAgo * 0.07f),
+                        plusPaint,
                     )
                 }
             }
 
-            if (glowStrength > 0.52f) {
-                drawCircle(
-                    color = glowColor.copy(alpha = alpha * 0.018f * glowStrength),
-                    radius = radius * 5.20f,
-                    center = Offset(x, y),
-                    blendMode = BlendMode.Plus,
-                )
-            }
-            if (glowStrength > 0.30f) {
-                drawCircle(
-                    color = glowColor.copy(alpha = alpha * 0.050f * glowStrength),
-                    radius = radius * 3.35f,
-                    center = Offset(x, y),
-                    blendMode = BlendMode.Plus,
-                )
-            }
             if (glowStrength > 0.13f) {
-                drawCircle(
-                    color = glowColor.copy(alpha = alpha * 0.115f * glowStrength),
-                    radius = radius * 1.90f,
-                    center = Offset(x, y),
-                    blendMode = BlendMode.Plus,
-                )
+                val x = drawX[index]
+                val y = drawY[index]
+                if (glowStrength > 0.52f) {
+                    plusPaint.color = argbWithAlpha(glowRgb, alpha * 0.018f * glowStrength)
+                    nativeCanvas.drawCircle(x, y, radius * 5.20f, plusPaint)
+                }
+                if (glowStrength > 0.30f) {
+                    plusPaint.color = argbWithAlpha(glowRgb, alpha * 0.050f * glowStrength)
+                    nativeCanvas.drawCircle(x, y, radius * 3.35f, plusPaint)
+                }
+                plusPaint.color = argbWithAlpha(glowRgb, alpha * 0.115f * glowStrength)
+                nativeCanvas.drawCircle(x, y, radius * 1.90f, plusPaint)
             }
-            val coreColor = if (particleColorMode == AudioVisualizerParticleColorMode.Rainbow) {
-                lerp(
-                    glowColor,
-                    Color.White,
-                    ((glowStrength - 0.34f) / 0.54f).coerceIn(0f, 1f),
-                )
-            } else {
-                Color.White
-            }
-            drawCircle(
-                color = coreColor.copy(alpha = alpha),
-                radius = radius,
-                center = Offset(x, y),
-                blendMode = BlendMode.SrcOver,
-            )
         }
     }
 }
@@ -887,20 +1043,27 @@ fun PulseRingSpectrumOverlay(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(if (visible) 180 else 150),
         label = "pulse-ring-visualizer",
     )
     val motion = remember { DisplaySpectrumMotion() }
     val rings = remember { PulseRingState() }
+    val drawCache = remember { RingStrokeDrawCache() }
     val colorMode = LocalAudioVisualizerParticleColorMode.current
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy() || rings.hasMotion()
+        }
+    }
 
-    if (reveal <= 0.001f && !visible && !motion.hasVisibleEnergy() && !rings.hasMotion()) return
+    if (!shouldMount) return
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Canvas(
         modifier = modifier
-            .graphicsLayer { alpha = reveal }
+            .graphicsLayer { alpha = revealState.value }
             .audioVisualizerFrame(
                 motion = motion,
                 spectrum = spectrum,
@@ -913,6 +1076,12 @@ fun PulseRingSpectrumOverlay(
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         rings.advance(motion.animationTimeSeconds, motion.levels, isPlaying)
         val centerY = size.height - 7f * density
+        val isRainbow = colorMode == AudioVisualizerParticleColorMode.Rainbow
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        val plusPaint = drawCache.plusPaint
+        val corePaint = drawCache.corePaint
+
+        // Pass 1: 全部 Plus 外光晕环
         for (index in 0 until PULSE_RING_COUNT) {
             val age = rings.ageSeconds[index]
             if (age < 0f) continue
@@ -921,29 +1090,31 @@ fun PulseRingSpectrumOverlay(
             val fade = (1f - progress).pow(1.7f)
             val strength = rings.strength[index]
             val radius = 10f * density + size.width * (0.16f + 0.60f * eased)
-            val center = Offset(rings.originX[index] * size.width, centerY)
-            val ringColor = if (colorMode == AudioVisualizerParticleColorMode.Rainbow) {
-                Color(rings.colorArgb[index])
+            val cx = rings.originX[index] * size.width
+            val rgb = if (isRainbow) rings.colorArgb[index] and 0x00FFFFFF else 0x00FFFFFF
+            plusPaint.color = argbWithAlpha(rgb, 0.035f * fade * strength)
+            plusPaint.strokeWidth = (7.0f - progress * 3.0f) * density
+            nativeCanvas.drawCircle(cx, centerY, radius, plusPaint)
+        }
+
+        // Pass 2: 全部 SrcOver 主环
+        for (index in 0 until PULSE_RING_COUNT) {
+            val age = rings.ageSeconds[index]
+            if (age < 0f) continue
+            val progress = (age / 1.05f).coerceIn(0f, 1f)
+            val eased = 1f - (1f - progress) * (1f - progress)
+            val fade = (1f - progress).pow(1.7f)
+            val strength = rings.strength[index]
+            val radius = 10f * density + size.width * (0.16f + 0.60f * eased)
+            val cx = rings.originX[index] * size.width
+            val rgb = if (isRainbow) {
+                lerpRgbToWhite(rings.colorArgb[index] and 0x00FFFFFF, (strength * 0.42f).coerceIn(0f, 0.42f))
             } else {
-                Color.White
+                0x00FFFFFF
             }
-            drawCircle(
-                color = ringColor.copy(alpha = 0.035f * fade * strength),
-                radius = radius,
-                center = center,
-                style = Stroke(width = (7.0f - progress * 3.0f) * density),
-                blendMode = BlendMode.Plus,
-            )
-            drawCircle(
-                color = lerp(
-                    ringColor,
-                    Color.White,
-                    (strength * 0.42f).coerceIn(0f, 0.42f),
-                ).copy(alpha = 0.26f * fade * strength),
-                radius = radius,
-                center = center,
-                style = Stroke(width = (1.15f + strength * 0.8f) * density),
-            )
+            corePaint.color = argbWithAlpha(rgb, 0.26f * fade * strength)
+            corePaint.strokeWidth = (1.15f + strength * 0.8f) * density
+            nativeCanvas.drawCircle(cx, centerY, radius, corePaint)
         }
     }
 }
@@ -956,7 +1127,7 @@ fun EnergyRibbonSpectrumOverlay(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(if (visible) 220 else 160),
         label = "energy-ribbon-visualizer",
@@ -976,12 +1147,23 @@ fun EnergyRibbonSpectrumOverlay(
             )
         )
     }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val glowStroke = remember(density) { Stroke(width = 10f * density, cap = StrokeCap.Round) }
+    val rainbowMidStroke = remember(density) { Stroke(width = 3.8f * density, cap = StrokeCap.Round) }
+    val whiteMidStroke = remember(density) { Stroke(width = 3.2f * density, cap = StrokeCap.Round) }
+    val coreStroke = remember(density) { Stroke(width = 0.95f * density, cap = StrokeCap.Round) }
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy()
+        }
+    }
 
-    if (reveal <= 0.001f && !visible && !motion.hasVisibleEnergy()) return
+    if (!shouldMount) return
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Canvas(
         modifier = modifier
-            .graphicsLayer { alpha = reveal }
+            .graphicsLayer { alpha = revealState.value }
             .audioVisualizerFrame(
                 motion = motion,
                 spectrum = spectrum,
@@ -1014,32 +1196,32 @@ fun EnergyRibbonSpectrumOverlay(
                 path = path,
                 brush = rainbowBrush,
                 alpha = 0.055f,
-                style = Stroke(width = 10f * density, cap = StrokeCap.Round),
+                style = glowStroke,
                 blendMode = BlendMode.Plus,
             )
             drawPath(
                 path = path,
                 brush = rainbowBrush,
                 alpha = 0.32f,
-                style = Stroke(width = 3.8f * density, cap = StrokeCap.Round),
+                style = rainbowMidStroke,
             )
         } else {
             drawPath(
                 path = path,
                 color = Color.White.copy(alpha = 0.045f),
-                style = Stroke(width = 10f * density, cap = StrokeCap.Round),
+                style = glowStroke,
                 blendMode = BlendMode.Plus,
             )
             drawPath(
                 path = path,
                 color = Color.White.copy(alpha = 0.42f),
-                style = Stroke(width = 3.2f * density, cap = StrokeCap.Round),
+                style = whiteMidStroke,
             )
         }
         drawPath(
             path = path,
             color = Color.White.copy(alpha = 0.60f),
-            style = Stroke(width = 0.95f * density, cap = StrokeCap.Round),
+            style = coreStroke,
         )
     }
 }
@@ -1052,20 +1234,27 @@ fun RippleSpectrumOverlay(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val reveal by animateFloatAsState(
+    val revealState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(if (visible) 180 else 150),
         label = "ripple-visualizer",
     )
     val motion = remember { DisplaySpectrumMotion() }
     val ripples = remember { RippleFieldState() }
+    val drawCache = remember { RingStrokeDrawCache() }
     val colorMode = LocalAudioVisualizerParticleColorMode.current
+    val shouldMount by remember(visible) {
+        derivedStateOf {
+            visible || revealState.value > 0.001f || motion.hasVisibleEnergy() || ripples.hasMotion()
+        }
+    }
 
-    if (reveal <= 0.001f && !visible && !motion.hasVisibleEnergy() && !ripples.hasMotion()) return
+    if (!shouldMount) return
+    LyricMotionFrameRateHint(enabled = visible && isPlaying)
 
     Canvas(
         modifier = modifier
-            .graphicsLayer { alpha = reveal }
+            .graphicsLayer { alpha = revealState.value }
             .audioVisualizerFrame(
                 motion = motion,
                 spectrum = spectrum,
@@ -1078,35 +1267,41 @@ fun RippleSpectrumOverlay(
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         ripples.advance(motion.animationTimeSeconds, motion.levels, isPlaying)
         val floorY = size.height - 8f * density
+        val isRainbow = colorMode == AudioVisualizerParticleColorMode.Rainbow
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        val plusPaint = drawCache.plusPaint
+        val corePaint = drawCache.corePaint
+        plusPaint.strokeWidth = 5.2f * density
+        corePaint.strokeWidth = 1.1f * density
+
+        // Pass 1: 全部 Plus 外光晕波纹
         for (index in 0 until RIPPLE_EVENT_COUNT) {
             val age = ripples.ageSeconds[index]
             if (age < 0f) continue
             val progress = (age / 0.82f).coerceIn(0f, 1f)
             val fade = (1f - progress).pow(1.55f)
             val strength = ripples.strength[index]
-            val center = Offset(
-                x = ripples.originX[index] * size.width,
-                y = floorY - progress * 18f * density,
-            )
+            val cx = ripples.originX[index] * size.width
+            val cy = floorY - progress * 18f * density
             val radius = (8f + progress * 92f) * density * (0.76f + strength * 0.34f)
-            val rippleColor = if (colorMode == AudioVisualizerParticleColorMode.Rainbow) {
-                Color(ripples.colorArgb[index])
-            } else {
-                Color.White
-            }
-            drawCircle(
-                color = rippleColor.copy(alpha = 0.045f * fade * strength),
-                radius = radius * 1.04f,
-                center = center,
-                style = Stroke(width = 5.2f * density),
-                blendMode = BlendMode.Plus,
-            )
-            drawCircle(
-                color = rippleColor.copy(alpha = 0.31f * fade * strength),
-                radius = radius,
-                center = center,
-                style = Stroke(width = 1.1f * density),
-            )
+            val rgb = if (isRainbow) ripples.colorArgb[index] and 0x00FFFFFF else 0x00FFFFFF
+            plusPaint.color = argbWithAlpha(rgb, 0.045f * fade * strength)
+            nativeCanvas.drawCircle(cx, cy, radius * 1.04f, plusPaint)
+        }
+
+        // Pass 2: 全部 SrcOver 主波纹
+        for (index in 0 until RIPPLE_EVENT_COUNT) {
+            val age = ripples.ageSeconds[index]
+            if (age < 0f) continue
+            val progress = (age / 0.82f).coerceIn(0f, 1f)
+            val fade = (1f - progress).pow(1.55f)
+            val strength = ripples.strength[index]
+            val cx = ripples.originX[index] * size.width
+            val cy = floorY - progress * 18f * density
+            val radius = (8f + progress * 92f) * density * (0.76f + strength * 0.34f)
+            val rgb = if (isRainbow) ripples.colorArgb[index] and 0x00FFFFFF else 0x00FFFFFF
+            corePaint.color = argbWithAlpha(rgb, 0.31f * fade * strength)
+            nativeCanvas.drawCircle(cx, cy, radius, corePaint)
         }
     }
 }

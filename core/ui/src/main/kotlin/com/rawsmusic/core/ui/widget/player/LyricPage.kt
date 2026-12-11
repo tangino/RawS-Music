@@ -64,6 +64,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -2944,6 +2946,194 @@ private fun buildAuroraPalette(
  * 3. 每条频段由「半透明渐变薄纱填充 + 内层谐波丝线 + 外缘高光轮廓」组成，
  *    通过 BlendMode.Screen 叠加在交汇中心泛出通透白光核，左右边缘通过窗函数自然收尖归零。
  */
+private class AuroraWaveDrawCache(
+    private val bandCount: Int,
+) {
+    private var cachedWidth = Float.NaN
+    private var cachedPalette: List<Pair<Color, Color>>? = null
+    private var cachedDensity = Float.NaN
+
+    var baseLineBrush: Brush? = null
+        private set
+    val fillBrushes = arrayOfNulls<Brush>(bandCount)
+    val innerSilkBrushes1 = arrayOfNulls<Brush>(bandCount)
+    val innerSilkBrushes2 = arrayOfNulls<Brush>(bandCount)
+    val strokeBrushes = arrayOfNulls<Brush>(bandCount)
+    var strokeMain: androidx.compose.ui.graphics.drawscope.Stroke? = null
+        private set
+    var strokeSilk: androidx.compose.ui.graphics.drawscope.Stroke? = null
+        private set
+
+    fun ensure(
+        width: Float,
+        density: Float,
+        palette: List<Pair<Color, Color>>,
+        bandSpecs: List<AuroraBandSpec>,
+    ) {
+        if (cachedWidth != width || cachedPalette !== palette) {
+            cachedWidth = width
+            cachedPalette = palette
+            baseLineBrush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.00f to Color.Transparent,
+                    0.16f to palette[1].first.copy(alpha = 0.72f),
+                    0.50f to Color.White,
+                    0.84f to palette[4].first.copy(alpha = 0.72f),
+                    1.00f to Color.Transparent,
+                ),
+                startX = 0f,
+                endX = width,
+            )
+            for (b in 0 until bandCount) {
+                val spec = bandSpecs[b]
+                fillBrushes[b] = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.15f to spec.primaryColor.copy(alpha = 0.72f),
+                        0.50f to spec.secondaryColor,
+                        0.85f to spec.primaryColor.copy(alpha = 0.72f),
+                        1.00f to Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                )
+                innerSilkBrushes1[b] = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        spec.secondaryColor.copy(alpha = 0.44f),
+                        Color.White.copy(alpha = 0.36f),
+                        spec.primaryColor.copy(alpha = 0.44f),
+                        Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                )
+                innerSilkBrushes2[b] = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        spec.primaryColor.copy(alpha = 0.32f),
+                        spec.secondaryColor.copy(alpha = 0.38f),
+                        Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                )
+                strokeBrushes[b] = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.14f to spec.primaryColor.copy(alpha = 0.82f),
+                        0.50f to androidx.compose.ui.graphics.lerp(spec.secondaryColor, Color.White, 0.38f).copy(alpha = 0.94f),
+                        0.86f to spec.primaryColor.copy(alpha = 0.82f),
+                        1.00f to Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = width,
+                )
+            }
+        }
+        if (cachedDensity != density || strokeMain == null || strokeSilk == null) {
+            cachedDensity = density
+            strokeMain = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f * density)
+            strokeSilk = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.95f * density)
+        }
+    }
+}
+
+private class FullScreenBarDrawCache(maxBars: Int) {
+    val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val peakPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val reflectionPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val barMatrix = android.graphics.Matrix()
+    val barHeights = FloatArray(maxBars)
+    val vocalGains = FloatArray(maxBars)
+    val vocalTransientWeights = FloatArray(maxBars)
+
+    private var cachedVocalCount = -1
+    private var cachedTopArgb = 0
+    private var cachedBottomMidArgb = 0
+    private var cachedBottomArgb = 0
+    private var cachedPeakArgb = 0
+    private var barUnitShader: android.graphics.LinearGradient? = null
+
+    private var cachedReflStartY = Float.NaN
+    private var cachedReflEndY = Float.NaN
+    private var cachedReflColorArgb = 0
+
+    fun ensureVocalWeights(activeCount: Int) {
+        if (cachedVocalCount == activeCount) return
+        cachedVocalCount = activeCount
+        for (i in 0 until activeCount) {
+            val normPos = if (activeCount > 1) i.toFloat() / (activeCount - 1).toFloat() else 0.5f
+            val vocalDistance = (normPos - 0.42f) / 0.26f
+            val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+            vocalGains[i] = 0.88f + 0.68f * vocalBell
+            vocalTransientWeights[i] = 1.15f + 1.15f * vocalBell
+        }
+    }
+
+    fun ensureBarShader(topColor: Color, bottomColor: Color, peakColor: Color): android.graphics.LinearGradient {
+        val topArgb = topColor.toArgb()
+        val bottomMidArgb = bottomColor.copy(alpha = 0.95f).toArgb()
+        val bottomArgb = bottomColor.toArgb()
+        val peakArgb = peakColor.toArgb()
+        var shader = barUnitShader
+        if (
+            shader == null ||
+            cachedTopArgb != topArgb ||
+            cachedBottomMidArgb != bottomMidArgb ||
+            cachedBottomArgb != bottomArgb
+        ) {
+            shader = android.graphics.LinearGradient(
+                0f,
+                0f,
+                0f,
+                1f,
+                intArrayOf(topArgb, bottomMidArgb, bottomArgb),
+                null,
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+            barUnitShader = shader
+            barPaint.shader = shader
+            cachedTopArgb = topArgb
+            cachedBottomMidArgb = bottomMidArgb
+            cachedBottomArgb = bottomArgb
+        }
+        if (cachedPeakArgb != peakArgb) {
+            peakPaint.color = peakArgb
+            cachedPeakArgb = peakArgb
+        }
+        return shader
+    }
+
+    fun ensureReflectionShader(startY: Float, endY: Float, bottomColor: Color) {
+        val reflArgb = bottomColor.copy(alpha = 0.28f).toArgb()
+        if (
+            cachedReflStartY == startY &&
+            cachedReflEndY == endY &&
+            cachedReflColorArgb == reflArgb &&
+            reflectionPaint.shader != null
+        ) {
+            return
+        }
+        cachedReflStartY = startY
+        cachedReflEndY = endY
+        cachedReflColorArgb = reflArgb
+        reflectionPaint.shader = android.graphics.LinearGradient(
+            0f,
+            startY,
+            0f,
+            endY.coerceAtLeast(startY + 1f),
+            reflArgb,
+            android.graphics.Color.TRANSPARENT,
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+}
+
+private fun frameRateIndependentLerp(factorAt60Fps: Float, dtSeconds: Float): Float =
+    (1.0 - Math.pow((1.0 - factorAt60Fps).coerceAtLeast(0.0001), (dtSeconds * 60f).toDouble())).toFloat()
+        .coerceIn(0f, 1f)
+
 @Composable
 private fun FullScreenAuroraWaveSpectrumView(
     audioSpectrum: FloatArray,
@@ -2961,6 +3151,7 @@ private fun FullScreenAuroraWaveSpectrumView(
     val subBandCount = 32
     val bandCount = 5
     val samplePoints = 96
+    LyricMotionFrameRateHint(enabled = isPlaying)
 
     val smoothedBins = remember { FloatArray(subBandCount) }
     val binBaselines = remember { FloatArray(subBandCount) }
@@ -2973,6 +3164,32 @@ private fun FullScreenAuroraWaveSpectrumView(
     val innerSilkPath1 = remember { androidx.compose.ui.graphics.Path() }
     val innerSilkPath2 = remember { androidx.compose.ui.graphics.Path() }
     val ysBuffer = remember { FloatArray(samplePoints + 1) }
+    val drawCache = remember { AuroraWaveDrawCache(bandCount) }
+
+    // 预计算与帧无关的窗函数与人声频段权重，消除每帧数百次 exp/sin 计算
+    val edgeWindows = remember {
+        FloatArray(samplePoints + 1) { s ->
+            val u = s.toFloat() / samplePoints.toFloat()
+            val edgeSin = kotlin.math.sin(u * Math.PI).toFloat().coerceAtLeast(0f)
+            edgeSin * edgeSin
+        }
+    }
+    val vocalGains = remember {
+        FloatArray(subBandCount) { i ->
+            val normPos = i.toFloat() / (subBandCount - 1).toFloat()
+            val vocalDistance = (normPos - 0.42f) / 0.26f
+            val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+            0.88f + 0.68f * vocalBell
+        }
+    }
+    val vocalTransientWeights = remember {
+        FloatArray(subBandCount) { i ->
+            val normPos = i.toFloat() / (subBandCount - 1).toFloat()
+            val vocalDistance = (normPos - 0.42f) / 0.26f
+            val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
+            1.15f + 1.15f * vocalBell
+        }
+    }
 
     var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
     LaunchedEffect(resetTrigger) {
@@ -3010,6 +3227,17 @@ private fun FullScreenAuroraWaveSpectrumView(
             AuroraBandSpec(0.74f, 1.00f, 0.70f, 0.22f, -1f, 4.6f, 3.9f, 0.80f, palette[4].first, palette[4].second),
         )
     }
+    val spatialWeights = remember(bandSpecs) {
+        Array(bandCount) { b ->
+            val spec = bandSpecs[b]
+            FloatArray(samplePoints + 1) { s ->
+                val u = s.toFloat() / samplePoints.toFloat()
+                val dist = (u - spec.centerPos) / spec.spread
+                val spatialBell = kotlin.math.exp((-dist * dist).toDouble()).toFloat()
+                0.24f + 0.76f * spatialBell
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         var lastTime = androidx.compose.runtime.withFrameNanos { it }
@@ -3025,6 +3253,13 @@ private fun FullScreenAuroraWaveSpectrumView(
                 spectrum.size >= 64 -> spectrum.size / 2
                 else -> spectrum.size
             }
+
+            val baseAlpha = frameRateIndependentLerp(0.08f, dt)
+            val idleBaseDecay = Math.pow(0.85, (dt * 60f).toDouble()).toFloat()
+            val binAttack = frameRateIndependentLerp(0.74f, dt)
+            val binDecay = frameRateIndependentLerp(0.24f, dt)
+            val bandAttack = frameRateIndependentLerp(0.68f, dt)
+            val bandDecay = frameRateIndependentLerp(0.20f, dt)
 
             fun mergedBin(bin: Int): Float {
                 val lv = spectrum[bin].coerceIn(0f, 1f)
@@ -3042,6 +3277,7 @@ private fun FullScreenAuroraWaveSpectrumView(
                 frameMin = 0f
             }
             val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
+            val invRange = 1f / (1f - noiseFloor).coerceAtLeast(0.25f)
 
             for (i in 0 until subBandCount) {
                 val target = if (playing && effectiveLen > 0) {
@@ -3054,33 +3290,22 @@ private fun FullScreenAuroraWaveSpectrumView(
                         val combined = mergedBin(bin)
                         if (combined > peak) peak = combined
                     }
-                    val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
-                        .coerceIn(0f, 1f)
+                    val normalized = ((peak - noiseFloor) * invRange).coerceIn(0f, 1f)
                     val prevBase = binBaselines[i]
-                    val nextBase = prevBase + (normalized - prevBase) * 0.08f
+                    val nextBase = prevBase + (normalized - prevBase) * baseAlpha
                     binBaselines[i] = nextBase
                     val transientBoost = (normalized - nextBase).coerceAtLeast(0f)
 
-                    val normPos = i.toFloat() / (subBandCount - 1).toFloat()
-                    val vocalDistance = (normPos - 0.42f) / 0.26f
-                    val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
-                    val vocalGain = 0.88f + 0.68f * vocalBell
-                    val vocalTransientWeight = 1.15f + 1.15f * vocalBell
-
-                    val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
-                        .coerceIn(0f, 1.35f)
-                    Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.25).toFloat()
+                    val enhanced = (normalized * vocalGains[i] + transientBoost * vocalTransientWeights[i])
+                        .coerceIn(0f, 1f)
+                    Math.pow(enhanced.toDouble(), 1.25).toFloat()
                 } else {
-                    binBaselines[i] *= 0.85f
+                    binBaselines[i] *= idleBaseDecay
                     0f
                 }
 
                 val prev = smoothedBins[i]
-                val next = if (target >= prev) {
-                    prev + (target - prev) * 0.74f
-                } else {
-                    prev + (target - prev) * 0.24f
-                }
+                val next = prev + (target - prev) * if (target >= prev) binAttack else binDecay
                 smoothedBins[i] = if (next < 0.004f) 0f else next
             }
 
@@ -3099,11 +3324,7 @@ private fun FullScreenAuroraWaveSpectrumView(
                 avgE /= (eIdx - sIdx).coerceAtLeast(1)
                 val combinedBand = (peakE * 0.65f + avgE * 0.35f).coerceIn(0f, 1f)
                 val prevE = bandEnergies[b]
-                val nextE = if (combinedBand >= prevE) {
-                    prevE + (combinedBand - prevE) * 0.68f
-                } else {
-                    prevE + (combinedBand - prevE) * 0.20f
-                }
+                val nextE = prevE + (combinedBand - prevE) * if (combinedBand >= prevE) bandAttack else bandDecay
                 bandEnergies[b] = if (nextE < 0.003f) 0f else nextE
                 bandPhases[b] += dt * (spec.phaseSpeed * (0.45f + bandEnergies[b] * 1.65f))
             }
@@ -3140,36 +3361,34 @@ private fun FullScreenAuroraWaveSpectrumView(
             val height = size.height
             if (width <= 4f || height <= 4f) return@Canvas
 
+            drawCache.ensure(width = width, density = density, palette = palette, bandSpecs = bandSpecs)
+
             val centerY = height * 0.50f
             val maxHalfAmp = (height * 0.42f).coerceAtLeast(24.dp.toPx())
-            val strokeMainPx = 1.8.dp.toPx()
-            val strokeSilkPx = 0.95.dp.toPx()
-            val baseLinePx = 1.15.dp.toPx()
+            val baseLinePx = 1.15f * density
+            val strokeMain = drawCache.strokeMain ?: return@Canvas
+            val strokeSilk = drawCache.strokeSilk ?: return@Canvas
 
             // 1. 静音/基础水平发光细线（两端渐隐至透明）
             var totalEnergy = 0f
             for (b in 0 until bandCount) totalEnergy += bandEnergies[b]
             val avgEnergy = (totalEnergy / bandCount).coerceIn(0f, 1f)
             val baseLineAlpha = (0.42f + avgEnergy * 0.45f).coerceIn(0.38f, 0.88f)
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.16f to palette[1].first.copy(alpha = baseLineAlpha * 0.72f),
-                        0.50f to Color.White.copy(alpha = baseLineAlpha),
-                        0.84f to palette[4].first.copy(alpha = baseLineAlpha * 0.72f),
-                        1.00f to Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                ),
-                start = Offset(0f, centerY),
-                end = Offset(width, centerY),
-                strokeWidth = baseLinePx,
-                blendMode = BlendMode.Screen,
-            )
+            drawCache.baseLineBrush?.let { baseBrush ->
+                drawLine(
+                    brush = baseBrush,
+                    start = Offset(0f, centerY),
+                    end = Offset(width, centerY),
+                    strokeWidth = baseLinePx,
+                    alpha = baseLineAlpha,
+                    blendMode = BlendMode.Screen,
+                )
+            }
 
             if (avgEnergy <= 0.003f) return@Canvas
+
+            val invSamplePoints = 1f / samplePoints.toFloat()
+            val stepX = width * invSamplePoints
 
             // 2. 绘制 5 个独立频段的丝绸极光波浪（不同颜色对应不同频段起伏）
             for (b in 0 until bandCount) {
@@ -3177,33 +3396,32 @@ private fun FullScreenAuroraWaveSpectrumView(
                 if (energy <= 0.004f) continue
                 val spec = bandSpecs[b]
                 val phase = bandPhases[b]
+                val bandSpatialWeights = spatialWeights[b]
+                val piFreqPrimary = (Math.PI * spec.freqCycles).toFloat()
+                val piFreqHarmonic = (Math.PI * (spec.freqCycles * 1.75f)).toFloat()
+                val harmonicPhase = phase * 1.32f
+                val spanNorm = spec.endNorm - spec.startNorm
+                val ampScale = spec.direction * spec.amplitudeWeight * maxHalfAmp
+                val energyBase = energy * 0.62f
 
                 // 在 96 个采样点上计算当前频段的连续起伏波形
                 for (s in 0..samplePoints) {
-                    val u = s.toFloat() / samplePoints.toFloat()
-                    // 两端严格收尖归零的平滑窗函数
-                    val edgeSin = kotlin.math.sin(u * Math.PI).toFloat().coerceAtLeast(0f)
-                    val edgeWindow = edgeSin * edgeSin
-
-                    // 频段专属空间钟形权重（错落分布波峰，同时保留全域丝绸延展）
-                    val dist = (u - spec.centerPos) / spec.spread
-                    val spatialBell = kotlin.math.exp((-dist * dist).toDouble()).toFloat()
-                    val spatialWeight = 0.24f + 0.76f * spatialBell
+                    val u = s * invSamplePoints
 
                     // 从该频段区间内插值取局部真实 FFT 细节，增强每一处峰谷的真实音频响应
-                    val binPos = (spec.startNorm + u * (spec.endNorm - spec.startNorm)) * (subBandCount - 1)
+                    val binPos = (spec.startNorm + u * spanNorm) * (subBandCount - 1)
                     val b0 = binPos.toInt().coerceIn(0, subBandCount - 1)
                     val b1 = (b0 + 1).coerceIn(0, subBandCount - 1)
                     val bf = binPos - b0
                     val localBin = smoothedBins[b0] * (1f - bf) + smoothedBins[b1] * bf
 
                     // 叠加主流动波与次级谐波，形成自然交织的丝绸波峰（上下双向均有柔和起伏）
-                    val wavePrimary = kotlin.math.sin(u * Math.PI * spec.freqCycles + phase).toFloat()
-                    val waveHarmonic = kotlin.math.sin(u * Math.PI * (spec.freqCycles * 1.75f) - phase * 1.32f).toFloat()
+                    val wavePrimary = kotlin.math.sin((u * piFreqPrimary + phase).toDouble()).toFloat()
+                    val waveHarmonic = kotlin.math.sin((u * piFreqHarmonic - harmonicPhase).toDouble()).toFloat()
                     val shapedWave = 0.52f + 0.34f * wavePrimary + 0.14f * waveHarmonic
 
-                    val combinedAmp = (energy * 0.62f + localBin * 0.38f) * spec.amplitudeWeight
-                    val signedDisplacement = spec.direction * edgeWindow * spatialWeight * shapedWave * combinedAmp * maxHalfAmp
+                    val signedDisplacement = edgeWindows[s] * bandSpatialWeights[s] * shapedWave *
+                        (energyBase + localBin * 0.38f) * ampScale
                     ysBuffer[s] = centerY + signedDisplacement
                 }
 
@@ -3219,12 +3437,12 @@ private fun FullScreenAuroraWaveSpectrumView(
                 innerSilkPath2.moveTo(0f, centerY)
 
                 for (s in 1..samplePoints) {
-                    val x = width * (s.toFloat() / samplePoints.toFloat())
+                    val x = s * stepX
                     val y = ysBuffer[s]
                     val dy = y - centerY
                     fillPath.lineTo(x, y)
                     strokePath.lineTo(x, y)
-                    // 两条内层丝绸细丝（0.68x 振幅与 -0.30x 反向柔和镜像波，形成参考图中的多层薄纱交织感）
+                    // 两条内层丝绸细丝（0.66x 振幅与 -0.32x 反向柔和镜像波，形成多层薄纱交织感）
                     innerSilkPath1.lineTo(x, centerY + dy * 0.66f)
                     innerSilkPath2.lineTo(x, centerY - dy * 0.32f)
                 }
@@ -3232,75 +3450,44 @@ private fun FullScreenAuroraWaveSpectrumView(
                 fillPath.close()
 
                 val fillAlphaTop = (0.34f + energy * 0.24f).coerceIn(0.24f, 0.58f)
-                val fillBrush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.15f to spec.primaryColor.copy(alpha = fillAlphaTop * 0.72f),
-                        0.50f to spec.secondaryColor.copy(alpha = fillAlphaTop),
-                        0.85f to spec.primaryColor.copy(alpha = fillAlphaTop * 0.72f),
-                        1.00f to Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                )
 
                 // A. 半透明薄纱丝带主体填充
-                drawPath(
-                    path = fillPath,
-                    brush = fillBrush,
-                    blendMode = BlendMode.Screen,
-                )
+                drawCache.fillBrushes[b]?.let { fillBrush ->
+                    drawPath(
+                        path = fillPath,
+                        brush = fillBrush,
+                        alpha = fillAlphaTop,
+                        blendMode = BlendMode.Screen,
+                    )
+                }
 
                 // B. 内层细微丝绸谐波线条（叠加层次）
-                drawPath(
-                    path = innerSilkPath1,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            spec.secondaryColor.copy(alpha = 0.44f),
-                            Color.White.copy(alpha = 0.36f),
-                            spec.primaryColor.copy(alpha = 0.44f),
-                            Color.Transparent,
-                        ),
-                        startX = 0f,
-                        endX = width,
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeSilkPx),
-                    blendMode = BlendMode.Screen,
-                )
-                drawPath(
-                    path = innerSilkPath2,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            spec.primaryColor.copy(alpha = 0.32f),
-                            spec.secondaryColor.copy(alpha = 0.38f),
-                            Color.Transparent,
-                        ),
-                        startX = 0f,
-                        endX = width,
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeSilkPx),
-                    blendMode = BlendMode.Screen,
-                )
+                drawCache.innerSilkBrushes1[b]?.let { brush1 ->
+                    drawPath(
+                        path = innerSilkPath1,
+                        brush = brush1,
+                        style = strokeSilk,
+                        blendMode = BlendMode.Screen,
+                    )
+                }
+                drawCache.innerSilkBrushes2[b]?.let { brush2 ->
+                    drawPath(
+                        path = innerSilkPath2,
+                        brush = brush2,
+                        style = strokeSilk,
+                        blendMode = BlendMode.Screen,
+                    )
+                }
 
                 // C. 波峰外缘高光主轮廓线
-                drawPath(
-                    path = strokePath,
-                    brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.14f to spec.primaryColor.copy(alpha = 0.82f),
-                            0.50f to androidx.compose.ui.graphics.lerp(spec.secondaryColor, Color.White, 0.38f).copy(alpha = 0.94f),
-                            0.86f to spec.primaryColor.copy(alpha = 0.82f),
-                            1.00f to Color.Transparent,
-                        ),
-                        startX = 0f,
-                        endX = width,
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeMainPx),
-                    blendMode = BlendMode.Screen,
-                )
+                drawCache.strokeBrushes[b]?.let { strokeBrush ->
+                    drawPath(
+                        path = strokePath,
+                        brush = strokeBrush,
+                        style = strokeMain,
+                        blendMode = BlendMode.Screen,
+                    )
+                }
             }
         }
     }
@@ -3332,11 +3519,13 @@ private fun FullScreenBarSpectrumView(
     modifier: Modifier = Modifier,
 ) {
     val maxBars = 160
+    LyricMotionFrameRateHint(enabled = isPlaying)
     val displayBars = remember { FloatArray(maxBars) }
     val displayPeaks = remember { FloatArray(maxBars) }
     val peakVelocities = remember { FloatArray(maxBars) }
     val peakHoldTimes = remember { FloatArray(maxBars) }
     val barBaselines = remember { FloatArray(maxBars) }
+    val drawCache = remember { FullScreenBarDrawCache(maxBars) }
     val animationTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
 
     var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
@@ -3416,6 +3605,14 @@ private fun FullScreenBarSpectrumView(
                     else -> spectrum.size
                 }
 
+                drawCache.ensureVocalWeights(activeCount)
+                val vocalGains = drawCache.vocalGains
+                val vocalTransientWeights = drawCache.vocalTransientWeights
+                val baseAlpha = frameRateIndependentLerp(0.08f, dt)
+                val idleBaseDecay = Math.pow(0.85, (dt * 60f).toDouble()).toFloat()
+                val attackAlpha = frameRateIndependentLerp(0.78f, dt)
+                val decayAlpha = frameRateIndependentLerp(0.30f, dt)
+
                 fun mergedBin(bin: Int): Float {
                     val lv = spectrum[bin].coerceIn(0f, 1f)
                     val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
@@ -3433,6 +3630,7 @@ private fun FullScreenBarSpectrumView(
                     frameMin = 0f
                 }
                 val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
+                val invRange = 1f / (1f - noiseFloor).coerceAtLeast(0.25f)
 
                 for (i in 0 until activeCount) {
                     val targetMag = if (playing && effectiveLen > 0) {
@@ -3447,38 +3645,26 @@ private fun FullScreenBarSpectrumView(
                         }
 
                         // 扣除帧内底噪并做动态拉伸，避免柱子整体浮在半空显得平缓
-                        val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
-                            .coerceIn(0f, 1f)
+                        val normalized = ((peak - noiseFloor) * invRange).coerceIn(0f, 1f)
 
                         // 跟踪单柱慢速能量基线，提取人声开口/咬字与鼓点带来的瞬态跃变
                         val prevBaseline = barBaselines[i]
-                        val nextBaseline = prevBaseline + (normalized - prevBaseline) * 0.08f
+                        val nextBaseline = prevBaseline + (normalized - prevBaseline) * baseAlpha
                         barBaselines[i] = nextBaseline
                         val transientBoost = (normalized - nextBaseline).coerceAtLeast(0f)
 
-                        // 人声核心频段（约 18%..68% 区间，中心 42%）施加钟形增益，强化频谱起伏
-                        val normPos = if (activeCount > 1) i.toFloat() / (activeCount - 1).toFloat() else 0.5f
-                        val vocalDistance = (normPos - 0.42f) / 0.26f
-                        val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
-                        val vocalGain = 0.88f + 0.68f * vocalBell
-                        val vocalTransientWeight = 1.15f + 1.15f * vocalBell
-
-                        val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
-                            .coerceIn(0f, 1.35f)
+                        val enhanced = (normalized * vocalGains[i] + transientBoost * vocalTransientWeights[i])
+                            .coerceIn(0f, 1f)
                         // 幂次对比度扩张：低谷压低、波峰拉高，波动层次更分明
-                        Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.28).toFloat()
+                        Math.pow(enhanced.toDouble(), 1.28).toFloat()
                     } else {
-                        barBaselines[i] = barBaselines[i] * 0.85f
+                        barBaselines[i] = barBaselines[i] * idleBaseDecay
                         0f
                     }
 
-                    // 与三栏小频谱一致的快攻利落追踪（上升 0.78 / 回落 0.30）
+                    // 帧率无关的快攻利落追踪（60fps 等价上升 0.78 / 回落 0.30）
                     val prev = displayBars[i]
-                    val next = if (targetMag >= prev) {
-                        prev + (targetMag - prev) * 0.78f
-                    } else {
-                        prev + (targetMag - prev) * 0.30f
-                    }
+                    val next = prev + (targetMag - prev) * if (targetMag >= prev) attackAlpha else decayAlpha
                     displayBars[i] = if (next < 0.005f) 0f else next
 
                     // 悬浮顶峰小块物理：滞留 120ms + 自由落体重力加速度 2.4*dt
@@ -3510,62 +3696,66 @@ private fun FullScreenBarSpectrumView(
 
             val totalW = size.width
             val totalH = size.height
-            val spacing = spacingDp.dp.toPx()
+            if (totalW <= 0f || totalH <= 0f) return@Canvas
+            val spacing = spacingDp * density
             val barW = ((totalW - (count - 1) * spacing) / count).coerceAtLeast(1.5f)
-            val capHeight = (clampedBarWidthDp * 0.34f).coerceIn(2.0f, 4.2f).dp.toPx()
-            val cornerPx = (clampedBarWidthDp * 0.26f).coerceIn(1.2f, 4.5f).dp.toPx()
-            val corner = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx)
+            val step = barW + spacing
+            val capHeight = (clampedBarWidthDp * 0.34f).coerceIn(2.0f, 4.2f) * density
+            val cornerPx = (clampedBarWidthDp * 0.26f).coerceIn(1.2f, 4.5f) * density
+            val minBarH = 3f * density
+            val capGap = 2f * density
+            val reflGap = 3f * density
 
             // 开启倒影时主柱占 82% 高度、下方 18% 为倒影；关闭倒影时主柱拉满至 96%
             val baselineY = if (latestShowReflection) totalH * 0.82f else totalH * 0.96f
-            val maxBarH = (baselineY - capHeight - 4.dp.toPx()).coerceAtLeast(16.dp.toPx())
-            val reflectionBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                colors = listOf(bottomBarColor.copy(alpha = 0.28f), Color.Transparent),
-                startY = baselineY + 3.dp.toPx(),
-                endY = totalH,
-            )
+            val maxBarH = (baselineY - capHeight - 4f * density).coerceAtLeast(16f * density)
 
+            val nativeCanvas = drawContext.canvas.nativeCanvas
+            val barShader = drawCache.ensureBarShader(topBarColor, bottomBarColor, peakCapColor)
+            val barPaint = drawCache.barPaint
+            val barMatrix = drawCache.barMatrix
+            val barHeights = drawCache.barHeights
+
+            // Pass 1: 批量绘制全部主柱体（复用单个 LinearGradient + LocalMatrix，彻底消除每帧最多 160 次 Shader 分配）
             for (i in 0 until count) {
-                val mag = displayBars[i]
-                val peak = displayPeaks[i]
-
-                val barH = (mag * maxBarH).coerceAtLeast(3.dp.toPx())
-                val x = i * (barW + spacing)
+                val barH = (displayBars[i] * maxBarH).coerceAtLeast(minBarH)
+                barHeights[i] = barH
+                val x = i * step
                 val y = baselineY - barH
+                barMatrix.setScale(1f, barH)
+                barMatrix.postTranslate(0f, y)
+                barShader.setLocalMatrix(barMatrix)
+                nativeCanvas.drawRoundRect(x, y, x + barW, baselineY, cornerPx, cornerPx, barPaint)
+            }
 
-                drawRoundRect(
-                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(topBarColor, bottomBarColor.copy(alpha = 0.95f), bottomBarColor),
-                        startY = y,
-                        endY = baselineY,
-                    ),
-                    topLeft = Offset(x, y),
-                    size = androidx.compose.ui.geometry.Size(barW, barH),
-                    cornerRadius = corner,
-                )
-
-                // 悬浮缓降峰值帽（可开关）
-                if (latestShowPeakCaps && peak > 0.04f) {
-                    val peakH = (peak * maxBarH).coerceAtLeast(barH)
-                    val peakY = (baselineY - peakH - capHeight - 2.dp.toPx()).coerceAtLeast(0f)
-                    drawRoundRect(
-                        color = peakCapColor,
-                        topLeft = Offset(x, peakY),
-                        size = androidx.compose.ui.geometry.Size(barW, capHeight),
-                        cornerRadius = corner,
-                    )
+            // Pass 2: 批量绘制全部悬浮缓降峰值帽（同一纯色 Paint）
+            if (latestShowPeakCaps) {
+                val peakPaint = drawCache.peakPaint
+                for (i in 0 until count) {
+                    val peak = displayPeaks[i]
+                    if (peak > 0.04f) {
+                        val barH = barHeights[i]
+                        val peakH = (peak * maxBarH).coerceAtLeast(barH)
+                        val peakY = (baselineY - peakH - capHeight - capGap).coerceAtLeast(0f)
+                        val x = i * step
+                        nativeCanvas.drawRoundRect(x, peakY, x + barW, peakY + capHeight, cornerPx, cornerPx, peakPaint)
+                    }
                 }
+            }
 
-                // 柔和镜像倒影（可开关）
-                if (latestShowReflection) {
-                    val reflectionH = (barH * 0.22f).coerceAtMost((totalH - baselineY - 3.dp.toPx()).coerceAtLeast(0f))
-                    if (reflectionH > 1f) {
-                        drawRoundRect(
-                            brush = reflectionBrush,
-                            topLeft = Offset(x, baselineY + 3.dp.toPx()),
-                            size = androidx.compose.ui.geometry.Size(barW, reflectionH),
-                            cornerRadius = corner,
-                        )
+            // Pass 3: 批量绘制全部底部柔和镜像倒影（同一渐变 Paint）
+            if (latestShowReflection) {
+                val reflTop = baselineY + reflGap
+                val maxReflH = (totalH - reflTop).coerceAtLeast(0f)
+                if (maxReflH > 1f) {
+                    drawCache.ensureReflectionShader(reflTop, totalH, bottomBarColor)
+                    val reflPaint = drawCache.reflectionPaint
+                    for (i in 0 until count) {
+                        val reflectionH = (barHeights[i] * 0.22f).coerceAtMost(maxReflH)
+                        if (reflectionH > 1f) {
+                            val x = i * step
+                            nativeCanvas.drawRoundRect(x, reflTop, x + barW, reflTop + reflectionH, cornerPx, cornerPx, reflPaint)
+                        }
                     }
                 }
             }

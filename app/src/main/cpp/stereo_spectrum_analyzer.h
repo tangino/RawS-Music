@@ -54,10 +54,14 @@ private:
     std::array<float, kBandCount> m_smoothed{};
     std::array<float, kBandCount> m_lastTargets{};
     std::array<float, kFftSize> m_hann{};
+    std::array<int, kBandCount> m_bandLowBins{};
+    std::array<int, kBandCount> m_bandHighBins{};
+    std::array<float, kBandCount> m_bandTilts{};
     std::vector<std::complex<float>> m_fftBuffer;
     int m_writeIndex = 0;
     int m_validFrames = 0;
     int m_sourceSampleRate = 0;
+    float m_lowPassAlpha = 1.0f;
     std::int64_t m_resampleAccumulator = 0;
     float m_lowPassMono = 0.0f;
     double m_lastAnalyzeSeconds = 0.0;

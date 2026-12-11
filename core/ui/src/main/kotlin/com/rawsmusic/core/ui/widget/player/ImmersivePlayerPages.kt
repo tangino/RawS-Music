@@ -946,7 +946,7 @@ internal fun ImmersivePlayerMainPage(
                     }
                     ImmersiveProgress(coverPath = coverPath, currentSong = if (previewOnly) null else currentSong, currentPositionMs = currentPositionMs,
                         totalDurationMs = totalDurationMs, isPlaying = isPlaying, progressStyle = progressStyle,
-                        audioSpectrum = audioSpectrum, audioVisualizerEnabled = audioVisualizerEnabled,
+                        audioSpectrum = audioSpectrum, audioSpectrumState = audioSpectrumState, audioVisualizerEnabled = audioVisualizerEnabled,
                         climaxEnabled = climaxEnabled, waveformBarCount = waveformBarCount,
                         waveformRemainingColor = waveformRemainingColor, waveformPlayedColor = waveformPlayedColor,
                         waveformClimaxColor = waveformClimaxColor, onSeekStart = onSeekStart, onSeekStop = onSeekStop)
@@ -1246,6 +1246,7 @@ internal fun ImmersivePlayerMainPage(
                         isPlaying = isPlaying,
                         progressStyle = progressStyle,
                         audioSpectrum = audioSpectrum,
+                        audioSpectrumState = audioSpectrumState,
                         audioVisualizerEnabled = audioVisualizerEnabled,
                         climaxEnabled = climaxEnabled,
                         waveformBarCount = waveformBarCount,
@@ -1793,6 +1794,7 @@ internal fun ImmersiveProgress(
     isPlaying: Boolean,
     progressStyle: ImmersiveProgressStyle,
     audioSpectrum: FloatArray,
+    audioSpectrumState: State<FloatArray>? = null,
     audioVisualizerEnabled: Boolean,
     climaxEnabled: Boolean,
     waveformBarCount: Int = 160,
@@ -1843,6 +1845,7 @@ internal fun ImmersiveProgress(
             totalDurationMs = totalDurationMs,
             isPlaying = isPlaying,
             spectrum = audioSpectrum,
+            spectrumState = audioSpectrumState,
             playedColor = waveformPlayedColor,
             remainingColor = waveformRemainingColor,
             timeColor = rememberPlayerForegroundTone().tertiary,

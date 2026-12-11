@@ -8,6 +8,7 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.util.LruCache
 import android.util.Log
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapProvider
@@ -118,6 +119,7 @@ internal class RetainedFlowRadialBlob(
 ) {
     private val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
     private val matrix = AndroidMatrix()
+    private val stopColors = IntArray(alphaMultipliers.size)
     private var shader: RadialGradient? = null
     private var colorKey = Long.MIN_VALUE
 
@@ -134,14 +136,16 @@ internal class RetainedFlowRadialBlob(
         val key = (baseArgb.toLong() shl 32) xor coreAlpha.toRawBits().toLong()
         var activeShader = shader
         if (activeShader == null || colorKey != key) {
-            val colors = IntArray(alphaMultipliers.size) { index ->
-                color.copy(alpha = (coreAlpha * alphaMultipliers[index]).coerceIn(0f, 1f)).toArgb()
+            val rgb = baseArgb and 0x00FFFFFF
+            for (index in alphaMultipliers.indices) {
+                val a = ((coreAlpha * alphaMultipliers[index]).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                stopColors[index] = (a shl 24) or rgb
             }
             activeShader = RadialGradient(
                 0f,
                 0f,
                 1f,
-                colors,
+                stopColors,
                 stops,
                 Shader.TileMode.CLAMP,
             )
@@ -1165,20 +1169,49 @@ fun RawFlowTransitionBackground(
         targetFps = RawFlowTuningState.frameRateFps,
     )
     val seeds = remember { flowBlobSeeds() }
-    val blobRenderers = remember {
-        List(FLOW_MAX_COLOR_COUNT) {
-            RetainedFlowRadialBlob(
-                stops = floatArrayOf(0f, 0.58f, 1f),
-                alphaMultipliers = floatArrayOf(1f, 0.42f, 0f),
+    val agslRenderer = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SinglePassFlowAgslRenderer(
+                stop1 = 0.58f,
+                stop2 = 1f,
+                alpha1 = 0.42f,
+                alpha2 = 0f,
             )
+        } else {
+            null
+        }
+    }
+    val blobRenderers = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            null
+        } else {
+            List(FLOW_MAX_COLOR_COUNT) {
+                RetainedFlowRadialBlob(
+                    stops = floatArrayOf(0f, 0.58f, 1f),
+                    alphaMultipliers = floatArrayOf(1f, 0.42f, 0f),
+                )
+            }
+        }
+    }
+    val fallbackBlobRenderers = remember {
+        lazy(LazyThreadSafetyMode.NONE) {
+            List(FLOW_MAX_COLOR_COUNT) {
+                RetainedFlowRadialBlob(
+                    stops = floatArrayOf(0f, 0.58f, 1f),
+                    alphaMultipliers = floatArrayOf(1f, 0.42f, 0f),
+                )
+            }
         }
     }
 
     Canvas(modifier = modifier.fillMaxSize().clipToBounds()) {
         val rawProgress = if (scene.secondaryKey == null) 0f else progressProvider().coerceIn(0f, 1f)
         val progress = scene.visibleMixProgress(rawProgress)
-        val base = lerpFlowColor(currentBase, secondaryBase, progress)
-        drawRect(base)
+        val base = when {
+            progress <= 0.0001f -> currentBase
+            progress >= 0.9999f -> secondaryBase
+            else -> lerpFlowColor(currentBase, secondaryBase, progress)
+        }
 
         // Keep the FLOW renderer topology stable across artwork ownership changes. Palette extraction is
         // adaptive (one artwork may yield 5 useful colors while the next yields only 1 or 2), but
@@ -1190,28 +1223,63 @@ fun RawFlowTransitionBackground(
         val countScale = 0.92f
         val maxDimension = max(size.width, size.height)
         val animatedTime = timeSecondsState.value * motionSpeed
+        val coreAlpha = if (isSystemDark) 0.88f else 0.82f
         val nativeCanvas = drawContext.canvas.nativeCanvas
-        repeat(colorCount) { index ->
-            val currentColor = currentResolved.getOrElse(index) { currentResolved.last() }
-            val secondaryColor = secondaryResolved.getOrElse(index) { secondaryResolved.last() }
-            val color = lerpFlowColor(currentColor, secondaryColor, progress)
-            val seed = seeds[index % seeds.size]
-            val phase = seed.phase + index * 0.83f
-            val x = size.width * seed.baseX +
-                size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase)
-            val y = size.height * seed.baseY +
-                size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f)
-            val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
-            val radius = maxDimension * seed.radius * countScale * radiusPulse
-            val coreAlpha = if (isSystemDark) 0.88f else 0.82f
-            blobRenderers[index].draw(
-                canvas = nativeCanvas,
-                color = color,
-                coreAlpha = coreAlpha,
-                centerX = x,
-                centerY = y,
-                radius = radius,
-            )
+        val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            agslRenderer != null &&
+            nativeCanvas.isHardwareAccelerated
+        if (useAgsl) {
+            repeat(colorCount) { index ->
+                val color = when {
+                    progress <= 0.0001f -> currentResolved.getOrElse(index) { currentResolved.last() }
+                    progress >= 0.9999f -> secondaryResolved.getOrElse(index) { secondaryResolved.last() }
+                    else -> lerpFlowColor(
+                        currentResolved.getOrElse(index) { currentResolved.last() },
+                        secondaryResolved.getOrElse(index) { secondaryResolved.last() },
+                        progress,
+                    )
+                }
+                val seed = seeds[index % seeds.size]
+                val phase = seed.phase + index * 0.83f
+                val x = size.width * seed.baseX +
+                    size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase)
+                val y = size.height * seed.baseY +
+                    size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f)
+                val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
+                val radius = maxDimension * seed.radius * countScale * radiusPulse
+                agslRenderer!!.setBlob(index, x, y, radius, color)
+            }
+            agslRenderer!!.draw(nativeCanvas, size.width, size.height, base, coreAlpha)
+        } else {
+            drawRect(base)
+            val renderers = blobRenderers ?: fallbackBlobRenderers.value
+            repeat(colorCount) { index ->
+                val color = when {
+                    progress <= 0.0001f -> currentResolved.getOrElse(index) { currentResolved.last() }
+                    progress >= 0.9999f -> secondaryResolved.getOrElse(index) { secondaryResolved.last() }
+                    else -> lerpFlowColor(
+                        currentResolved.getOrElse(index) { currentResolved.last() },
+                        secondaryResolved.getOrElse(index) { secondaryResolved.last() },
+                        progress,
+                    )
+                }
+                val seed = seeds[index % seeds.size]
+                val phase = seed.phase + index * 0.83f
+                val x = size.width * seed.baseX +
+                    size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase)
+                val y = size.height * seed.baseY +
+                    size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f)
+                val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
+                val radius = maxDimension * seed.radius * countScale * radiusPulse
+                renderers[index].draw(
+                    canvas = nativeCanvas,
+                    color = color,
+                    coreAlpha = coreAlpha,
+                    centerX = x,
+                    centerY = y,
+                    radius = radius,
+                )
+            }
         }
     }
 }
@@ -1566,12 +1634,38 @@ fun RawFlowBackground(
         targetFps = RawFlowTuningState.frameRateFps,
     )
     val blobSeeds = remember { flowBlobSeeds() }
-    val blobRenderers = remember {
-        List(FLOW_MAX_COLOR_COUNT) {
-            RetainedFlowRadialBlob(
-                stops = floatArrayOf(0f, 0.38f, 0.72f, 1f),
-                alphaMultipliers = floatArrayOf(1f, 0.72f, 0.28f, 0f),
+    val agslRenderer = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SinglePassFlowAgslRenderer(
+                stop1 = 0.38f,
+                stop2 = 0.72f,
+                alpha1 = 0.72f,
+                alpha2 = 0.28f,
             )
+        } else {
+            null
+        }
+    }
+    val blobRenderers = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            null
+        } else {
+            List(FLOW_MAX_COLOR_COUNT) {
+                RetainedFlowRadialBlob(
+                    stops = floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                    alphaMultipliers = floatArrayOf(1f, 0.72f, 0.28f, 0f),
+                )
+            }
+        }
+    }
+    val fallbackBlobRenderers = remember {
+        lazy(LazyThreadSafetyMode.NONE) {
+            List(FLOW_MAX_COLOR_COUNT) {
+                RetainedFlowRadialBlob(
+                    stops = floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                    alphaMultipliers = floatArrayOf(1f, 0.72f, 0.28f, 0f),
+                )
+            }
         }
     }
     Canvas(modifier = modifier.fillMaxSize().clipToBounds()) {
@@ -1580,8 +1674,8 @@ fun RawFlowBackground(
         } else {
             baseColorState.value
         }
-        drawRect(drawBaseColor)
         if (backgroundStyle == RawBackgroundStyle.STATIC) {
+            drawRect(drawBaseColor)
             val matrixColors = staticColors.ifEmpty { listOf(drawBaseColor) }
             drawRect(
                 brush = Brush.linearGradient(
@@ -1614,28 +1708,52 @@ fun RawFlowBackground(
             2 -> 1.05f
             else -> 0.92f
         }
+        val animatedTime = timeSecondsState.value * motionSpeed
+        val motion = if (canMove) 1f else 0f
+        val coreAlpha = if (isSystemDark) 0.88f else 0.82f
         val nativeCanvas = drawContext.canvas.nativeCanvas
-        repeat(colorCount) { index ->
-            val color = animatedColorSlots[index].value
-            val seed = blobSeeds[index % blobSeeds.size]
-            val phase = seed.phase + index * 0.83f
-            val motion = if (canMove) 1f else 0f
-            val animatedTime = timeSecondsState.value * motionSpeed
-            val x = size.width * seed.baseX +
-                size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase) * motion
-            val y = size.height * seed.baseY +
-                size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f) * motion
-            val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
-            val radius = maxDimension * seed.radius * countScale * radiusPulse
-            val coreAlpha = if (isSystemDark) 0.88f else 0.82f
-            blobRenderers[index].draw(
-                canvas = nativeCanvas,
-                color = color,
-                coreAlpha = coreAlpha,
-                centerX = x,
-                centerY = y,
-                radius = radius,
-            )
+        val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            agslRenderer != null &&
+            nativeCanvas.isHardwareAccelerated
+        if (useAgsl) {
+            repeat(colorCount) { index ->
+                val color = animatedColorSlots[index].value
+                val seed = blobSeeds[index % blobSeeds.size]
+                val phase = seed.phase + index * 0.83f
+                val x = size.width * seed.baseX +
+                    size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase) * motion
+                val y = size.height * seed.baseY +
+                    size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f) * motion
+                val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
+                val radius = maxDimension * seed.radius * countScale * radiusPulse
+                agslRenderer!!.setBlob(index, x, y, radius, color)
+            }
+            if (colorCount < FLOW_MAX_COLOR_COUNT) {
+                agslRenderer!!.clearBlobsFrom(colorCount)
+            }
+            agslRenderer!!.draw(nativeCanvas, size.width, size.height, drawBaseColor, coreAlpha)
+        } else {
+            drawRect(drawBaseColor)
+            val renderers = blobRenderers ?: fallbackBlobRenderers.value
+            repeat(colorCount) { index ->
+                val color = animatedColorSlots[index].value
+                val seed = blobSeeds[index % blobSeeds.size]
+                val phase = seed.phase + index * 0.83f
+                val x = size.width * seed.baseX +
+                    size.width * seed.amplitudeX * sin(animatedTime * seed.speedX + phase) * motion
+                val y = size.height * seed.baseY +
+                    size.height * seed.amplitudeY * cos(animatedTime * seed.speedY + phase * 1.21f) * motion
+                val radiusPulse = 1f + 0.11f * sin(animatedTime * seed.radiusSpeed + phase)
+                val radius = maxDimension * seed.radius * countScale * radiusPulse
+                renderers[index].draw(
+                    canvas = nativeCanvas,
+                    color = color,
+                    coreAlpha = coreAlpha,
+                    centerX = x,
+                    centerY = y,
+                    radius = radius,
+                )
+            }
         }
     }
 }

@@ -697,11 +697,16 @@ fun ComposePlayerContainer(
         dismissInlineQueue()
     }
 
+    var fullscreenVisualizerActive by remember { mutableStateOf(false) }
+    val parentFrameAnimationActive = LocalUiFrameAnimationActive.current
+    val underOverlayVisualizerEnabled = audioVisualizerEnabled && !fullscreenVisualizerActive
+
     CompositionLocalProvider(
         LocalPlayerPlaylistAction provides onAddSongToPlaylist,
         LocalAudioVisualizerStyle provides audioVisualizerStyle,
         LocalAudioVisualizerStyleChange provides onAudioVisualizerStyleChange,
         LocalAudioVisualizerParticleColorMode provides audioVisualizerParticleColorMode,
+        LocalUiFrameAnimationActive provides (parentFrameAnimationActive && !fullscreenVisualizerActive),
     ) {
     if (isImmersiveEnabled) {
         ImmersiveComposePlayerContainer(
@@ -712,7 +717,7 @@ fun ComposePlayerContainer(
             isPlaying = isPlaying,
             currentPositionMs = currentPositionMs,
             totalDurationMs = totalDurationMs,
-            audioVisualizerEnabled = audioVisualizerEnabled,
+            audioVisualizerEnabled = underOverlayVisualizerEnabled,
             audioSpectrum = audioSpectrum,
             audioSpectrumState = audioSpectrumState,
             audioVisualizerForeground = audioVisualizerForeground,
@@ -813,7 +818,7 @@ fun ComposePlayerContainer(
             currentPositionMs = currentPositionMs,
             currentPositionState = currentPositionState,
             totalDurationMs = totalDurationMs,
-            audioVisualizerEnabled = audioVisualizerEnabled,
+            audioVisualizerEnabled = underOverlayVisualizerEnabled,
             audioSpectrum = audioSpectrum,
             audioSpectrumState = audioSpectrumState,
             audioVisualizerForeground = audioVisualizerForeground,
@@ -934,6 +939,7 @@ fun ComposePlayerContainer(
         audioSpectrumState = audioSpectrumState,
         isPlaying = isPlaying,
         currentSong = currentSong,
+        onActiveChanged = { fullscreenVisualizerActive = it },
     )
 
     OriginalArtworkViewerDialog(
