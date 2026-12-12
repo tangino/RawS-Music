@@ -1,6 +1,8 @@
 #include "stereo_spectrum_analyzer.h"
 
+#ifndef RAWSMUSIC_DISABLE_JNI
 #include <jni.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -13,13 +15,13 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kMinimumFrequency = 25.0f;
 constexpr float kMaximumFrequency = 20000.0f;
 constexpr float kAnalysisLowPassHz = 18500.0f;
-constexpr float kNoiseFloorDb = -66.0f;
-constexpr float kSpectrumCeilingDb = -8.0f;
+constexpr float kNoiseFloorDb = -56.0f;
+constexpr float kSpectrumCeilingDb = -6.0f;
 constexpr float kRisePerSecond = 20.0f;
 constexpr float kFallPerSecond = 4.5f;
-constexpr float kSilenceRms = 0.00030f;
+constexpr float kSilenceRms = 0.0012f;
 constexpr float kBreathHz = 0.18f;
-constexpr float kEnergyFloorDb = -42.0f;
+constexpr float kEnergyFloorDb = -38.0f;
 constexpr float kEnergyCeilingDb = -10.0f;
 constexpr float kEnergyRisePerSecond = 18.0f;
 constexpr float kEnergyFallPerSecond = 4.5f;
@@ -28,6 +30,19 @@ constexpr int kPcmS16Le = 1;
 constexpr int kPcmS24PackedLe = 2;
 constexpr int kPcmS32Le = 3;
 constexpr int kPcmFloat32Le = 4;
+
+// IEC 61672 A-weighting curve (dB relative to 1 kHz), used to attenuate
+// near-inaudible sub-bass rumble / room noise and ultrasonic floor.
+float aWeightingDb(float frequencyHz) {
+    const float f = std::max(frequencyHz, 1.0f);
+    const float f2 = f * f;
+    const float num = 12194.0f * 12194.0f * f2 * f2;
+    const float den = (f2 + 20.6f * 20.6f) *
+        std::sqrt((f2 + 107.7f * 107.7f) * (f2 + 737.9f * 737.9f)) *
+        (f2 + 12194.0f * 12194.0f);
+    if (den <= 0.0f) return -80.0f;
+    return 20.0f * std::log10(num / den) + 2.0f;
+}
 
 double monotonicSeconds() {
     return std::chrono::duration<double>(
@@ -63,13 +78,32 @@ MonoSpectrumAnalyzer::MonoSpectrumAnalyzer()
         const float highT = static_cast<float>(band + 1) / kBandCount;
         const float lowFrequency = kMinimumFrequency * std::pow(ratio, lowT);
         const float highFrequency = kMinimumFrequency * std::pow(ratio, highT);
+        const float centerFrequency = std::sqrt(lowFrequency * highFrequency);
         int lowBin = static_cast<int>(std::floor(lowFrequency * kFftSize / kAnalysisSampleRate));
         int highBin = static_cast<int>(std::ceil(highFrequency * kFftSize / kAnalysisSampleRate));
         lowBin = std::clamp(lowBin, 1, kFftSize / 2 - 1);
         highBin = std::clamp(std::max(lowBin, highBin), lowBin, kFftSize / 2 - 1);
         m_bandLowBins[band] = lowBin;
         m_bandHighBins[band] = highBin;
-        m_bandTilts[band] = 1.06f - 0.16f * highT;
+        // Soft perceptual weighting: suppress near-inaudible sub-bass/mains hum
+        // while keeping musical kick/bass punch responsive.
+        const float subBassExtraDb = centerFrequency < 45.0f
+            ? -12.0f * (45.0f - centerFrequency) / 20.0f
+            : 0.0f;
+        m_bandWeightDb[band] = 0.32f * aWeightingDb(centerFrequency) + subBassExtraDb;
+    }
+
+    m_binEnergyWeights.fill(0.0f);
+    const float binHz = static_cast<float>(kAnalysisSampleRate) / static_cast<float>(kFftSize);
+    for (int bin = 1; bin < kFftSize / 2; ++bin) {
+        const float freq = static_cast<float>(bin) * binHz;
+        if (freq < kMinimumFrequency || freq > kAnalysisLowPassHz) continue;
+        // Perceptual loudness power weight for full-window RMS envelope.
+        const float subBassExtraDb = freq < 40.0f
+            ? -12.0f * (40.0f - freq) / 15.0f
+            : 0.0f;
+        const float weightDb = 0.40f * aWeightingDb(freq) + subBassExtraDb;
+        m_binEnergyWeights[bin] = std::pow(10.0f, weightDb / 10.0f);
     }
 }
 
@@ -103,7 +137,6 @@ bool MonoSpectrumAnalyzer::analyzePcm(
         m_lowPassMono = 0.0f;
     }
 
-    double squareSum = 0.0;
     for (int frame = 0; frame < frameCount; ++frame) {
         const std::uint8_t* base = data + frame * frameBytes;
         double mixed = 0.0;
@@ -116,29 +149,26 @@ bool MonoSpectrumAnalyzer::analyzePcm(
         }
         const float mono = static_cast<float>(mixed / static_cast<double>(channels));
         appendSourceFrame(mono, sourceSampleRate);
-        squareSum += static_cast<double>(mono) * mono;
     }
-
-    const float rms = std::sqrt(
-        static_cast<float>(squareSum / static_cast<double>(frameCount))
-    );
-    m_lastInputRms = rms;
 
     // A partially filled Hann window produces severe spectral leakage and unstable peaks.
     // Keep the first activation visually quiet until one complete FFT window is available.
     if (m_validFrames < kFftSize) {
         m_smoothed.fill(0.0f);
         m_lastTargets.fill(0.0f);
+        m_lastInputRms = 0.0f;
         m_lastPcmSeconds = monotonicSeconds();
         copyOutput(output, outputCount);
         return true;
     }
 
     std::array<float, kBandCount> targets{};
-    transform(targets);
+    float perceptualRms = 0.0f;
+    transform(targets, perceptualRms);
+    m_lastInputRms = perceptualRms;
     m_lastTargets = targets;
     m_lastPcmSeconds = monotonicSeconds();
-    updateSmoothedBands(targets, rms, nextDeltaSeconds(), true);
+    updateSmoothedBands(targets, perceptualRms, nextDeltaSeconds(), true);
     copyOutput(output, outputCount);
     return true;
 }
@@ -237,7 +267,10 @@ void MonoSpectrumAnalyzer::appendFrame(float mono) {
     m_validFrames = std::min(kFftSize, m_validFrames + 1);
 }
 
-void MonoSpectrumAnalyzer::transform(std::array<float, kBandCount>& targetBands) {
+void MonoSpectrumAnalyzer::transform(
+    std::array<float, kBandCount>& targetBands,
+    float& perceptualRms
+) {
     const int zeroPadding = kFftSize - m_validFrames;
     double mean = 0.0;
     for (int i = 0; i < m_validFrames; ++i) {
@@ -258,6 +291,17 @@ void MonoSpectrumAnalyzer::transform(std::array<float, kBandCount>& targetBands)
     fft(m_fftBuffer);
 
     const float magnitudeScale = 4.0f / static_cast<float>(kFftSize);
+    // Compute DC-free, perceptually weighted full-window RMS via Parseval's theorem
+    // (for Hann window coherent-gain scaled magnitudes, RMS^2 = (1/3) * sum(mag_k^2 * W_k)).
+    double weightedPowerSum = 0.0;
+    for (int bin = 1; bin < kFftSize / 2; ++bin) {
+        const float weight = m_binEnergyWeights[bin];
+        if (weight <= 0.0f) continue;
+        const float magnitude = std::abs(m_fftBuffer[bin]) * magnitudeScale;
+        weightedPowerSum += static_cast<double>(magnitude) * magnitude * weight;
+    }
+    perceptualRms = std::sqrt(static_cast<float>(weightedPowerSum / 3.0));
+
     for (int band = 0; band < kBandCount; ++band) {
         const int lowBin = m_bandLowBins[band];
         const int highBin = m_bandHighBins[band];
@@ -272,16 +316,15 @@ void MonoSpectrumAnalyzer::transform(std::array<float, kBandCount>& targetBands)
             ++binCount;
         }
         const float rmsMagnitude = binCount > 0 ? std::sqrt(energy / binCount) : 0.0f;
-        const float magnitude = peakMagnitude * 0.68f + rmsMagnitude * 0.32f;
-        const float db = 20.0f * std::log10(std::max(magnitude, 1.0e-9f));
+        const float magnitude = peakMagnitude * 0.55f + rmsMagnitude * 0.45f;
+        const float db = 20.0f * std::log10(std::max(magnitude, 1.0e-9f)) + m_bandWeightDb[band];
         const float normalized = std::clamp(
             (db - kNoiseFloorDb) / (kSpectrumCeilingDb - kNoiseFloorDb),
             0.0f,
             1.0f
         );
 
-        // Keep the natural low-to-high energy slope instead of lifting weak treble into a wall.
-        targetBands[band] = std::clamp(std::pow(normalized, 1.45f) * m_bandTilts[band], 0.0f, 1.0f);
+        targetBands[band] = std::clamp(std::pow(normalized, 1.45f), 0.0f, 1.0f);
     }
 }
 
@@ -339,8 +382,8 @@ void MonoSpectrumAnalyzer::updateSmoothedBands(
     } else {
         m_energyEnvelope = std::max(energyTarget, m_energyEnvelope - energyStep);
     }
-    // Do not invent energy in quiet passages. The tiny floor only prevents numerical flicker.
-    const float energyScale = 0.02f + 1.06f * m_energyEnvelope;
+    // Keep quiet passages genuinely calm without inventing a floor.
+    const float energyScale = 1.05f * m_energyEnvelope;
 
     for (int band = 0; band < kBandCount; ++band) {
         const float bandPhase = static_cast<float>(band) * 0.13f;
@@ -373,6 +416,7 @@ void MonoSpectrumAnalyzer::copyOutput(float* output, int outputCount) const {
     std::copy(m_smoothed.begin(), m_smoothed.end(), output);
 }
 
+#ifndef RAWSMUSIC_DISABLE_JNI
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_rawsmusic_module_player_dsp_NativeStereoSpectrumAnalyzer_nativeAnalyze(
@@ -472,3 +516,4 @@ Java_com_rawsmusic_module_player_dsp_NativeStereoSpectrumAnalyzer_nativeReset(
     std::lock_guard<std::mutex> lock(gAnalyzerMutex);
     gAnalyzer.reset();
 }
+#endif

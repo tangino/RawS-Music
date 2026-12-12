@@ -811,8 +811,8 @@ fun AlbumArtworkSpectrumOverlay(
                 val count = sEnd - sStart
                 val rms = if (count > 0) sqrt(squareSum / count) else 0f
                 val level = (maximum * 0.76f + rms * 0.24f).coerceIn(0f, 1f)
-                val gated = ((level - 0.006f) / 0.994f).coerceIn(0f, 1f)
-                val shaped = gated.pow(0.96f)
+                val gated = ((level - 0.012f) / 0.988f).coerceIn(0f, 1f)
+                val shaped = gated.pow(1.05f)
                 barHalfHeights[band] = minimumHalfHeight + maximumHalfHeight * shaped
                 barHasHalos[band] = shaped > 0.01f
             }
@@ -1183,7 +1183,8 @@ fun EnergyRibbonSpectrumOverlay(
             val band = (fraction * (MONO_BAND_COUNT - 1)).roundToInt()
                 .coerceIn(0, MONO_BAND_COUNT - 1)
             val level = motion.levels[band].coerceIn(0f, 1f)
-            val shaped = level.pow(0.72f)
+            val gated = ((level - 0.010f) / 0.990f).coerceIn(0f, 1f)
+            val shaped = gated.pow(0.88f)
             val microMotion = sin(time * 2.0f + sample * 0.31f) *
                 2.0f * density * shaped
             val x = fraction * size.width

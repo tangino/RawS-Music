@@ -39,7 +39,7 @@ private:
     float decodeSample(const std::uint8_t* sample, int sampleEncoding, int validBitsPerSample) const;
     void appendSourceFrame(float mono, int sourceSampleRate);
     void appendFrame(float mono);
-    void transform(std::array<float, kBandCount>& targetBands);
+    void transform(std::array<float, kBandCount>& targetBands, float& perceptualRms);
     void fft(std::vector<std::complex<float>>& values) const;
     void updateSmoothedBands(
         const std::array<float, kBandCount>& targets,
@@ -56,7 +56,8 @@ private:
     std::array<float, kFftSize> m_hann{};
     std::array<int, kBandCount> m_bandLowBins{};
     std::array<int, kBandCount> m_bandHighBins{};
-    std::array<float, kBandCount> m_bandTilts{};
+    std::array<float, kBandCount> m_bandWeightDb{};
+    std::array<float, kFftSize / 2> m_binEnergyWeights{};
     std::vector<std::complex<float>> m_fftBuffer;
     int m_writeIndex = 0;
     int m_validFrames = 0;

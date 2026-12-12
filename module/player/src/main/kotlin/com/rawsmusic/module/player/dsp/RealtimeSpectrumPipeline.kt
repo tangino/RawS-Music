@@ -34,6 +34,8 @@ class RealtimeSpectrumPipeline(
 
     private val frameLock = ReentrantLock()
     private val lifecycleLock = Any()
+    private val analyzerLock = Any()
+    private val analyzer = PerceptualSpectrumAnalyzer()
     private val executor = ScheduledThreadPoolExecutor(
         1,
         ThreadFactory { runnable ->
@@ -118,7 +120,9 @@ class RealtimeSpectrumPipeline(
                 }
                 lastTickNs = 0L
                 executor.execute {
-                    NativeStereoSpectrumAnalyzer.reset()
+                    synchronized(analyzerLock) {
+                        analyzer.reset()
+                    }
                     val buf = nextOutputBuffer()
                     buf.fill(0f)
                     onSpectrum(buf)
@@ -137,7 +141,9 @@ class RealtimeSpectrumPipeline(
                 }
                 lastTickNs = 0L
                 executor.execute {
-                    NativeStereoSpectrumAnalyzer.reset()
+                    synchronized(analyzerLock) {
+                        analyzer.reset()
+                    }
                     val buf = nextOutputBuffer()
                     buf.fill(0f)
                     onSpectrum(buf)
@@ -292,18 +298,20 @@ class RealtimeSpectrumPipeline(
         }
 
         val outBuf = nextOutputBuffer()
-        val updated = if (sliceBytes > 0) {
-            NativeStereoSpectrumAnalyzer.analyze(
-                buffer = sliceBuffer,
-                read = sliceBytes,
-                channels = channels,
-                sampleRate = sampleRate,
-                sampleEncoding = sampleEncoding,
-                validBitsPerSample = validBitsPerSample,
-                output = outBuf
-            )
-        } else {
-            NativeStereoSpectrumAnalyzer.tick(paused = !playing, output = outBuf)
+        val updated = synchronized(analyzerLock) {
+            if (sliceBytes > 0) {
+                analyzer.analyze(
+                    buffer = sliceBuffer,
+                    read = sliceBytes,
+                    channels = channels,
+                    sampleRate = sampleRate,
+                    sampleEncoding = sampleEncoding,
+                    validBitsPerSample = validBitsPerSample,
+                    output = outBuf
+                )
+            } else {
+                analyzer.tick(paused = !playing, output = outBuf)
+            }
         }
         if (updated && active && !closed) {
             onSpectrum(outBuf)
@@ -319,6 +327,8 @@ class RealtimeSpectrumPipeline(
             ticker = null
         }
         executor.shutdownNow()
-        NativeStereoSpectrumAnalyzer.reset()
+        synchronized(analyzerLock) {
+            analyzer.reset()
+        }
     }
 }
