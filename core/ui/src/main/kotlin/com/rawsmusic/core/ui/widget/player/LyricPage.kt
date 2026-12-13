@@ -190,6 +190,19 @@ fun LyricPage(
     var spectrumBarWidthDp by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumBarWidthDp) }
     var spectrumShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowPeakCaps) }
     var spectrumShowReflection by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowReflection) }
+    var audioMotionMode by remember { mutableStateOf(AudioMotionDrawMode.from(AppPreferences.UI.AudioMotion.mode)) }
+    var audioMotionBarColorMode by remember { mutableStateOf(AudioMotionBarColorMode.from(AppPreferences.UI.AudioMotion.barColorMode)) }
+    var audioMotionSensitivity by remember { mutableStateOf(AudioMotionSensitivity.from(AppPreferences.UI.AudioMotion.sensitivity)) }
+    var audioMotionGradient by remember { mutableStateOf(AudioMotionGradient.fromId(AppPreferences.UI.AudioMotion.gradient)) }
+    var audioMotionLedBars by remember { mutableStateOf(AppPreferences.UI.AudioMotion.ledBars) }
+    var audioMotionRoundBars by remember { mutableStateOf(AppPreferences.UI.AudioMotion.roundBars) }
+    var audioMotionMirror by remember { mutableStateOf(AppPreferences.UI.AudioMotion.mirrorEnabled) }
+    var audioMotionSmoothing by remember { mutableStateOf(AppPreferences.UI.AudioMotion.smoothing.coerceIn(0.0f, 0.95f)) }
+    var audioMotionMinFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.minFreq) }
+    var audioMotionMaxFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.maxFreq) }
+    var audioMotionFrequencyScale by remember { mutableStateOf(AudioMotionFrequencyScale.from(AppPreferences.UI.AudioMotion.frequencyScale)) }
+    var audioMotionLinearAmplitude by remember { mutableStateOf(AppPreferences.UI.AudioMotion.linearAmplitude) }
+    var audioMotionFftSize by remember { mutableStateOf(AppPreferences.UI.AudioMotion.fftSize) }
     var vinylCoverAlpha by remember { mutableStateOf(AppPreferences.UI.lyricVinylCoverAlpha) }
     var spectrumShowLyrics by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowLyrics) }
     var vinylMode by remember { mutableStateOf(false) }
@@ -578,16 +591,29 @@ fun LyricPage(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        FullScreenBarSpectrumView(
+                        FullScreenAudioMotionSpectrumView(
                             audioSpectrum = audioSpectrum,
                             audioSpectrumState = audioSpectrumState,
                             isPlaying = isPlaying,
                             brightColor = brightestColor,
                             accentColor = accent,
                             topPadding = spectrumTopPadding,
+                            drawMode = audioMotionMode,
+                            barColorMode = audioMotionBarColorMode,
+                            sensitivity = audioMotionSensitivity,
+                            gradient = audioMotionGradient,
+                            minFreqHz = audioMotionMinFreq,
+                            maxFreqHz = audioMotionMaxFreq,
+                            frequencyScale = audioMotionFrequencyScale,
+                            linearAmplitude = audioMotionLinearAmplitude,
+                            fftSize = audioMotionFftSize,
+                            ledBars = audioMotionLedBars,
+                            roundBars = audioMotionRoundBars,
                             barWidthDp = spectrumBarWidthDp,
                             showPeakCaps = spectrumShowPeakCaps,
                             showReflection = spectrumShowReflection,
+                            mirrorEnabled = audioMotionMirror,
+                            smoothing = audioMotionSmoothing,
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
@@ -951,6 +977,19 @@ fun LyricPage(
             show = showSpectrumSettings,
             spectrumStyle = spectrumStyle,
             waveColorMode = spectrumWaveColorMode,
+            audioMotionMode = audioMotionMode,
+            audioMotionBarColorMode = audioMotionBarColorMode,
+            audioMotionSensitivity = audioMotionSensitivity,
+            audioMotionGradient = audioMotionGradient,
+            audioMotionLedBars = audioMotionLedBars,
+            audioMotionRoundBars = audioMotionRoundBars,
+            audioMotionMirror = audioMotionMirror,
+            audioMotionSmoothing = audioMotionSmoothing,
+            audioMotionMinFreq = audioMotionMinFreq,
+            audioMotionMaxFreq = audioMotionMaxFreq,
+            audioMotionFrequencyScale = audioMotionFrequencyScale,
+            audioMotionLinearAmplitude = audioMotionLinearAmplitude,
+            audioMotionFftSize = audioMotionFftSize,
             barWidthDp = spectrumBarWidthDp,
             showPeakCaps = spectrumShowPeakCaps,
             showReflection = spectrumShowReflection,
@@ -966,6 +1005,77 @@ fun LyricPage(
                 spectrumWaveColorMode = clamped
                 AppPreferences.UI.lyricSpectrumWaveColorMode = clamped
             },
+            onAudioMotionModeChange = { mode ->
+                audioMotionMode = mode
+                AppPreferences.UI.AudioMotion.mode = mode.value
+            },
+            onAudioMotionBarColorModeChange = { colorMode ->
+                audioMotionBarColorMode = colorMode
+                AppPreferences.UI.AudioMotion.barColorMode = colorMode.value
+            },
+            onAudioMotionSensitivityChange = { sens ->
+                audioMotionSensitivity = sens
+                AppPreferences.UI.AudioMotion.sensitivity = sens.value
+            },
+            onAudioMotionGradientChange = { gradient ->
+                audioMotionGradient = gradient
+                AppPreferences.UI.AudioMotion.gradient = gradient.id
+            },
+            onAudioMotionLedBarsChange = { enabled ->
+                audioMotionLedBars = enabled
+                AppPreferences.UI.AudioMotion.ledBars = enabled
+                if (enabled && audioMotionRoundBars) {
+                    audioMotionRoundBars = false
+                    AppPreferences.UI.AudioMotion.roundBars = false
+                }
+            },
+            onAudioMotionRoundBarsChange = { enabled ->
+                audioMotionRoundBars = enabled
+                AppPreferences.UI.AudioMotion.roundBars = enabled
+                if (enabled && audioMotionLedBars) {
+                    audioMotionLedBars = false
+                    AppPreferences.UI.AudioMotion.ledBars = false
+                }
+            },
+            onAudioMotionMirrorChange = { enabled ->
+                audioMotionMirror = enabled
+                AppPreferences.UI.AudioMotion.mirrorEnabled = enabled
+            },
+            onAudioMotionSmoothingChange = { value ->
+                val clamped = value.coerceIn(0.0f, 0.95f)
+                audioMotionSmoothing = clamped
+                AppPreferences.UI.AudioMotion.smoothing = clamped
+            },
+            onAudioMotionMinFreqChange = { minFreq ->
+                audioMotionMinFreq = minFreq
+                AppPreferences.UI.AudioMotion.minFreq = minFreq
+                if (audioMotionMaxFreq <= minFreq) {
+                    val nextMax = AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > minFreq } ?: 22000
+                    audioMotionMaxFreq = nextMax
+                    AppPreferences.UI.AudioMotion.maxFreq = nextMax
+                }
+            },
+            onAudioMotionMaxFreqChange = { maxFreq ->
+                val validMax = if (maxFreq <= audioMotionMinFreq) {
+                    AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > audioMotionMinFreq } ?: 22000
+                } else {
+                    maxFreq
+                }
+                audioMotionMaxFreq = validMax
+                AppPreferences.UI.AudioMotion.maxFreq = validMax
+            },
+            onAudioMotionFrequencyScaleChange = { scale ->
+                audioMotionFrequencyScale = scale
+                AppPreferences.UI.AudioMotion.frequencyScale = scale.value
+            },
+            onAudioMotionLinearAmplitudeChange = { linear ->
+                audioMotionLinearAmplitude = linear
+                AppPreferences.UI.AudioMotion.linearAmplitude = linear
+            },
+            onAudioMotionFftSizeChange = { size ->
+                audioMotionFftSize = size
+                AppPreferences.UI.AudioMotion.fftSize = size
+            },
             onBarWidthChange = { newWidth ->
                 val clamped = newWidth.coerceIn(3f, 16f)
                 spectrumBarWidthDp = clamped
@@ -974,10 +1084,12 @@ fun LyricPage(
             onShowPeakCapsChange = { enabled ->
                 spectrumShowPeakCaps = enabled
                 AppPreferences.UI.lyricSpectrumShowPeakCaps = enabled
+                AppPreferences.UI.AudioMotion.showPeaks = enabled
             },
             onShowReflectionChange = { enabled ->
                 spectrumShowReflection = enabled
                 AppPreferences.UI.lyricSpectrumShowReflection = enabled
+                AppPreferences.UI.AudioMotion.reflexEnabled = enabled
             },
             onVinylCoverAlphaChange = { alpha ->
                 val clamped = alpha.coerceIn(0.15f, 1.0f)
@@ -991,6 +1103,19 @@ fun LyricPage(
             onResetDefaults = {
                 spectrumStyle = 0
                 spectrumWaveColorMode = 0
+                audioMotionMode = AudioMotionDrawMode.Bars
+                audioMotionBarColorMode = AudioMotionBarColorMode.Gradient
+                audioMotionSensitivity = AudioMotionSensitivity.Medium
+                audioMotionGradient = AudioMotionGradient.Prism
+                audioMotionLedBars = false
+                audioMotionRoundBars = false
+                audioMotionMirror = false
+                audioMotionSmoothing = 0.70f
+                audioMotionMinFreq = 20
+                audioMotionMaxFreq = 20000
+                audioMotionFrequencyScale = AudioMotionFrequencyScale.Log
+                audioMotionLinearAmplitude = true
+                audioMotionFftSize = 4096
                 spectrumBarWidthDp = 7.5f
                 spectrumShowPeakCaps = true
                 spectrumShowReflection = true
@@ -998,6 +1123,21 @@ fun LyricPage(
                 spectrumShowLyrics = true
                 AppPreferences.UI.lyricSpectrumStyle = 0
                 AppPreferences.UI.lyricSpectrumWaveColorMode = 0
+                AppPreferences.UI.AudioMotion.mode = AudioMotionDrawMode.Bars.value
+                AppPreferences.UI.AudioMotion.barColorMode = AudioMotionBarColorMode.Gradient.value
+                AppPreferences.UI.AudioMotion.sensitivity = AudioMotionSensitivity.Medium.value
+                AppPreferences.UI.AudioMotion.gradient = AudioMotionGradient.Prism.id
+                AppPreferences.UI.AudioMotion.ledBars = false
+                AppPreferences.UI.AudioMotion.roundBars = false
+                AppPreferences.UI.AudioMotion.mirrorEnabled = false
+                AppPreferences.UI.AudioMotion.smoothing = 0.70f
+                AppPreferences.UI.AudioMotion.minFreq = 20
+                AppPreferences.UI.AudioMotion.maxFreq = 20000
+                AppPreferences.UI.AudioMotion.frequencyScale = AudioMotionFrequencyScale.Log.value
+                AppPreferences.UI.AudioMotion.linearAmplitude = true
+                AppPreferences.UI.AudioMotion.fftSize = 4096
+                AppPreferences.UI.AudioMotion.showPeaks = true
+                AppPreferences.UI.AudioMotion.reflexEnabled = true
                 AppPreferences.UI.lyricSpectrumBarWidthDp = 7.5f
                 AppPreferences.UI.lyricSpectrumShowPeakCaps = true
                 AppPreferences.UI.lyricSpectrumShowReflection = true
@@ -2490,10 +2630,90 @@ private fun SpectrumOptionSegmentRow(
 }
 
 @Composable
+private fun SpectrumOptionGrid(
+    options: List<String>,
+    selectedIndex: Int,
+    columns: Int = 3,
+    onSelect: (Int) -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val rows = remember(options, columns) {
+        options.withIndex().chunked(columns.coerceAtLeast(1))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.65f))
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                rowItems.forEach { (index, label) ->
+                    val selected = index == selectedIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                if (selected) scheme.primary.copy(alpha = 0.18f) else Color.Transparent
+                            )
+                            .then(
+                                if (selected) {
+                                    Modifier.border(
+                                        width = 0.75.dp,
+                                        color = scheme.primary.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(11.dp),
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable { onSelect(index) }
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) scheme.primary else scheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                val emptySlots = columns - rowItems.size
+                repeat(emptySlots) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LyricSpectrumSettingsDialog(
     show: Boolean,
     spectrumStyle: Int,
     waveColorMode: Int,
+    audioMotionMode: AudioMotionDrawMode,
+    audioMotionBarColorMode: AudioMotionBarColorMode,
+    audioMotionSensitivity: AudioMotionSensitivity,
+    audioMotionGradient: AudioMotionGradient,
+    audioMotionLedBars: Boolean,
+    audioMotionRoundBars: Boolean,
+    audioMotionMirror: Boolean,
+    audioMotionSmoothing: Float,
+    audioMotionMinFreq: Int,
+    audioMotionMaxFreq: Int,
+    audioMotionFrequencyScale: AudioMotionFrequencyScale,
+    audioMotionLinearAmplitude: Boolean,
+    audioMotionFftSize: Int,
     barWidthDp: Float,
     showPeakCaps: Boolean,
     showReflection: Boolean,
@@ -2501,6 +2721,19 @@ private fun LyricSpectrumSettingsDialog(
     showLyrics: Boolean,
     onSpectrumStyleChange: (Int) -> Unit,
     onWaveColorModeChange: (Int) -> Unit,
+    onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
+    onAudioMotionBarColorModeChange: (AudioMotionBarColorMode) -> Unit,
+    onAudioMotionSensitivityChange: (AudioMotionSensitivity) -> Unit,
+    onAudioMotionGradientChange: (AudioMotionGradient) -> Unit,
+    onAudioMotionLedBarsChange: (Boolean) -> Unit,
+    onAudioMotionRoundBarsChange: (Boolean) -> Unit,
+    onAudioMotionMirrorChange: (Boolean) -> Unit,
+    onAudioMotionSmoothingChange: (Float) -> Unit,
+    onAudioMotionMinFreqChange: (Int) -> Unit,
+    onAudioMotionMaxFreqChange: (Int) -> Unit,
+    onAudioMotionFrequencyScaleChange: (AudioMotionFrequencyScale) -> Unit,
+    onAudioMotionLinearAmplitudeChange: (Boolean) -> Unit,
+    onAudioMotionFftSizeChange: (Int) -> Unit,
     onBarWidthChange: (Float) -> Unit,
     onShowPeakCapsChange: (Boolean) -> Unit,
     onShowReflectionChange: (Boolean) -> Unit,
@@ -2526,7 +2759,7 @@ private fun LyricSpectrumSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // 0. 频谱样式切换：经典柱状 / 极光波浪
+                // 0. 频谱样式切换：audioMotion / 极光波浪
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.lyric_spectrum_style),
@@ -2536,7 +2769,7 @@ private fun LyricSpectrumSettingsDialog(
                 )
                 SpectrumOptionSegmentRow(
                     options = listOf(
-                        stringResource(R.string.lyric_spectrum_style_bars),
+                        stringResource(R.string.player_more_visualizer_audiomotion),
                         stringResource(R.string.lyric_spectrum_style_aurora),
                     ),
                     selectedIndex = spectrumStyle.coerceIn(0, 1),
@@ -2563,7 +2796,300 @@ private fun LyricSpectrumSettingsDialog(
                     )
                 }
             } else {
-                // 1. 经典柱状：频谱单条宽度滑块（实时生效）
+                // 1. 显示样式：Bars / FFT / Graph
+                val drawModes = AudioMotionDrawMode.entries
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_draw_mode_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = drawModes.map { stringResource(it.titleRes) },
+                        selectedIndex = drawModes.indexOf(audioMotionMode).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            drawModes.getOrNull(idx)?.let(onAudioMotionModeChange)
+                        },
+                    )
+                }
+
+                // 2. Bar Color Mode：Gradient / Index / Level（Bars 与 FFT 模式支持）
+                if (audioMotionMode != AudioMotionDrawMode.Graph) {
+                    val colorModes = AudioMotionBarColorMode.entries
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.audiomotion_bar_color_mode_title),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        SpectrumOptionSegmentRow(
+                            options = colorModes.map { stringResource(it.titleRes) },
+                            selectedIndex = colorModes.indexOf(audioMotionBarColorMode).coerceAtLeast(0),
+                            onSelect = { idx ->
+                                colorModes.getOrNull(idx)?.let(onAudioMotionBarColorModeChange)
+                            },
+                        )
+                    }
+                }
+
+                // 3. 灵敏度：Low / Medium（默认）/ High
+                val sensitivities = AudioMotionSensitivity.entries
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_sensitivity_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = sensitivities.map { stringResource(it.titleRes) },
+                        selectedIndex = sensitivities.indexOf(audioMotionSensitivity).coerceAtLeast(1),
+                        onSelect = { idx ->
+                            sensitivities.getOrNull(idx)?.let(onAudioMotionSensitivityChange)
+                        },
+                    )
+                }
+
+                // 4. Gradients 配色：17 套官方色板 + 跟随封面
+                val gradients = AudioMotionGradient.entries
+                val followCoverLabel = stringResource(R.string.audiomotion_gradient_follow_cover)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_gradient_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionGrid(
+                        options = gradients.map { grad ->
+                            if (grad == AudioMotionGradient.FollowCover) followCoverLabel else grad.displayName
+                        },
+                        selectedIndex = gradients.indexOf(audioMotionGradient).coerceAtLeast(0),
+                        columns = 3,
+                        onSelect = { idx ->
+                            gradients.getOrNull(idx)?.let(onAudioMotionGradientChange)
+                        },
+                    )
+                }
+
+                // 5. Bars 专属控制：柱宽、LED 灯柱、圆顶柱状
+                if (audioMotionMode == AudioMotionDrawMode.Bars) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lyric_spectrum_bar_width),
+                                color = scheme.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f dp", barWidthDp),
+                                color = scheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Slider(
+                            value = barWidthDp.coerceIn(3f, 16f),
+                            onValueChange = { raw ->
+                                val snapped = (kotlin.math.round(raw * 2f) / 2f).coerceIn(3f, 16f)
+                                onBarWidthChange(snapped)
+                            },
+                            valueRange = 3f..16f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAudioMotionLedBarsChange(!audioMotionLedBars) }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.audiomotion_led_bars_title),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        )
+                        Switch(
+                            checked = audioMotionLedBars,
+                            onCheckedChange = onAudioMotionLedBarsChange,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAudioMotionRoundBarsChange(!audioMotionRoundBars) }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.audiomotion_round_bars_title),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        )
+                        Switch(
+                            checked = audioMotionRoundBars,
+                            onCheckedChange = onAudioMotionRoundBarsChange,
+                        )
+                    }
+                }
+
+                // 6. Frequency Range（最低/最高频率范围）
+                var expandedFreqPicker by remember { mutableStateOf(0) } // 0=收起，1=选最低，2=选最高
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_freq_range_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (expandedFreqPicker == 1) scheme.primary.copy(alpha = 0.16f)
+                                    else scheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                )
+                                .clickable { expandedFreqPicker = if (expandedFreqPicker == 1) 0 else 1 }
+                                .padding(vertical = 9.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.audiomotion_freq_range_min)}: ${formatAudioMotionFreqLabel(audioMotionMinFreq)}",
+                                color = if (expandedFreqPicker == 1) scheme.primary else scheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "to",
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 13.sp,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (expandedFreqPicker == 2) scheme.primary.copy(alpha = 0.16f)
+                                    else scheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                )
+                                .clickable { expandedFreqPicker = if (expandedFreqPicker == 2) 0 else 2 }
+                                .padding(vertical = 9.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.audiomotion_freq_range_max)}: ${formatAudioMotionFreqLabel(audioMotionMaxFreq)}",
+                                color = if (expandedFreqPicker == 2) scheme.primary else scheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (expandedFreqPicker == 1) {
+                        SpectrumOptionGrid(
+                            options = AUDIOMOTION_MIN_FREQ_OPTIONS.map(::formatAudioMotionFreqLabel),
+                            selectedIndex = AUDIOMOTION_MIN_FREQ_OPTIONS.indexOf(audioMotionMinFreq).coerceAtLeast(0),
+                            columns = 4,
+                            onSelect = { idx ->
+                                AUDIOMOTION_MIN_FREQ_OPTIONS.getOrNull(idx)?.let(onAudioMotionMinFreqChange)
+                                expandedFreqPicker = 0
+                            },
+                        )
+                    } else if (expandedFreqPicker == 2) {
+                        val validMaxOptions = AUDIOMOTION_MAX_FREQ_OPTIONS.filter { it > audioMotionMinFreq }
+                        SpectrumOptionGrid(
+                            options = validMaxOptions.map(::formatAudioMotionFreqLabel),
+                            selectedIndex = validMaxOptions.indexOf(audioMotionMaxFreq).coerceAtLeast(0),
+                            columns = 4,
+                            onSelect = { idx ->
+                                validMaxOptions.getOrNull(idx)?.let(onAudioMotionMaxFreqChange)
+                                expandedFreqPicker = 0
+                            },
+                        )
+                    }
+                }
+
+                // 7. Frequency Scale：Bark / Linear / Log / Mel
+                val freqScales = AudioMotionFrequencyScale.entries
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_freq_scale_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = freqScales.map { it.displayName },
+                        selectedIndex = freqScales.indexOf(audioMotionFrequencyScale).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            freqScales.getOrNull(idx)?.let(onAudioMotionFrequencyScaleChange)
+                        },
+                    )
+                }
+
+                // 8. Level Scale：Decibels / Linear
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_level_scale_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.audiomotion_level_scale_decibels),
+                            stringResource(R.string.audiomotion_level_scale_linear),
+                        ),
+                        selectedIndex = if (audioMotionLinearAmplitude) 1 else 0,
+                        onSelect = { idx -> onAudioMotionLinearAmplitudeChange(idx == 1) },
+                    )
+                }
+
+                // 9. FFT Size：1k / 2k / 4k / 8k / 16k / 32k
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audiomotion_fft_size_title),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = AUDIOMOTION_FFT_SIZE_OPTIONS.map { it.second },
+                        selectedIndex = AUDIOMOTION_FFT_SIZE_OPTIONS.indexOfFirst { it.first == audioMotionFftSize }
+                            .let { if (it >= 0) it else 2 },
+                        onSelect = { idx ->
+                            AUDIOMOTION_FFT_SIZE_OPTIONS.getOrNull(idx)?.first?.let(onAudioMotionFftSizeChange)
+                        },
+                    )
+                }
+
+                // 10. FFT Smoothing 滑块（0.00 ~ 0.95，默认 0.70）
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2571,30 +3097,58 @@ private fun LyricSpectrumSettingsDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = stringResource(R.string.lyric_spectrum_bar_width),
+                            text = stringResource(R.string.audiomotion_smoothing_title),
                             color = scheme.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Normal,
                         )
                         Text(
-                            text = String.format(java.util.Locale.US, "%.1f dp", barWidthDp),
+                            text = String.format(java.util.Locale.US, "%.2f", audioMotionSmoothing),
                             color = scheme.primary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                     Slider(
-                        value = barWidthDp.coerceIn(3f, 16f),
+                        value = audioMotionSmoothing.coerceIn(0.0f, 0.95f),
                         onValueChange = { raw ->
-                            val snapped = (kotlin.math.round(raw * 2f) / 2f).coerceIn(3f, 16f)
-                            onBarWidthChange(snapped)
+                            val snapped = (kotlin.math.round(raw * 20f) / 20f).coerceIn(0.0f, 0.95f)
+                            onAudioMotionSmoothingChange(snapped)
                         },
-                        valueRange = 3f..16f,
+                        valueRange = 0.0f..0.95f,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
-                // 2. 显示顶端跳跃小块（峰值帽）开关
+                // 7. 居中镜像展开开关
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onAudioMotionMirrorChange(!audioMotionMirror) }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.audiomotion_mirror_title),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.audiomotion_mirror_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = audioMotionMirror,
+                        onCheckedChange = onAudioMotionMirrorChange,
+                    )
+                }
+
+                // 8. 显示顶端跳跃小块（重力峰值）开关
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2622,7 +3176,7 @@ private fun LyricSpectrumSettingsDialog(
                     )
                 }
 
-                // 3. 显示底部镜像倒影开关
+                // 9. 显示底部镜像倒影开关
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -953,6 +953,97 @@ object AppPreferences {
                 set(value) { kv.encode("ui_visualizer_maximized", value) }
         }
 
+        /**
+         * 播放页全屏频谱（audioMotion 算法）的专属视觉与算法参数。
+         *
+         * - [mode]: 显示样式（0=Bars 柱状，1=FFT 离散高解析，2=Graph 面积曲线）
+         * - [barColorMode]: 柱状配色模式（0=Gradient 渐变，1=Index 按序号，2=Level 按电平）
+         * - [sensitivity]: 灵敏度（0=Low 低，1=Medium 中[默认]，2=High 高）
+         * - [gradient]: 渐变配色（17 套 audioMotion 官方色板 + follow_cover）
+         * - [ledBars]: Bars 模式下是否启用 LED 分段灯柱
+         * - [roundBars]: Bars 模式下是否启用圆顶胶囊柱
+         * - [reflexEnabled]: 底部镜面倒影开关
+         * - [mirrorEnabled]: 水平居中镜像开关
+         * - [showPeaks]: 重力下落峰值块/微点开关
+         * - [smoothing]: 频谱平滑度（0.20..0.90，默认 0.70）
+         */
+        object AudioMotion {
+            /** 显示样式：0=Bars，1=FFT，2=Graph。 */
+            var mode: Int
+                get() = kv.decodeInt("ui_audiomotion_mode", 0)
+                set(value) { kv.encode("ui_audiomotion_mode", value) }
+
+            /** Bar Color Mode：0=Gradient，1=Index，2=Level。 */
+            var barColorMode: Int
+                get() = kv.decodeInt("ui_audiomotion_bar_color_mode", 0)
+                set(value) { kv.encode("ui_audiomotion_bar_color_mode", value) }
+
+            /** 灵敏度：0=Low，1=Medium（默认），2=High。 */
+            var sensitivity: Int
+                get() = kv.decodeInt("ui_audiomotion_sensitivity", 1)
+                set(value) { kv.encode("ui_audiomotion_sensitivity", value) }
+
+            /** 渐变配色 id：prism / classic / ... / follow_cover。 */
+            var gradient: String
+                get() = kv.decodeString("ui_audiomotion_gradient", "prism") ?: "prism"
+                set(value) { kv.encode("ui_audiomotion_gradient", value) }
+
+            /** Bars 模式下 LED 灯柱开关。 */
+            var ledBars: Boolean
+                get() = kv.decodeBool("ui_audiomotion_led_bars", false)
+                set(value) { kv.encode("ui_audiomotion_led_bars", value) }
+
+            /** Bars 模式下圆顶柱状开关。 */
+            var roundBars: Boolean
+                get() = kv.decodeBool("ui_audiomotion_round_bars", false)
+                set(value) { kv.encode("ui_audiomotion_round_bars", value) }
+
+            /** 底部镜面倒影效果。 */
+            var reflexEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_reflex_enabled", true)
+                set(value) { kv.encode("ui_audiomotion_reflex_enabled", value) }
+
+            /** 水平居中镜像展开。 */
+            var mirrorEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_mirror_enabled", false)
+                set(value) { kv.encode("ui_audiomotion_mirror_enabled", value) }
+
+            /** 物理重力峰值显示。 */
+            var showPeaks: Boolean
+                get() = kv.decodeBool("ui_audiomotion_show_peaks", true)
+                set(value) { kv.encode("ui_audiomotion_show_peaks", value) }
+
+            /** 频谱平滑度（0.00..0.95，默认 0.70）。 */
+            var smoothing: Float
+                get() = kv.decodeFloat("ui_audiomotion_smoothing", 0.70f)
+                set(value) { kv.encode("ui_audiomotion_smoothing", value) }
+
+            /** 最低显示频率（Hz），可选 16..2000，默认 20。 */
+            var minFreq: Int
+                get() = kv.decodeInt("ui_audiomotion_min_freq", 20)
+                set(value) { kv.encode("ui_audiomotion_min_freq", value) }
+
+            /** 最高显示频率（Hz），可选 1000..22000，默认 20000。 */
+            var maxFreq: Int
+                get() = kv.decodeInt("ui_audiomotion_max_freq", 20000)
+                set(value) { kv.encode("ui_audiomotion_max_freq", value) }
+
+            /** 频率标尺：0=Bark，1=Linear，2=Log（默认），3=Mel。 */
+            var frequencyScale: Int
+                get() = kv.decodeInt("ui_audiomotion_frequency_scale", 2)
+                set(value) { kv.encode("ui_audiomotion_frequency_scale", value) }
+
+            /** 电平标尺：false=Decibels，true=Linear（默认）。 */
+            var linearAmplitude: Boolean
+                get() = kv.decodeBool("ui_audiomotion_linear_amplitude", true)
+                set(value) { kv.encode("ui_audiomotion_linear_amplitude", value) }
+
+            /** FFT 点数：1024 / 2048 / 4096（默认）/ 8192 / 16384 / 32768。 */
+            var fftSize: Int
+                get() = kv.decodeInt("ui_audiomotion_fft_size", 4096)
+                set(value) { kv.encode("ui_audiomotion_fft_size", value) }
+        }
+
         /** Only disables player artwork track swipes; buttons and the home carousel remain active. */
         var playerSwipeToChangeTrackDisabled: Boolean
             get() = kv.decodeBool("ui_player_swipe_to_change_track_disabled", false)

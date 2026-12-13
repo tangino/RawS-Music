@@ -26,9 +26,9 @@ class RealtimeSpectrumPipeline(
     companion object {
         private const val FRAME_PERIOD_MS = 8L
         private const val RING_CAPACITY_BYTES = 512 * 1024
-        private const val MAX_BUFFERED_MS = 160
-        private const val TRIM_TARGET_MS = 110
-        private const val CATCHUP_THRESHOLD_MS = 65f
+        private const val MAX_BUFFERED_MS = 64
+        private const val TRIM_TARGET_MS = 28
+        private const val CATCHUP_THRESHOLD_MS = 22f
         private const val INITIAL_SLICE_BYTES = 16 * 1024
     }
 
