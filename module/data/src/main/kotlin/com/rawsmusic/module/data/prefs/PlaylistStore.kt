@@ -1216,6 +1216,65 @@ class PlaylistStore private constructor(private val context: Context) {
     }
 
     /**
+     * IO 线程轻量探活：检查当前歌单已缓存快照中匹配到的本地物理文件是否被外部或应用内删除。
+     * - 若全部本地文件仍存在，直接返回 `null`（零重算、零界面重组）；
+     * - 一旦发现任意本地文件已删除，立即使该歌单快照与对应单曲缓存失效并重新解析，立刻自愈切回网络音源。
+     */
+    fun verifySnapshotLocalFilesAndHeal(
+        playlist: UserPlaylist?,
+        librarySongs: List<AudioFile>,
+    ): List<AudioFile>? {
+        playlist ?: return null
+        val snap = peekExactSnapshot(playlist, librarySongs) ?: return null
+        if (!hasMissingLocalFileInSnapshot(snap)) return null
+        invalidateDeletedLocalEntries(playlist, snap)
+        val healed = resolveOrderedPlaylistSongs(playlist, librarySongs)
+        _matchCacheVersion.value++
+        return healed
+    }
+
+    private fun hasMissingLocalFileInSnapshot(songs: List<AudioFile>): Boolean {
+        for (audio in songs) {
+            val p = audio.path
+            if (p.isBlank() ||
+                p.startsWith("online://", ignoreCase = true) ||
+                p.startsWith("content://", ignoreCase = true)
+            ) {
+                continue
+            }
+            if (p in missingLocalPathCache || !File(p).isFile) {
+                missingLocalPathCache.add(p)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun invalidateDeletedLocalEntries(playlist: UserPlaylist, snapshotSongs: List<AudioFile>) {
+        resolvedSnapshotByPlaylistId.remove(playlist.id)
+        val missingPaths = HashSet<String>()
+        for (audio in snapshotSongs) {
+            val p = audio.path
+            if (p.isNotBlank() &&
+                !p.startsWith("online://", ignoreCase = true) &&
+                !p.startsWith("content://", ignoreCase = true) &&
+                !File(p).isFile
+            ) {
+                missingLocalPathCache.add(p)
+                missingPaths.add(p)
+            }
+        }
+        if (missingPaths.isNotEmpty()) {
+            for (stored in playlist.songs) {
+                val cached = onlineToLocalMatchCache.get(stored.key)
+                if (cached != null && cached.path in missingPaths) {
+                    onlineToLocalMatchCache.remove(stored.key)
+                }
+            }
+        }
+    }
+
+    /**
      * 混合歌单的曲目智能解析：保留歌单原本的排列顺序。
      *
      * 特征（规则 3）：当在线歌曲在本地曲库中存在同名、同歌手且时长基本一致（误差不超过 5 秒）的本地歌曲时，
@@ -1226,7 +1285,12 @@ class PlaylistStore private constructor(private val context: Context) {
         librarySongs: List<AudioFile>,
     ): List<AudioFile> {
         playlist ?: return emptyList()
-        peekExactSnapshot(playlist, librarySongs)?.let { return it }
+        peekExactSnapshot(playlist, librarySongs)?.let { cachedSnap ->
+            if (!hasMissingLocalFileInSnapshot(cachedSnap)) {
+                return cachedSnap
+            }
+            invalidateDeletedLocalEntries(playlist, cachedSnap)
+        }
 
         val hasLocalLibrary = librarySongs.isNotEmpty()
         val lookup = getOrBuildLibraryLookup(librarySongs)
@@ -1260,14 +1324,20 @@ class PlaylistStore private constructor(private val context: Context) {
         }
 
         fun isUsableLocalAudio(audio: AudioFile): Boolean {
-            if (audio.path.startsWith("content://", ignoreCase = true)) return true
-            // 已由曲库扫描器确认具备有效音频流参数（时长+采样率）的条目直接信任，避免每次打开歌单反复读磁盘
+            val p = audio.path
+            if (p.isBlank() || p.startsWith("online://", ignoreCase = true)) return false
+            if (p.startsWith("content://", ignoreCase = true)) return true
+            if (p in missingLocalPathCache) return false
+            val file = File(p)
+            if (!file.isFile) {
+                missingLocalPathCache.add(p)
+                return false
+            }
+            // 文件已确认物理存在，且曲库扫描器已解析出有效音频流参数（时长+采样率），跳过重 I/O 的文件头读盘
             if (audio.duration > 0L && audio.sampleRate > 0) return true
-            val file = File(audio.path)
-            if (!file.isFile) return false
             val len = file.length()
             if (len < 12L) return false
-            val headerKey = "${audio.path}|$len|${file.lastModified()}"
+            val headerKey = "$p|$len|${file.lastModified()}"
             localAudioHeaderValidCache.get(headerKey)?.let { return it }
             val valid = MusicSourceDownloadController.isValidLocalAudioFile(file)
             localAudioHeaderValidCache.put(headerKey, valid)
@@ -1452,25 +1522,15 @@ class PlaylistStore private constructor(private val context: Context) {
                         cached
                     }
                 } else {
-                    val matched = if (hasLocalLibrary) {
-                        byIdentity[stored.key]
-                            ?: stored.path.pathCandidates().firstNotNullOfOrNull(byPath::get)
+                    val matched = (if (hasLocalLibrary) {
+                        (byIdentity[stored.key]
+                            ?: stored.path.pathCandidates().firstNotNullOfOrNull(byPath::get))
+                            ?.takeIf(::isUsableLocalAudio)
                     } else {
                         null
-                    } ?: stored.toAudioFile().takeIf { audio ->
-                        val p = audio.path
-                        when {
-                            p.isBlank() -> false
-                            p.startsWith("content://", ignoreCase = true) -> true
-                            p in missingLocalPathCache -> false
-                            File(p).exists() -> true
-                            else -> {
-                                missingLocalPathCache.add(p)
-                                false
-                            }
-                        }
-                    } ?: if (hasLocalLibrary) {
+                    }) ?: stored.toAudioFile().takeIf(::isUsableLocalAudio) ?: if (hasLocalLibrary) {
                         SongMatcher.findBestLocalMatch(stored.toAudioFile(), librarySongs, localSongIndex)
+                            ?.takeIf(::isUsableLocalAudio)
                     } else {
                         null
                     }

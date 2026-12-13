@@ -26,9 +26,11 @@ class RealtimeSpectrumPipeline(
     companion object {
         private const val FRAME_PERIOD_MS = 8L
         private const val RING_CAPACITY_BYTES = 512 * 1024
-        private const val MAX_BUFFERED_MS = 64
-        private const val TRIM_TARGET_MS = 28
-        private const val CATCHUP_THRESHOLD_MS = 22f
+        private const val MIN_MAX_BUFFERED_MS = 96L
+        private const val MAX_ADAPTIVE_BUFFERED_MS = 520L
+        private const val MIN_TRIM_TARGET_MS = 48L
+        private const val MAX_ADAPTIVE_TRIM_TARGET_MS = 380L
+        private const val BURST_GROUP_GAP_NS = 18_000_000L
         private const val INITIAL_SLICE_BYTES = 16 * 1024
     }
 
@@ -62,6 +64,12 @@ class RealtimeSpectrumPipeline(
     private var streamSampleEncoding = 0
     private var streamValidBitsPerSample = 0
     private var streamFrameBytes = 0
+    // 动态跟踪当前曲目的真实投喂窗口（兼容本地 FFmpeg 均匀 46ms 写块与网络 Media3 250ms 突击灌水）：
+    // Media3 DefaultAudioSink 会在几毫秒内连续突击回调 queueInput 吐出 200~300ms PCM，随后等待 AudioTrack 消耗；
+    // 只有让缓冲上限自适应容纳完整突击窗口，tickOnce 才能以恒定 125Hz 与 AudioTrack 同步匀速消化，彻底杜绝断流卡顿。
+    private var observedWindowMs = 0f
+    private var currentBurstMs = 0f
+    private var lastSubmitNs = 0L
 
     // 单次 8ms 切片读取缓冲（仅在分析线程使用）
     private var sliceBuffer = ByteArray(INITIAL_SLICE_BYTES)
@@ -90,6 +98,9 @@ class RealtimeSpectrumPipeline(
         ringHead = 0
         ringTail = 0
         ringCount = 0
+        observedWindowMs = 0f
+        currentBurstMs = 0f
+        lastSubmitNs = 0L
     }
 
     private fun dropOldestLocked(bytesToDrop: Int) {
@@ -222,16 +233,54 @@ class RealtimeSpectrumPipeline(
             ringTail = (ringTail + copyBytes) % RING_CAPACITY_BYTES
             ringCount += copyBytes
 
-            // 控制缓冲上限在 <= 160ms，超限时平滑裁掉最旧部分至 ~110ms，保证音画同步
+            // 根据当前播放源的真实突击窗口自适应缓冲上限与裁剪目标：
+            // - 本地 FFmpeg（均匀 ~23-46ms 投喂）：窗口小，保持超低延迟；
+            // - 网络 Media3（200-300ms 突击灌水 + 等待 AudioTrack 消耗）：完整保留整批突击 PCM，
+            //   按 1.0x 真实音频时钟匀速 125Hz 切片，与扬声器输出同步且全程零断流卡顿。
             val bytesPerSecond = sampleRate.toLong() * frameBytes.toLong()
-            val maxBufferedBytes = ((bytesPerSecond * MAX_BUFFERED_MS) / 1000L)
-                .coerceAtMost(maxWrite.toLong()).toInt()
-            if (ringCount > maxBufferedBytes && maxBufferedBytes > frameBytes) {
-                val targetBytes = ((bytesPerSecond * TRIM_TARGET_MS) / 1000L)
-                    .coerceIn(frameBytes.toLong(), maxBufferedBytes.toLong()).toInt()
-                val excess = ringCount - targetBytes
-                val alignedExcess = (excess / frameBytes) * frameBytes
-                dropOldestLocked(alignedExcess)
+            if (bytesPerSecond > 0L) {
+                val nowSubmitNs = SystemClock.elapsedRealtimeNanos()
+                val chunkMs = (copyBytes.toFloat() * 1000f) / bytesPerSecond.toFloat()
+                val prevSubmitNs = lastSubmitNs
+                lastSubmitNs = nowSubmitNs
+                if (prevSubmitNs > 0L) {
+                    val gapNs = nowSubmitNs - prevSubmitNs
+                    if (gapNs <= BURST_GROUP_GAP_NS) {
+                        // 同一轮连续突击灌水，累加本批总时长
+                        currentBurstMs = (currentBurstMs + chunkMs).coerceAtMost(420f)
+                    } else {
+                        // 新一轮到达：结合上一轮突击总量与静默间隔更新窗口
+                        val gapMs = (gapNs / 1_000_000f).coerceIn(0f, 380f)
+                        val sampleWindowMs = maxOf(currentBurstMs, gapMs, chunkMs)
+                        observedWindowMs = if (observedWindowMs <= 0f) {
+                            sampleWindowMs
+                        } else if (sampleWindowMs > observedWindowMs) {
+                            observedWindowMs * 0.25f + sampleWindowMs * 0.75f
+                        } else {
+                            observedWindowMs * 0.94f + sampleWindowMs * 0.06f
+                        }.coerceIn(20f, 360f)
+                        currentBurstMs = chunkMs
+                    }
+                } else {
+                    currentBurstMs = chunkMs
+                    observedWindowMs = chunkMs.coerceIn(20f, 360f)
+                }
+
+                val effectiveWindowMs = maxOf(observedWindowMs, currentBurstMs)
+                val adaptiveTrimMs = (effectiveWindowMs.toLong() + 36L)
+                    .coerceIn(MIN_TRIM_TARGET_MS, MAX_ADAPTIVE_TRIM_TARGET_MS)
+                val adaptiveMaxMs = (effectiveWindowMs.toLong() + 140L)
+                    .coerceIn(maxOf(MIN_MAX_BUFFERED_MS, adaptiveTrimMs + 48L), MAX_ADAPTIVE_BUFFERED_MS)
+
+                val maxBufferedBytes = ((bytesPerSecond * adaptiveMaxMs) / 1000L)
+                    .coerceAtMost(maxWrite.toLong()).toInt()
+                if (ringCount > maxBufferedBytes && maxBufferedBytes > frameBytes) {
+                    val targetBytes = ((bytesPerSecond * adaptiveTrimMs) / 1000L)
+                        .coerceIn(frameBytes.toLong(), maxBufferedBytes.toLong()).toInt()
+                    val excess = ringCount - targetBytes
+                    val alignedExcess = (excess / frameBytes) * frameBytes
+                    dropOldestLocked(alignedExcess)
+                }
             }
         } finally {
             frameLock.unlock()
@@ -262,9 +311,12 @@ class RealtimeSpectrumPipeline(
                 if (ringCount >= fBytes && fBytes > 0 && sRate > 0) {
                     val bytesPerSecond = sRate.toFloat() * fBytes.toFloat()
                     val bufferedMs = (ringCount.toFloat() / bytesPerSecond) * 1000f
-                    // 缓冲略多时轻微加速平滑追赶，防止滞后堆积；正常时按真实 dt 精准切片
-                    val paceScale = if (bufferedMs > CATCHUP_THRESHOLD_MS) {
-                        1f + ((bufferedMs - CATCHUP_THRESHOLD_MS) / 100f).coerceIn(0f, 0.65f)
+                    // 追赶阈值随真实投喂窗口自适应：仅在缓冲明显超过完整突击窗口时才温和追赶，
+                    // 绝不在 Media3 250ms 突击窗口内提前抽干导致后半段断流卡顿。
+                    val effectiveWindowMs = maxOf(observedWindowMs, currentBurstMs)
+                    val catchupThresholdMs = (effectiveWindowMs + 45f).coerceIn(55f, 380f)
+                    val paceScale = if (bufferedMs > catchupThresholdMs) {
+                        1f + ((bufferedMs - catchupThresholdMs) / 180f).coerceIn(0f, 0.35f)
                     } else {
                         1f
                     }

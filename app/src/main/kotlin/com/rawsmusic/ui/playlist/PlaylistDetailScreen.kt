@@ -32,12 +32,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -115,11 +120,33 @@ fun PlaylistDetailScreen(
     var songs by remember(playlist?.id) {
         mutableStateOf(playlistStore.peekCachedPlaylistSongs(playlist, librarySongs))
     }
-    LaunchedEffect(playlist?.id, playlist?.updatedAt, playlist?.songs?.size, librarySongs, matchVersion) {
+    var resumeProbeTick by remember(playlist?.id) { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeProbeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(playlist?.id, playlist?.updatedAt, playlist?.songs?.size, librarySongs, matchVersion, resumeProbeTick) {
         val exact = playlistStore.peekExactSnapshot(playlist, librarySongs)
         if (exact != null) {
             if (exact !== songs) {
                 songs = exact
+            }
+            // 首帧零 I/O 极速展示后，后台静默探活本地文件是否存在；
+            // 若用户删除了已匹配的本地歌曲，立即失效旧快照并自愈切回网络音源。
+            delay(160L)
+            val healed = withContext(Dispatchers.IO) {
+                playlistStore.verifySnapshotLocalFilesAndHeal(playlist, librarySongs)
+            }
+            if (healed != null && healed !== songs && healed != songs) {
+                songs = healed
             }
             return@LaunchedEffect
         }

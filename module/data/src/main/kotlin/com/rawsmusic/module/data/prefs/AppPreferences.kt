@@ -1003,10 +1003,26 @@ object AppPreferences {
                 get() = kv.decodeBool("ui_audiomotion_reflex_enabled", true)
                 set(value) { kv.encode("ui_audiomotion_reflex_enabled", value) }
 
-            /** 水平居中镜像展开。 */
+            /** 水平镜像模式：0=关闭，-1=左镜像（中心低频→两侧高频），1=右镜像（两侧低频→中心高频）。 */
+            var mirrorMode: Int
+                get() {
+                    if (kv.containsKey("ui_audiomotion_mirror_mode")) {
+                        return kv.decodeInt("ui_audiomotion_mirror_mode", 0).coerceIn(-1, 1)
+                    }
+                    return if (kv.decodeBool("ui_audiomotion_mirror_enabled", false)) 1 else 0
+                }
+                set(value) {
+                    val clamped = value.coerceIn(-1, 1)
+                    kv.encode("ui_audiomotion_mirror_mode", clamped)
+                    kv.encode("ui_audiomotion_mirror_enabled", clamped != 0)
+                }
+
+            /** 兼容旧版：水平镜像是否开启。 */
             var mirrorEnabled: Boolean
-                get() = kv.decodeBool("ui_audiomotion_mirror_enabled", false)
-                set(value) { kv.encode("ui_audiomotion_mirror_enabled", value) }
+                get() = mirrorMode != 0
+                set(value) {
+                    mirrorMode = if (value) 1 else 0
+                }
 
             /** 物理重力峰值显示。 */
             var showPeaks: Boolean
@@ -1042,6 +1058,31 @@ object AppPreferences {
             var fftSize: Int
                 get() = kv.decodeInt("ui_audiomotion_fft_size", 4096)
                 set(value) { kv.encode("ui_audiomotion_fft_size", value) }
+
+            /** 是否显示底部横坐标频率数字（关闭时频谱贴底）。 */
+            var showScaleX: Boolean
+                get() = kv.decodeBool("ui_audiomotion_show_scale_x", true)
+                set(value) { kv.encode("ui_audiomotion_show_scale_x", value) }
+
+            /** 是否显示纵坐标水平点线参考线。 */
+            var showScaleY: Boolean
+                get() = kv.decodeBool("ui_audiomotion_show_scale_y", true)
+                set(value) { kv.encode("ui_audiomotion_show_scale_y", value) }
+
+            /** 播放页全屏频谱是否使用独立纯色背景（默认关闭，沿用播放页背景）。 */
+            var solidBgEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_solid_bg_enabled", false)
+                set(value) { kv.encode("ui_audiomotion_solid_bg_enabled", value) }
+
+            /** 播放页全屏频谱纯色背景颜色（ARGB，默认纯黑 0xFF000000）。 */
+            var solidBgColorArgb: Long
+                get() = kv.decodeLong("ui_audiomotion_solid_bg_color_argb", 0xFF000000L)
+                set(value) { kv.encode("ui_audiomotion_solid_bg_color_argb", value) }
+
+            /** audioMotion 渲染引擎：0=官方 audioMotion.js (WebView)，1=安卓原生 Canvas 1:1 迁移。 */
+            var renderEngine: Int
+                get() = kv.decodeInt("ui_audiomotion_render_engine", 0)
+                set(value) { kv.encode("ui_audiomotion_render_engine", value) }
         }
 
         /** Only disables player artwork track swipes; buttons and the home carousel remain active. */

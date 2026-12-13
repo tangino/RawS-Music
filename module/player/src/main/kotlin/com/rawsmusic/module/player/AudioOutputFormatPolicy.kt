@@ -47,9 +47,10 @@ internal object AudioOutputFormatPolicy {
         useFloatOutput: Boolean,
         usePacked24Output: Boolean,
     ): Int = when {
+        // 与 FfmpegDecoderChunkWriter 保持严格一致：仅 bitsPerSample > 16 时才会转为 Float32 或 Packed24
+        bitsPerSample <= 16 -> NativeStereoSpectrumAnalyzer.PCM_S16_LE
         useFloatOutput -> NativeStereoSpectrumAnalyzer.PCM_FLOAT32_LE
         usePacked24Output -> NativeStereoSpectrumAnalyzer.PCM_S24_PACKED_LE
-        bitsPerSample <= 16 -> NativeStereoSpectrumAnalyzer.PCM_S16_LE
         else -> NativeStereoSpectrumAnalyzer.PCM_S32_LE
     }
 }

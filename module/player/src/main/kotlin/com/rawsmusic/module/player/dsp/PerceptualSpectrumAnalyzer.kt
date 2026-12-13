@@ -1,6 +1,7 @@
 package com.rawsmusic.module.player.dsp
 
 import android.os.SystemClock
+import com.rawsmusic.core.common.spectrum.AudioMotionRawFftBridge
 import com.rawsmusic.module.data.prefs.AppPreferences
 import kotlin.math.PI
 import kotlin.math.cos
@@ -39,7 +40,8 @@ internal class PerceptualSpectrumAnalyzer(
         private const val MIN_FREQ_HZ = 16.0f
         private const val MAX_FREQ_HZ = 22000.0f
         private const val ANALYSIS_LOW_PASS_HZ = 22000.0f
-        private const val NOISE_FLOOR_DB = -56.0f
+        /** 60 dB 标准线性 dBFS 跨度（与 audioMotion 默认 -85..-25 dB 同宽），不做额外幂次扭曲。 */
+        private const val NOISE_FLOOR_DB = -66.0f
         private const val SPECTRUM_CEILING_DB = -6.0f
         /** 参照 Web Audio AnalyserNode / audioMotion 的频域平滑时间常数（默认 0.70）。 */
         private const val DEFAULT_FFT_SMOOTHING = 0.68f
@@ -48,8 +50,8 @@ internal class PerceptualSpectrumAnalyzer(
         private const val BAND_RELEASE_RATE = 24.0f
         private const val SILENCE_RMS = 0.0012f
         private const val BREATH_HZ = 0.18f
-        private const val ENERGY_FLOOR_DB = -40.0f
-        private const val ENERGY_CEILING_DB = -12.0f
+        private const val ENERGY_FLOOR_DB = -48.0f
+        private const val ENERGY_CEILING_DB = -18.0f
         private const val ENERGY_ATTACK_RATE = 95.0f
         private const val ENERGY_RELEASE_RATE = 18.0f
 
@@ -98,6 +100,11 @@ internal class PerceptualSpectrumAnalyzer(
     private var hann = FloatArray(DEFAULT_FFT_SIZE)
     private var binEnergyWeights = FloatArray(DEFAULT_FFT_SIZE / 2)
     private var smoothedFftMag = FloatArray(DEFAULT_FFT_SIZE / 2)
+    private var webAudioSmoothedMag = FloatArray(DEFAULT_FFT_SIZE / 2)
+    private var rawDbBufA = ByteArray(DEFAULT_FFT_SIZE / 2)
+    private var rawDbBufB = ByteArray(DEFAULT_FFT_SIZE / 2)
+    private var useRawDbBufA = true
+    private var rawFftSequence = 0L
     private var fftReal = FloatArray(DEFAULT_FFT_SIZE)
     private var fftImag = FloatArray(DEFAULT_FFT_SIZE)
     private var bitReverse = IntArray(DEFAULT_FFT_SIZE)
@@ -107,8 +114,10 @@ internal class PerceptualSpectrumAnalyzer(
     private var writeIndex = 0
     private var validFrames = 0
     private var sourceSampleRate = 0
+    private var analysisSampleRate = ANALYSIS_SAMPLE_RATE
     private var lowPassAlpha = 1.0f
-    private var resampleAccumulator = 0L
+    private var resamplePhase = 0.0
+    private var prevLowPassMono = 0.0f
     private var lowPassMono = 0.0f
     private var lastAnalyzeSeconds = 0.0
     private var lastPcmSeconds = 0.0
@@ -131,6 +140,9 @@ internal class PerceptualSpectrumAnalyzer(
             hann = FloatArray(size)
             binEnergyWeights = FloatArray(half)
             smoothedFftMag = FloatArray(half)
+            webAudioSmoothedMag = FloatArray(half)
+            rawDbBufA = ByteArray(half)
+            rawDbBufB = ByteArray(half)
             fftReal = FloatArray(size)
             fftImag = FloatArray(size)
             bitReverse = IntArray(size)
@@ -139,12 +151,13 @@ internal class PerceptualSpectrumAnalyzer(
         } else {
             binEnergyWeights.fill(0.0f)
             smoothedFftMag.fill(0.0f)
+            webAudioSmoothedMag.fill(0.0f)
         }
 
-        // 参照 Web Audio AnalyserNode 规范使用 Blackman 窗（旁瓣抑制 -58dB，频谱峰更锐利干净）
+        // 参照 W3C Web Audio AnalyserNode 使用精确 Blackman 窗（旁瓣抑制更深，底噪更干净）
         for (i in 0 until size) {
             val phase = 2.0 * PI * i / (size - 1)
-            hann[i] = (0.42 - 0.5 * cos(phase) + 0.08 * cos(2.0 * phase)).toFloat()
+            hann[i] = (0.42659071 - 0.49656062 * cos(phase) + 0.07684867 * cos(2.0 * phase)).toFloat()
         }
         val bits = Integer.numberOfTrailingZeros(size)
         for (i in 0 until size) {
@@ -156,7 +169,8 @@ internal class PerceptualSpectrumAnalyzer(
             twiddleSin[k] = sin(angle).toFloat()
         }
 
-        val maxFreq = min(MAX_FREQ_HZ, ANALYSIS_SAMPLE_RATE * 0.49f)
+        val effectiveRate = analysisSampleRate.coerceAtLeast(8000)
+        val maxFreq = min(MAX_FREQ_HZ, effectiveRate * 0.49f)
         val ratio = (maxFreq / MIN_FREQ_HZ).toDouble()
         for (band in 0 until BAND_COUNT) {
             val lowT = band.toDouble() / BAND_COUNT
@@ -164,9 +178,9 @@ internal class PerceptualSpectrumAnalyzer(
             val lowFreq = (MIN_FREQ_HZ * ratio.pow(lowT)).toFloat()
             val highFreq = (MIN_FREQ_HZ * ratio.pow(highT)).toFloat()
             val centerFreq = sqrt(lowFreq * highFreq)
-            val exactLow = (lowFreq * size / ANALYSIS_SAMPLE_RATE)
+            val exactLow = (lowFreq * size / effectiveRate)
                 .coerceIn(1.0f, (half - 1).toFloat())
-            val exactHigh = (highFreq * size / ANALYSIS_SAMPLE_RATE)
+            val exactHigh = (highFreq * size / effectiveRate)
                 .coerceIn(exactLow, (half - 1).toFloat())
             val lowBin = floor(exactLow).toInt().coerceIn(1, half - 1)
             val highBin = floor(exactHigh).toInt().coerceIn(lowBin, half - 1)
@@ -182,7 +196,7 @@ internal class PerceptualSpectrumAnalyzer(
             bandWeightDb[band] = 0.32f * aWeightingDb(centerFreq) + subBassExtraDb
         }
 
-        val binHz = ANALYSIS_SAMPLE_RATE.toFloat() / size.toFloat()
+        val binHz = effectiveRate.toFloat() / size.toFloat()
         for (bin in 1 until half) {
             val freq = bin * binHz
             if (freq < 20.0f || freq > ANALYSIS_LOW_PASS_HZ) continue
@@ -197,7 +211,7 @@ internal class PerceptualSpectrumAnalyzer(
     }
 
     private fun syncRuntimePreferencesIfNeeded() {
-        if ((prefSyncCounter++ and 0x0F) != 0) return
+        if ((prefSyncCounter++ and 0x03) != 0) return
         val desiredFftSize = runCatching {
             sanitizeFftSize(AppPreferences.UI.AudioMotion.fftSize)
         }.getOrDefault(DEFAULT_FFT_SIZE)
@@ -233,9 +247,15 @@ internal class PerceptualSpectrumAnalyzer(
 
         if (sampleRate != sourceSampleRate) {
             sourceSampleRate = sampleRate
-            val cutoff = min(ANALYSIS_LOW_PASS_HZ, sampleRate * 0.42f)
+            val targetRate = if (sampleRate <= ANALYSIS_SAMPLE_RATE) sampleRate else ANALYSIS_SAMPLE_RATE
+            if (targetRate != analysisSampleRate) {
+                analysisSampleRate = targetRate
+                configureFftSize(currentFftSize)
+            }
+            val cutoff = min(ANALYSIS_LOW_PASS_HZ, targetRate * 0.44f)
             lowPassAlpha = (1.0 - exp((-2.0 * PI * cutoff / sampleRate.toDouble()))).toFloat()
-            resampleAccumulator = 0L
+            resamplePhase = 0.0
+            prevLowPassMono = 0.0f
             lowPassMono = 0.0f
         }
 
@@ -305,11 +325,15 @@ internal class PerceptualSpectrumAnalyzer(
         smoothed.fill(0.0f)
         lastTargets.fill(0.0f)
         smoothedFftMag.fill(0.0f)
+        webAudioSmoothedMag.fill(0.0f)
+        AudioMotionRawFftBridge.latestSnapshot = null
         writeIndex = 0
         validFrames = 0
         sourceSampleRate = 0
+        analysisSampleRate = ANALYSIS_SAMPLE_RATE
         lowPassAlpha = 1.0f
-        resampleAccumulator = 0L
+        resamplePhase = 0.0
+        prevLowPassMono = 0.0f
         lowPassMono = 0.0f
         lastAnalyzeSeconds = 0.0
         lastPcmSeconds = 0.0
@@ -360,12 +384,23 @@ internal class PerceptualSpectrumAnalyzer(
 
     private fun appendSourceFrame(mono: Float, srcRate: Int) {
         val safeMono = if (mono.isFinite()) mono else 0.0f
+        // <= 48kHz（如 44.1kHz / 48kHz）零重采样原样直通，彻底消除零阶保持重采样产生的高频伪噪声泄漏
+        if (srcRate <= ANALYSIS_SAMPLE_RATE) {
+            ring[writeIndex] = safeMono
+            writeIndex = (writeIndex + 1) and (MAX_FFT_SIZE - 1)
+            if (validFrames < MAX_FFT_SIZE) validFrames++
+            return
+        }
+        // > 48kHz Hi-Res 音频采用低通 + 线性插值降采样至 48kHz
+        prevLowPassMono = lowPassMono
         lowPassMono += lowPassAlpha * (safeMono - lowPassMono)
-        resampleAccumulator += ANALYSIS_SAMPLE_RATE.toLong()
-        val srcRateLong = srcRate.toLong()
-        while (resampleAccumulator >= srcRateLong) {
-            resampleAccumulator -= srcRateLong
-            ring[writeIndex] = lowPassMono
+        val step = ANALYSIS_SAMPLE_RATE.toDouble() / srcRate.toDouble()
+        resamplePhase += step
+        while (resamplePhase >= 1.0) {
+            resamplePhase -= 1.0
+            val frac = (1.0 - resamplePhase / step).coerceIn(0.0, 1.0).toFloat()
+            val sample = prevLowPassMono + (lowPassMono - prevLowPassMono) * frac
+            ring[writeIndex] = sample
             writeIndex = (writeIndex + 1) and (MAX_FFT_SIZE - 1)
             if (validFrames < MAX_FFT_SIZE) validFrames++
         }
@@ -408,20 +443,56 @@ internal class PerceptualSpectrumAnalyzer(
 
         // Blackman 窗相干增益为 0.42（Hann 为 0.50），补偿 0.50/0.42 保持 dBFS 标定一致
         val magnitudeScale = (4.0f * (0.50f / 0.42f)) / fftSize.toFloat()
-        // 参照 Web Audio AnalyserNode / audioMotion 的帧率无关频域指数平滑（单层主平滑，起音更快保节奏）
-        val fftRetention = fftSmoothing.toDouble()
-            .pow((deltaSeconds * 60.0f).toDouble())
-            .toFloat()
-            .coerceIn(0.0f, 0.94f)
-        val fftAttackRetention = (fftRetention * 0.35f).coerceIn(0.0f, 0.55f)
+        // 参照 Web Audio AnalyserNode / audioMotion 的帧率无关频域指数平滑（0.00~0.95 全范围有效）
+        val clampedFftSmooth = fftSmoothing.coerceIn(0.0f, 0.95f)
+        val fftRetention = if (clampedFftSmooth <= 0.001f) {
+            0.0f
+        } else {
+            clampedFftSmooth.toDouble()
+                .pow((deltaSeconds * 60.0f).toDouble())
+                .toFloat()
+                .coerceIn(0.0f, 0.985f)
+        }
+        // 低/中平滑度时保持极速起音卡点；高平滑度 (>0.70) 时渐进柔和起音，使滑块全程差异明显
+        val attackRatio = if (clampedFftSmooth <= 0.70f) {
+            0.25f
+        } else {
+            0.25f + ((clampedFftSmooth - 0.70f) / 0.25f) * 0.55f
+        }
+        val fftAttackRetention = (fftRetention * attackRatio).coerceIn(0.0f, 0.90f)
         val fftReleaseInject = 1.0f - fftRetention
         val fftAttackInject = 1.0f - fftAttackRetention
 
+        val publishRawAudioMotion = AudioMotionRawFftBridge.active
+        val rawDbOut = if (publishRawAudioMotion) {
+            val buf = if (useRawDbBufA) rawDbBufA else rawDbBufB
+            useRawDbBufA = !useRawDbBufA
+            buf
+        } else {
+            null
+        }
+        // 对齐 Chromium/WebKit Web Audio AnalyserNode 单边实数 FFT 幅值标定：2 * hypot(re, im) / fftSize
+        // （补齐双边复数 FFT 与单边实数 FFT 之间缺失的 +6.02 dB，使相同灵敏度下与电脑浏览器 1:1 一致）
+        // 节拍卡点优化：起音（Attack）采用极速瞬态响应，让鼓点/拨弦瞬间到位；回落（Release）保持平滑丝滑
+        val webAudioInvN = 2.0f / fftSize.toFloat()
+        val webAudioReleaseRet = fftRetention
+        val webAudioReleaseInj = 1.0f - webAudioReleaseRet
+        val webAudioAttackRatio = if (clampedFftSmooth <= 0.72f) {
+            0.12f
+        } else {
+            0.12f + ((clampedFftSmooth - 0.72f) / 0.23f) * 0.48f
+        }
+        val webAudioAttackRet = (webAudioReleaseRet * webAudioAttackRatio).coerceIn(0.0f, 0.78f)
+        val webAudioAttackInj = 1.0f - webAudioAttackRet
+
+        if (rawDbOut != null) {
+            rawDbOut[0] = 0
+        }
+
         var weightedPowerSum = 0.0
         for (bin in 1 until halfFft) {
-            val re = fftReal[bin] * magnitudeScale
-            val im = fftImag[bin] * magnitudeScale
-            val rawMag = hypot(re, im)
+            val rawBinHypot = hypot(fftReal[bin], fftImag[bin])
+            val rawMag = rawBinHypot * magnitudeScale
             val prevMag = smoothedFftMag[bin]
             val smoothMag = if (rawMag > prevMag) {
                 prevMag * fftAttackRetention + rawMag * fftAttackInject
@@ -430,14 +501,42 @@ internal class PerceptualSpectrumAnalyzer(
             }
             smoothedFftMag[bin] = smoothMag
 
+            if (rawDbOut != null) {
+                val waMag = rawBinHypot * webAudioInvN
+                val waPrev = webAudioSmoothedMag[bin]
+                val waSmooth = if (waMag > waPrev) {
+                    waPrev * webAudioAttackRet + waMag * webAudioAttackInj
+                } else {
+                    waPrev * webAudioReleaseRet + waMag * webAudioReleaseInj
+                }
+                webAudioSmoothedMag[bin] = waSmooth
+                val waDb = if (waSmooth < 1.5e-5f) {
+                    -128.0f
+                } else {
+                    20.0f * log10(waSmooth)
+                }
+                // 0.5 dB 精度量化至 u8（-128.0 dB ~ -0.5 dB）
+                val q = ((waDb + 128.0f) * 2.0f).toInt().coerceIn(0, 255)
+                rawDbOut[bin] = q.toByte()
+            }
+
             val weight = binEnergyWeights[bin]
             if (weight > 0.0f) {
                 weightedPowerSum += (smoothMag * smoothMag).toDouble() * weight.toDouble()
             }
         }
+        if (rawDbOut != null) {
+            AudioMotionRawFftBridge.latestSnapshot = AudioMotionRawFftBridge.RawFftSnapshot(
+                quantizedDb = rawDbOut,
+                binCount = halfFft,
+                fftSize = fftSize,
+                sampleRate = analysisSampleRate,
+                sequence = ++rawFftSequence,
+            )
+        }
         val perceptualRms = sqrt(weightedPowerSum / 3.0).toFloat()
 
-        // 参照 audioMotion 的亚 bin 线性插值聚合：峰值主导（0.78 peak + 0.22 rms）保留节拍爆发力
+        // 亚 bin 线性插值聚合：低频少 bin 保持峰值锐度，中高频多 bin 提高 RMS 权重避免安静歌曲残响虚高
         val dbSpan = SPECTRUM_CEILING_DB - NOISE_FLOOR_DB
         for (band in 0 until BAND_COUNT) {
             val lowBin = bandLowBins[band]
@@ -454,10 +553,12 @@ internal class PerceptualSpectrumAnalyzer(
                 count++
             }
             val rmsMag = sqrt(energy / count)
-            val magnitude = peakMag * 0.78f + rmsMag * 0.22f
+            // 保持 audioMotion 风格峰值敏锐度，仅在超宽频段做轻微 RMS 平衡
+            val peakWeight = (0.82f / (1.0f + (count - 2) * 0.025f)).coerceIn(0.45f, 0.82f)
+            val magnitude = peakMag * peakWeight + rmsMag * (1.0f - peakWeight)
             val db = 20.0f * log10(max(magnitude, 1.0e-9f)) + bandWeightDb[band]
-            val normalized = ((db - NOISE_FLOOR_DB) / dbSpan).coerceIn(0.0f, 1.0f)
-            targetBands[band] = normalized.pow(1.20f).coerceIn(0.0f, 1.0f)
+            // 纯线性 dB 归一（不做额外 pow 压制），交由显示层按 audioMotion 官方 _normalizedB 1:1 映射
+            targetBands[band] = ((db - NOISE_FLOOR_DB) / dbSpan).coerceIn(0.0f, 1.0f)
         }
         return perceptualRms
     }
@@ -508,12 +609,11 @@ internal class PerceptualSpectrumAnalyzer(
         val inputDb = 20.0f * log10(max(inputRms, 1.0e-7f))
         val energyTarget = ((inputDb - ENERGY_FLOOR_DB) / (ENERGY_CEILING_DB - ENERGY_FLOOR_DB))
             .coerceIn(0.0f, 1.0f)
-            .pow(1.10f)
         val energyRate = if (energyTarget > energyEnvelope) ENERGY_ATTACK_RATE else ENERGY_RELEASE_RATE
         val energyAlpha = (1.0 - exp((-energyRate * deltaSeconds).toDouble())).toFloat()
         energyEnvelope += (energyTarget - energyEnvelope) * energyAlpha
 
-        val energyScale = 1.12f * energyEnvelope
+        val energyScale = energyEnvelope
         for (band in 0 until BAND_COUNT) {
             val target = if (silent) {
                 if (breatheWhenSilent) {

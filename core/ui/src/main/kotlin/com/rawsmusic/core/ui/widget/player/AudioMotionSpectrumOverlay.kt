@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.rawsmusic.core.common.spectrum.AudioMotionRawFftBridge
 import com.rawsmusic.core.ui.R
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -441,6 +443,7 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
     fun advance(
         dt: Float,
         sourceLevels: FloatArray,
+        rawFft: AudioMotionRawFftBridge.RawFftSnapshot?,
         activeCount: Int,
         smoothing: Float,
         sensitivity: AudioMotionSensitivity,
@@ -452,44 +455,47 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
     ) {
         val count = activeCount.coerceIn(1, capacity)
         val sourceSize = sourceLevels.size
-        // 底层 PerceptualSpectrumAnalyzer 已以 125Hz 执行 audioMotion 频域平滑；
-        // 显示层起音直通（零滞后、节拍一步不差），回落仅做极轻的 120Hz 帧间平滑防撕裂。
-        val clampedSmooth = smoothing.coerceIn(0.0f, 0.95f)
-        val displayReleaseRetention = if (!playing) {
-            0.55.pow((dt * 60f).toDouble()).toFloat()
-        } else if (clampedSmooth <= 0.05f) {
-            0f
-        } else {
-            (clampedSmooth * 0.28f).toDouble().pow((dt * 60f).toDouble()).toFloat()
-        }
-        val displayReleaseInject = 1f - displayReleaseRetention
+        val hasRawFft = rawFft != null && rawFft.binCount > 2 && rawFft.sampleRate >= 8000 && rawFft.fftSize >= 512
+
+        // 暂停时做自然丝滑衰减；播放且命中原始 dBFS FFT 时不再叠第二层显示平滑，
+        // 因为 FFT 域已完成快速起音 + 平滑回落，这样鼓点/拨弦起音 0 额外帧延迟、瞬间卡点。
+        val pauseDecay = 0.62.pow((dt * 60f).toDouble()).toFloat()
+        val fallbackRelease = if (smoothing <= 0.001f) 0f else (smoothing.coerceIn(0f, 0.95f) * 0.85f).toDouble().pow((dt * 60f).toDouble()).toFloat()
 
         val safeMinFreq = minFreqHz.coerceIn(16, 20000).toDouble()
         val safeMaxFreq = maxFreqHz.coerceIn(safeMinFreq.toInt() + 100, 22000).toDouble()
         val scaleMin = frequencyScale.forward(safeMinFreq)
         val scaleSpan = (frequencyScale.forward(safeMaxFreq) - scaleMin).coerceAtLeast(1e-6)
 
-        val gravityAccel = 4.6f
-        val peakHoldSeconds = 0.26f
+        // 对齐 audioMotion-analyzer.js 默认物理重力峰值（gravity = 3.8, peakHoldTime = 500ms 体感节奏）
+        val gravityAccel = 3.8f
+        val peakHoldSeconds = 0.28f
 
         for (i in 0 until count) {
-            val target = if (playing && sourceSize > 0) {
+            val target = if (playing) {
                 val t0 = i.toDouble() / count.toDouble()
                 val t1 = (i + 1).toDouble() / count.toDouble()
                 val f0 = frequencyScale.inverse(scaleMin + t0 * scaleSpan)
                 val f1 = frequencyScale.inverse(scaleMin + t1 * scaleSpan)
-                val raw = sampleByFrequencyRange(sourceLevels, f0, f1)
-                applyLevelScaleAndSensitivity(raw, sensitivity, linearAmplitude)
+                if (hasRawFft) {
+                    val db = sampleRawFftDb(rawFft, f0, f1)
+                    normalizeRawDb(db, sensitivity, linearAmplitude)
+                } else if (sourceSize > 0) {
+                    val raw = sampleByFrequencyRange(sourceLevels, f0, f1)
+                    applyLevelScaleAndSensitivity(raw, sensitivity, linearAmplitude)
+                } else {
+                    0f
+                }
             } else {
                 0f
             }
 
             val current = barValues[i]
-            // 起音瞬间跟上鼓点（0 延迟直达），回落极轻插值保持 120Hz 丝滑
-            val updated = if (target >= current) {
-                target
-            } else {
-                current * displayReleaseRetention + target * displayReleaseInject
+            val updated = when {
+                !playing -> current * pauseDecay
+                hasRawFft -> target
+                target >= current -> target
+                else -> current * fallbackRelease + target * (1f - fallbackRelease)
             }
             val cleaned = if (updated < 0.0015f && target <= 0.0015f) 0f else updated.coerceIn(0f, 1f)
             barValues[i] = cleaned
@@ -517,32 +523,83 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
     }
 
     /**
-     * 1:1 调校 `audiomotion.app` 三档灵敏度（Low / Medium / High）与 Level Scale（Decibels / Linear）：
-     * 避免二次指数压扁，确保鼓点与人声瞬态具有充沛爆发力，同时 Linear 模式下低谷干净、主峰锐利高耸。
+     * 直接从 W3C Web Audio AnalyserNode 标准原始 dBFS FFT 快照聚合 [freqLo, freqHi] 区间 dB 峰值，
+     * 1:1 复刻 `audioMotion-analyzer.js` 的分数 bin 插值与频段取峰行为。
      */
+    private fun sampleRawFftDb(
+        snap: AudioMotionRawFftBridge.RawFftSnapshot,
+        freqLo: Double,
+        freqHi: Double,
+    ): Double {
+        val bins = snap.quantizedDb
+        val binCount = min(snap.binCount, bins.size)
+        if (binCount <= 2) return -128.0
+        val binHz = snap.sampleRate.toDouble() / snap.fftSize.toDouble()
+        if (binHz <= 0.0) return -128.0
+
+        val exactLo = (freqLo / binHz).coerceIn(1.0, (binCount - 1).toDouble())
+        val exactHi = (freqHi / binHz).coerceIn(exactLo, (binCount - 1).toDouble())
+
+        fun dbAt(idx: Int): Double = -128.0 + (bins[idx].toInt() and 0xFF) * 0.5
+
+        fun interpDb(pos: Double): Double {
+            val i0 = floor(pos).toInt().coerceIn(1, binCount - 1)
+            val i1 = min(i0 + 1, binCount - 1)
+            val frac = pos - i0
+            val d0 = dbAt(i0)
+            val d1 = dbAt(i1)
+            return d0 + (d1 - d0) * frac
+        }
+
+        val iLo = floor(exactLo).toInt().coerceIn(1, binCount - 1)
+        val iHi = floor(exactHi).toInt().coerceIn(iLo, binCount - 1)
+        if (iHi <= iLo) {
+            return interpDb((exactLo + exactHi) * 0.5)
+        }
+        var maxDb = max(interpDb(exactLo), interpDb(exactHi))
+        for (b in (iLo + 1)..iHi) {
+            val d = dbAt(b)
+            if (d > maxDb) maxDb = d
+        }
+        return maxDb
+    }
+
+    /**
+     * 严格 1:1 复刻 `audioMotion-analyzer.js` 第 2580-2596 行 `_normalizedB(value)` 与
+     * `audiomotion.app` 三档灵敏度预设：
+     * - Low:    { min: -70,  max: -20, boost: 1.0 }
+     * - Medium: { min: -85,  max: -25, boost: 1.6 }
+     * - High:   { min: -100, max: -30, boost: 2.4 }
+     */
+    private fun normalizeRawDb(
+        dB: Double,
+        sensitivity: AudioMotionSensitivity,
+        linearAmplitude: Boolean,
+    ): Float {
+        if (!dB.isFinite() || dB <= -127.5) return 0f
+        val (minDb, maxDb, boost) = when (sensitivity) {
+            AudioMotionSensitivity.Low -> Triple(-70.0, -20.0, 1.0)
+            AudioMotionSensitivity.Medium -> Triple(-85.0, -25.0, 1.6)
+            AudioMotionSensitivity.High -> Triple(-100.0, -30.0, 2.4)
+        }
+        if (!linearAmplitude) {
+            return ((dB - minDb) / (maxDb - minDb)).toFloat().coerceIn(0f, 1f)
+        }
+        val maxVal = 10.0.pow(maxDb / 20.0)
+        val minVal = 10.0.pow(minDb / 20.0)
+        val curVal = 10.0.pow(dB / 20.0).coerceIn(minVal, maxVal)
+        val ratio = ((curVal - minVal) / (maxVal - minVal)).coerceIn(0.0, 1.0)
+        return ratio.pow(1.0 / boost).toFloat().coerceIn(0f, 1f)
+    }
+
     private fun applyLevelScaleAndSensitivity(
         raw: Float,
         sensitivity: AudioMotionSensitivity,
         linearAmplitude: Boolean,
     ): Float {
-        if (raw <= 0.0005f) return 0f
-        val base = when (sensitivity) {
-            AudioMotionSensitivity.Low -> {
-                val gated = ((raw - 0.06f) / 0.94f).coerceIn(0f, 1f)
-                (gated.pow(1.08f) * 0.88f).coerceIn(0f, 1f)
-            }
-            AudioMotionSensitivity.Medium -> {
-                (raw.pow(0.76f) * 1.18f).coerceIn(0f, 1f)
-            }
-            AudioMotionSensitivity.High -> {
-                (raw.pow(0.58f) * 1.40f).coerceIn(0f, 1f)
-            }
-        }
-        if (!linearAmplitude) return base
-
-        // Linear Level Scale：收紧低电平基底、拉高主峰对比度，呈现干净锐利的尖峰脉冲质感
-        val linearGated = ((base - 0.04f) / 0.96f).coerceIn(0f, 1f)
-        return (linearGated.pow(1.35f) * 1.18f).coerceIn(0f, 1f)
+        if (raw <= 0.0001f) return 0f
+        val dB = -85.0 + raw.coerceIn(0f, 1f).toDouble() * 60.0
+        return normalizeRawDb(dB, sensitivity, linearAmplitude)
     }
 
     private fun sampleByFrequencyRange(source: FloatArray, freqLo: Double, freqHi: Double): Float {
@@ -624,6 +681,14 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         textAlign = AndroidPaint.Align.CENTER
         color = 0xAAFFFFFF.toInt()
     }
+    val scaleYLeftPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        textAlign = AndroidPaint.Align.LEFT
+        color = 0x88FFFFFF.toInt()
+    }
+    val scaleYRightPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        textAlign = AndroidPaint.Align.RIGHT
+        color = 0x88FFFFFF.toInt()
+    }
     val scaleTickPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.STROKE
         color = 0x33FFFFFF
@@ -634,11 +699,12 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
     val reflexAreaPath = AndroidPath()
     val reflexStrokePath = AndroidPath()
 
+    private val discreteCapacity: Int = 768
     val pointX = FloatArray(capacity)
     val pointY = FloatArray(capacity)
     val reflexPointY = FloatArray(capacity)
     val peakPointY = FloatArray(capacity)
-    val discreteNormX = FloatArray(capacity)
+    val discreteNormX = FloatArray(discreteCapacity)
     var discreteCount: Int = 0
         private set
 
@@ -698,11 +764,11 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         val scaleMin = frequencyScale.forward(safeMin)
         val scaleSpan = (frequencyScale.forward(safeMax) - scaleMin).coerceAtLeast(1e-6)
 
-        val minSpacingPx = max(1.4f * density, widthPx / (capacity - 1).coerceAtLeast(1))
+        val minSpacingPx = max(0.75f * density, widthPx / (discreteCapacity - 1).coerceAtLeast(1))
         var count = 0
         var lastX = -1000f
         var bin = max(1, floor(safeMin / binHz).toInt())
-        while (bin < halfFft && count < capacity) {
+        while (bin < halfFft && count < discreteCapacity) {
             val freq = bin * binHz
             if (freq > safeMax) break
             if (freq >= safeMin) {
@@ -810,7 +876,7 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
 
         val isHorizontal = gradient.isHorizontal
         val areaFillArgbs = IntArray(baseColors.size) { i ->
-            baseColors[i].copy(alpha = baseColors[i].alpha * 0.42f).toArgb()
+            baseColors[i].copy(alpha = baseColors[i].alpha * 0.35f).toArgb()
         }
 
         val mainShader = if (isHorizontal) {
@@ -858,8 +924,10 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         baselinePaint.color = Color.White.copy(alpha = 0.14f).toArgb()
         baselinePaint.strokeWidth = 0.8f * density
         gridLinePaint.strokeWidth = 0.7f * density
-        gridLinePaint.pathEffect = DashPathEffect(floatArrayOf(2.5f * density, 4.5f * density), 0f)
+        gridLinePaint.pathEffect = DashPathEffect(floatArrayOf(2.0f * density, 3.5f * density), 0f)
         scaleLabelPaint.textSize = 9.5f * density
+        scaleYLeftPaint.textSize = 9.5f * density
+        scaleYRightPaint.textSize = 9.5f * density
         scaleTickPaint.strokeWidth = 0.7f * density
     }
 }
@@ -894,7 +962,9 @@ internal fun FullScreenAudioMotionSpectrumView(
     barWidthDp: Float = 7.5f,
     showPeakCaps: Boolean = true,
     showReflection: Boolean = true,
-    mirrorEnabled: Boolean = false,
+    showScaleX: Boolean = true,
+    showScaleY: Boolean = true,
+    mirrorMode: Int = 0,
     smoothing: Float = 0.70f,
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
@@ -906,6 +976,13 @@ internal fun FullScreenAudioMotionSpectrumView(
     val engine = remember { AudioMotionFullScreenEngine(maxBars) }
     val drawCache = remember { FullScreenAudioMotionDrawCache(maxBars) }
     val animationTickState = remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(Unit) {
+        AudioMotionRawFftBridge.acquire()
+        onDispose {
+            AudioMotionRawFftBridge.release()
+        }
+    }
 
     var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
     LaunchedEffect(resetTrigger) {
@@ -931,14 +1008,17 @@ internal fun FullScreenAudioMotionSpectrumView(
     val latestRoundBars by rememberUpdatedState(roundBars)
     val latestShowPeakCaps by rememberUpdatedState(showPeakCaps)
     val latestShowReflection by rememberUpdatedState(showReflection)
-    val latestMirrorEnabled by rememberUpdatedState(mirrorEnabled)
+    val latestShowScaleX by rememberUpdatedState(showScaleX)
+    val latestShowScaleY by rememberUpdatedState(showScaleY)
+    val latestMirrorMode by rememberUpdatedState(mirrorMode.coerceIn(-1, 1))
     val latestSmoothing by rememberUpdatedState(smoothing)
 
     val vp = vinylProgress.coerceIn(0f, 1f)
-    val startPad = (20f + 4f * vp).dp
-    val endPad = (20f - 8f * vp).dp
-    val topPad = topPadding + (10f + 26f * vp).dp
-    val bottomPad = (20f + 40f * vp).dp
+    val startPad = (12f + 4f * vp).dp
+    val endPad = (12f - 4f * vp).dp
+    val topPad = topPadding + (8f + 26f * vp).dp
+    // 不显示横坐标频率数字时，底部边距归零让频谱直接贴底
+    val bottomPad = if (showScaleX) (8f + 40f * vp).dp else (0f + 40f * vp).dp
 
     BoxWithConstraints(
         modifier = modifier
@@ -983,7 +1063,8 @@ internal fun FullScreenAudioMotionSpectrumView(
                 }
             }
         }
-        val sourceBandCount = if (mirrorEnabled) {
+        val clampedMirrorMode = mirrorMode.coerceIn(-1, 1)
+        val sourceBandCount = if (clampedMirrorMode != 0) {
             max(8, totalDisplayCount / 2)
         } else {
             totalDisplayCount
@@ -998,9 +1079,11 @@ internal fun FullScreenAudioMotionSpectrumView(
                 lastTime = now
 
                 val spectrum = latestSpectrumState?.value ?: latestSpectrum
+                val rawFft = AudioMotionRawFftBridge.latestSnapshot
                 engine.advance(
                     dt = dt,
                     sourceLevels = spectrum,
+                    rawFft = rawFft,
                     activeCount = currentSourceBandCount,
                     smoothing = latestSmoothing,
                     sensitivity = latestSensitivity,
@@ -1028,13 +1111,20 @@ internal fun FullScreenAudioMotionSpectrumView(
             val isRound = latestRoundBars
             val showPeaks = latestShowPeakCaps
             val showRefl = latestShowReflection
-            val mirror = latestMirrorEnabled
+            val showX = latestShowScaleX
+            val showY = latestShowScaleY
+            val mirror = latestMirrorMode
             val srcCount = sourceBandCount
 
             val topMargin = 4f * density
-            val scaleBandHeight = 16f * density
+            val scaleBandHeight = if (showX) 16f * density else 0f
             val usableH = (totalH - scaleBandHeight).coerceAtLeast(32f * density)
-            val baselineY = if (showRefl) usableH * 0.78f else usableH * 0.96f
+            // 与官方 audioMotion.js reflexRatio=0.25 严格对齐；不显示横坐标数字且无倒影时贴底
+            val baselineY = when {
+                showRefl -> usableH * 0.75f
+                showX -> usableH * 0.96f
+                else -> usableH
+            }
             val analyzerHeight = (baselineY - topMargin).coerceAtLeast(16f * density)
             val reflexHeight = if (showRefl) (usableH - baselineY).coerceAtLeast(0f) else 0f
             val reflexBottomY = baselineY + reflexHeight
@@ -1053,18 +1143,25 @@ internal fun FullScreenAudioMotionSpectrumView(
 
             val nativeCanvas = drawContext.canvas.nativeCanvas
 
-            // FFT / Graph 模式下绘制 4 条水平虚线参考线（还原图 3、图 4 背景网格质感）
-            if (mode == AudioMotionDrawMode.Fft || mode == AudioMotionDrawMode.Graph) {
-                for (stepIdx in 1..4) {
-                    val y = baselineY - analyzerHeight * (stepIdx / 4f)
-                    nativeCanvas.drawLine(0f, y, totalW, y, drawCache.gridLinePaint)
-                }
+            // 1:1 复刻 audioMotion.js 纵坐标水平虚线网格 + 左右数值刻度（Linear: 20..100 / Decibels: dB）
+            if (showY) {
+                drawAudioMotionScaleY(
+                    canvas = nativeCanvas,
+                    cache = drawCache,
+                    totalW = totalW,
+                    baselineY = baselineY,
+                    analyzerHeight = analyzerHeight,
+                    sensitivity = latestSensitivity,
+                    linearAmplitude = latestLinearAmplitude,
+                    mirrorMode = mirror,
+                    density = density,
+                )
             }
 
             when (mode) {
                 AudioMotionDrawMode.Fft -> {
                     drawCache.ensureDiscreteLayout(
-                        widthPx = if (mirror) totalW * 0.5f else totalW,
+                        widthPx = if (mirror != 0) totalW * 0.5f else totalW,
                         density = density,
                         fftSize = latestFftSize,
                         minFreqHz = latestMinFreqHz,
@@ -1084,7 +1181,7 @@ internal fun FullScreenAudioMotionSpectrumView(
                         colorMode = colorMode,
                         showPeaks = showPeaks,
                         showReflection = showRefl,
-                        mirror = mirror,
+                        mirrorMode = mirror,
                     )
                 }
                 AudioMotionDrawMode.Graph -> {
@@ -1100,7 +1197,7 @@ internal fun FullScreenAudioMotionSpectrumView(
                         density = density,
                         showPeaks = showPeaks,
                         showReflection = showRefl,
-                        mirror = mirror,
+                        mirrorMode = mirror,
                     )
                 }
                 AudioMotionDrawMode.Bars -> {
@@ -1119,7 +1216,7 @@ internal fun FullScreenAudioMotionSpectrumView(
                             colorMode = colorMode,
                             showPeaks = showPeaks,
                             showReflection = showRefl,
-                            mirror = mirror,
+                            mirrorMode = mirror,
                         )
                     } else {
                         drawFullScreenSolidBars(
@@ -1138,7 +1235,7 @@ internal fun FullScreenAudioMotionSpectrumView(
                             colorMode = colorMode,
                             showPeaks = showPeaks,
                             showReflection = showRefl,
-                            mirror = mirror,
+                            mirrorMode = mirror,
                         )
                     }
                 }
@@ -1148,37 +1245,113 @@ internal fun FullScreenAudioMotionSpectrumView(
                 nativeCanvas.drawLine(0f, baselineY, totalW, baselineY, drawCache.baselinePaint)
             }
 
-            // 底部绘制 audioMotion 同款频率标尺（联动 Frequency Range 与 Frequency Scale）
-            drawAudioMotionScaleX(
-                canvas = nativeCanvas,
-                cache = drawCache,
-                totalW = totalW,
-                scaleTopY = usableH + 1f * density,
-                scaleBaselineY = totalH - 2f * density,
-                minFreqHz = latestMinFreqHz,
-                maxFreqHz = latestMaxFreqHz,
-                frequencyScale = latestFrequencyScale,
-                mirror = mirror,
-                density = density,
-            )
+            // 根据用户开关决定是否绘制底部横坐标频率数字
+            if (showX) {
+                drawAudioMotionScaleX(
+                    canvas = nativeCanvas,
+                    cache = drawCache,
+                    totalW = totalW,
+                    scaleTopY = usableH + 1f * density,
+                    scaleBaselineY = totalH - 2f * density,
+                    minFreqHz = latestMinFreqHz,
+                    maxFreqHz = latestMaxFreqHz,
+                    frequencyScale = latestFrequencyScale,
+                    mirrorMode = mirror,
+                    density = density,
+                )
+            }
         }
     }
 }
 
+/**
+ * 1:1 复刻 `audioMotion-analyzer.js` 第 2016-2065 行 `drawScaleY()`：
+ * - Linear 模式：显示 20 / 40 / 60 / 80 / 100 刻度与虚线网格；
+ * - Decibels 模式：按 10 dB 步进显示 `minDecibels..maxDecibels` 刻度与虚线网格；
+ * - 镜像模式：`mirrorMode == 0` 左右两侧均显示；`mirrorMode == -1`（左镜像）左侧显示；`mirrorMode == 1`（右镜像）右侧显示。
+ */
+private fun drawAudioMotionScaleY(
+    canvas: android.graphics.Canvas,
+    cache: FullScreenAudioMotionDrawCache,
+    totalW: Float,
+    baselineY: Float,
+    analyzerHeight: Float,
+    sensitivity: AudioMotionSensitivity,
+    linearAmplitude: Boolean,
+    mirrorMode: Int,
+    density: Float,
+) {
+    val drawLeft = mirrorMode != 1
+    val drawRight = mirrorMode != -1
+    val labelMarginX = 3f * density
+    val labelOffsetY = 3.5f * density
+
+    if (linearAmplitude) {
+        val steps = intArrayOf(20, 40, 60, 80, 100)
+        for (v in steps) {
+            val y = baselineY - analyzerHeight * (v / 100f)
+            canvas.drawLine(0f, y, totalW, y, cache.gridLinePaint)
+            val text = v.toString()
+            val textY = (y + labelOffsetY).coerceAtLeast(10f * density)
+            if (drawLeft) {
+                canvas.drawText(text, labelMarginX, textY, cache.scaleYLeftPaint)
+            }
+            if (drawRight) {
+                canvas.drawText(text, totalW - labelMarginX, textY, cache.scaleYRightPaint)
+            }
+        }
+    } else {
+        val (minDb, maxDb) = when (sensitivity) {
+            AudioMotionSensitivity.Low -> -70 to -20
+            AudioMotionSensitivity.Medium -> -85 to -25
+            AudioMotionSensitivity.High -> -100 to -30
+        }
+        val span = (maxDb - minDb).coerceAtLeast(10).toFloat()
+        val firstTick = ((minDb / 10) * 10) + 10
+        var db = firstTick
+        while (db <= maxDb) {
+            val frac = ((db - minDb) / span).coerceIn(0f, 1f)
+            val y = baselineY - analyzerHeight * frac
+            canvas.drawLine(0f, y, totalW, y, cache.gridLinePaint)
+            val text = db.toString()
+            val textY = (y + labelOffsetY).coerceAtLeast(10f * density)
+            if (drawLeft) {
+                canvas.drawText(text, labelMarginX, textY, cache.scaleYLeftPaint)
+            }
+            if (drawRight) {
+                canvas.drawText(text, totalW - labelMarginX, textY, cache.scaleYRightPaint)
+            }
+            db += 10
+        }
+    }
+}
+
+/**
+ * 1:1 对照 `audioMotion-analyzer.js` 的 `mirror` 选项（-1 / 0 / 1）：
+ * - `0`（关闭）：左低频 → 右高频；
+ * - `-1`（左镜像）：中心低频 → 左右两侧高频；
+ * - `1`（右镜像）：左右两侧低频 → 中心高频。
+ */
 private fun fullScreenMappedBand(
     displayIndex: Int,
     totalCount: Int,
     sourceBandCount: Int,
-    mirror: Boolean,
+    mirrorMode: Int,
 ): Int {
-    if (!mirror) return displayIndex.coerceIn(0, sourceBandCount - 1)
+    if (mirrorMode == 0) return displayIndex.coerceIn(0, sourceBandCount - 1)
     val half = totalCount / 2
-    val dist = if (displayIndex < half) {
+    val fromCenter = if (displayIndex < half) {
         half - 1 - displayIndex
     } else {
         displayIndex - half
     }
-    return dist.coerceIn(0, sourceBandCount - 1)
+    return if (mirrorMode < 0) {
+        // 左镜像：低频在中心，高频在两侧
+        fromCenter.coerceIn(0, sourceBandCount - 1)
+    } else {
+        // 右镜像：低频在两侧，高频在中心
+        (sourceBandCount - 1 - fromCenter).coerceIn(0, sourceBandCount - 1)
+    }
 }
 
 private fun withAlphaArgb(argb: Int, alphaFraction: Float): Int {
@@ -1202,21 +1375,17 @@ private fun drawFullScreenSolidBars(
     colorMode: AudioMotionBarColorMode,
     showPeaks: Boolean,
     showReflection: Boolean,
-    mirror: Boolean,
+    mirrorMode: Int,
 ) {
-    val totalBars = if (mirror) sourceBandCount * 2 else sourceBandCount
+    val totalBars = if (mirrorMode != 0) sourceBandCount * 2 else sourceBandCount
     if (totalBars <= 0) return
     val barW = ((totalW - (totalBars - 1) * spacingPx) / totalBars).coerceAtLeast(1.5f)
     val step = barW + spacingPx
-    val cornerPx = if (rounded) {
-        barW * 0.5f
-    } else {
-        (clampedBarWidthDp * 0.22f).coerceIn(1.0f, 4.0f) * density
-    }
-    val capHeight = (clampedBarWidthDp * 0.32f).coerceIn(2.0f, 4.0f) * density
-    val capGap = 2.0f * density
-    val minBarH = 2.0f * density
-    val reflGap = 2.5f * density
+    val cornerPx = if (rounded) barW * 0.5f else 0f
+    val capHeight = (2.0f * density).coerceIn(1.8f, 3.2f)
+    val capGap = 1.6f * density
+    val minBarH = 1.2f * density
+    val reflGap = 2.0f * density
 
     val useGradient = colorMode == AudioMotionBarColorMode.Gradient
     val barPaint = if (useGradient) cache.barPaint else cache.solidBarPaint
@@ -1224,7 +1393,7 @@ private fun drawFullScreenSolidBars(
     val peakPaint = if (useGradient) cache.peakPaint else cache.solidPeakPaint
 
     for (i in 0 until totalBars) {
-        val srcIdx = fullScreenMappedBand(i, totalBars, sourceBandCount, mirror)
+        val srcIdx = fullScreenMappedBand(i, totalBars, sourceBandCount, mirrorMode)
         val value = engine.barValues[srcIdx]
         val peak = engine.peakValues[srcIdx]
         val x = i * step
@@ -1290,9 +1459,9 @@ private fun drawFullScreenLedBars(
     colorMode: AudioMotionBarColorMode,
     showPeaks: Boolean,
     showReflection: Boolean,
-    mirror: Boolean,
+    mirrorMode: Int,
 ) {
-    val totalBars = if (mirror) sourceBandCount * 2 else sourceBandCount
+    val totalBars = if (mirrorMode != 0) sourceBandCount * 2 else sourceBandCount
     if (totalBars <= 0) return
     val barW = ((totalW - (totalBars - 1) * spacingPx) / totalBars).coerceAtLeast(2.0f)
     val step = barW + spacingPx
@@ -1311,7 +1480,7 @@ private fun drawFullScreenLedBars(
     val peakPaint = if (useGradient) cache.peakPaint else cache.solidPeakPaint
 
     for (i in 0 until totalBars) {
-        val srcIdx = fullScreenMappedBand(i, totalBars, sourceBandCount, mirror)
+        val srcIdx = fullScreenMappedBand(i, totalBars, sourceBandCount, mirrorMode)
         val value = engine.barValues[srcIdx]
         val peak = engine.peakValues[srcIdx]
         val left = i * step
@@ -1378,14 +1547,15 @@ private fun drawFullScreenFftLines(
     colorMode: AudioMotionBarColorMode,
     showPeaks: Boolean,
     showReflection: Boolean,
-    mirror: Boolean,
+    mirrorMode: Int,
 ) {
     val discreteCount = cache.discreteCount
     if (discreteCount <= 0 || sourceBandCount <= 0) return
-    val lineW = (1.25f * density).coerceAtLeast(1.4f)
+    // 1:1 对齐 audioMotion-analyzer.js mode=0（barWidth=1 物理/逻辑细线，高频呈现纤细绵密针状）
+    val lineW = (0.55f * density).coerceIn(1.0f, 1.8f)
     val halfLineW = lineW * 0.5f
-    val peakH = (1.8f * density).coerceAtLeast(2.0f)
-    val reflGap = 2.0f * density
+    val peakH = (1.0f * density).coerceIn(1.2f, 2.2f)
+    val reflGap = 1.6f * density
 
     val useGradient = colorMode == AudioMotionBarColorMode.Gradient
     val barPaint = if (useGradient) cache.barPaint else cache.solidBarPaint
@@ -1434,15 +1604,23 @@ private fun drawFullScreenFftLines(
         }
     }
 
-    if (mirror) {
+    if (mirrorMode != 0) {
         val centerX = totalW * 0.5f
         for (i in 0 until discreteCount) {
             val normX = normXs[i]
             val value = sampleAtNormX(normX, engine.barValues)
             val peak = sampleAtNormX(normX, engine.peakValues)
-            val dx = normX * centerX
-            drawOneNeedle(centerX + dx, value, peak, i)
-            drawOneNeedle(centerX - dx, value, peak, i)
+            if (mirrorMode < 0) {
+                // 左镜像（mirror=-1）：低频在中心，高频在两侧
+                val dx = normX * centerX
+                drawOneNeedle(centerX + dx, value, peak, i)
+                drawOneNeedle(centerX - dx, value, peak, i)
+            } else {
+                // 右镜像（mirror=+1）：低频在两侧，高频在中心
+                val xLeft = normX * centerX
+                drawOneNeedle(xLeft, value, peak, i)
+                drawOneNeedle(totalW - xLeft, value, peak, i)
+            }
         }
     } else {
         for (i in 0 until discreteCount) {
@@ -1469,9 +1647,9 @@ private fun drawFullScreenGraph(
     density: Float,
     showPeaks: Boolean,
     showReflection: Boolean,
-    mirror: Boolean,
+    mirrorMode: Int,
 ) {
-    val totalPoints = (if (mirror) sourceBandCount * 2 else sourceBandCount)
+    val totalPoints = (if (mirrorMode != 0) sourceBandCount * 2 else sourceBandCount)
         .coerceIn(2, cache.pointX.size)
     val stepX = totalW / (totalPoints - 1)
 
@@ -1481,7 +1659,7 @@ private fun drawFullScreenGraph(
     val peakPy = cache.peakPointY
 
     for (i in 0 until totalPoints) {
-        val srcIdx = fullScreenMappedBand(i, totalPoints, sourceBandCount, mirror)
+        val srcIdx = fullScreenMappedBand(i, totalPoints, sourceBandCount, mirrorMode)
         val value = engine.barValues[srcIdx]
         val peak = engine.peakValues[srcIdx]
         px[i] = i * stepX
@@ -1513,7 +1691,7 @@ private fun drawFullScreenGraph(
         val dotHalf = (1.15f * density).coerceAtLeast(1.2f)
         val peakPaint = cache.peakPaint
         for (i in 0 until totalPoints) {
-            val srcIdx = fullScreenMappedBand(i, totalPoints, sourceBandCount, mirror)
+            val srcIdx = fullScreenMappedBand(i, totalPoints, sourceBandCount, mirrorMode)
             if (engine.peakValues[srcIdx] > 0.015f) {
                 val x = px[i]
                 val y = peakPy[i].coerceAtLeast(dotHalf)
@@ -1550,7 +1728,7 @@ private fun drawAudioMotionScaleX(
     minFreqHz: Int,
     maxFreqHz: Int,
     frequencyScale: AudioMotionFrequencyScale,
-    mirror: Boolean,
+    mirrorMode: Int,
     density: Float,
 ) {
     val labelPaint = cache.scaleLabelPaint
@@ -1567,7 +1745,7 @@ private fun drawAudioMotionScaleX(
         AUDIOMOTION_SCALE_X_STANDARD_LABELS
     }
 
-    if (!mirror) {
+    if (mirrorMode == 0) {
         var lastLabelX = -1000f
         for ((freq, label) in labels) {
             val f = freq.toDouble()
@@ -1582,7 +1760,8 @@ private fun drawAudioMotionScaleX(
             canvas.drawText(label, x, scaleBaselineY, labelPaint)
             lastLabelX = x
         }
-    } else {
+    } else if (mirrorMode < 0) {
+        // 左镜像（mirror=-1）：低频在中心，高频在两侧
         val centerX = totalW * 0.5f
         var lastRightX = centerX - minGap * 0.5f
         for ((freq, label) in labels) {
@@ -1601,6 +1780,26 @@ private fun drawAudioMotionScaleX(
                 canvas.drawText(label, leftX, scaleBaselineY, labelPaint)
             }
             lastRightX = rightX
+        }
+    } else {
+        // 右镜像（mirror=+1）：低频在两侧，高频在中心
+        val centerX = totalW * 0.5f
+        var lastLeftX = -1000f
+        for ((freq, label) in labels) {
+            val f = freq.toDouble()
+            if (f < safeMin || f > safeMax) continue
+            val normX = ((frequencyScale.forward(f) - scaleMin) / scaleSpan)
+                .toFloat()
+                .coerceIn(0f, 1f)
+            val leftX = normX * centerX
+            if (leftX < marginX || leftX > centerX - marginX * 0.5f) continue
+            if (leftX - lastLeftX < minGap) continue
+            canvas.drawText(label, leftX, scaleBaselineY, labelPaint)
+            val rightX = totalW - leftX
+            if (rightX <= totalW - marginX && (rightX - leftX) > minGap) {
+                canvas.drawText(label, rightX, scaleBaselineY, labelPaint)
+            }
+            lastLeftX = leftX
         }
     }
 }

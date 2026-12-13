@@ -207,6 +207,9 @@
     <string name="player_more_visualizer_ripple">Ripples</string>
     <string name="player_more_visualizer_aurora_mountain">Aurora Mountain</string>
     <string name="player_more_visualizer_audiomotion">audioMotion</string>
+    <string name="audiomotion_render_engine_title">Render engine</string>
+    <string name="audiomotion_render_engine_webview">audioMotion.js</string>
+    <string name="audiomotion_render_engine_native">Android Native</string>
     <string name="audiomotion_draw_mode_title">Display mode</string>
     <string name="audiomotion_mode_bars">Bars</string>
     <string name="audiomotion_mode_fft">FFT</string>
@@ -223,8 +226,11 @@
     <string name="audiomotion_gradient_follow_cover">Match cover</string>
     <string name="audiomotion_led_bars_title">LED bars</string>
     <string name="audiomotion_round_bars_title">Round bars</string>
-    <string name="audiomotion_mirror_title">Center mirror</string>
-    <string name="audiomotion_mirror_summary">Mirror low frequencies symmetrically from the center</string>
+    <string name="audiomotion_mirror_title">Mirror</string>
+    <string name="audiomotion_mirror_summary">Off, Left mirror (bass centered) or Right mirror (treble centered)</string>
+    <string name="audiomotion_mirror_off">Off</string>
+    <string name="audiomotion_mirror_left">Left</string>
+    <string name="audiomotion_mirror_right">Right</string>
     <string name="audiomotion_smoothing_title">FFT Smoothing</string>
     <string name="audiomotion_freq_range_title">Frequency Range</string>
     <string name="audiomotion_freq_range_min">Min</string>
@@ -234,6 +240,13 @@
     <string name="audiomotion_level_scale_decibels">Decibels</string>
     <string name="audiomotion_level_scale_linear">Linear</string>
     <string name="audiomotion_fft_size_title">FFT Size</string>
+    <string name="audiomotion_show_scale_x_title">Show X-axis frequency labels</string>
+    <string name="audiomotion_show_scale_x_summary">Hide bottom frequency labels and flush spectrum to bottom</string>
+    <string name="audiomotion_show_scale_y_title">Show Y-axis grid lines</string>
+    <string name="audiomotion_show_scale_y_summary">Display horizontal dotted level reference lines</string>
+    <string name="audiomotion_solid_bg_title">Solid background</string>
+    <string name="audiomotion_solid_bg_summary">Use a dedicated solid color background for fullscreen spectrum</string>
+    <string name="audiomotion_solid_bg_color_title">Background color</string>
     <string name="visualizer_color_follow_background">Follow Background</string>
     <string name="visualizer_color_neon_cyan_purple">Neon Cyan &amp; Purple</string>
     <string name="visualizer_color_fire_amber">Fire Amber</string>

@@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -2852,10 +2854,143 @@ private fun MiddleEmptyPlaceholder(
     }
 }
 
+private class MiddleRowSpectrumDrawCache(capacity: Int = 160) {
+    val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val solidBarPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val peakPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val solidPeakPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val unlitLedPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+        color = 0x1A9098A4
+    }
+    val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    val areaPath = android.graphics.Path()
+    val strokePath = android.graphics.Path()
+    val pointX = FloatArray(capacity)
+    val pointY = FloatArray(capacity)
+
+    var resolvedArgbs: IntArray = intArrayOf(0xFFFFFFFF.toInt())
+        private set
+    var resolvedLevels: FloatArray = floatArrayOf(1.0f)
+        private set
+
+    private var cachedWidth = Float.NaN
+    private var cachedTop = Float.NaN
+    private var cachedBottom = Float.NaN
+    private var cachedGradient: AudioMotionGradient? = null
+    private var cachedMode: AudioMotionDrawMode? = null
+    private var cachedAccentArgb = 0
+
+    fun resolveDiscreteArgb(colorMode: AudioMotionBarColorMode, value: Float, barIndex: Int): Int {
+        val argbs = resolvedArgbs
+        if (argbs.isEmpty()) return 0xFFFFFFFF.toInt()
+        return when (colorMode) {
+            AudioMotionBarColorMode.Index -> argbs[barIndex % argbs.size]
+            AudioMotionBarColorMode.Level -> {
+                val levels = resolvedLevels
+                var selected = 0
+                for (idx in levels.lastIndex downTo 0) {
+                    if (value <= levels[idx]) {
+                        selected = idx
+                        break
+                    }
+                }
+                argbs[selected.coerceIn(0, argbs.lastIndex)]
+            }
+            AudioMotionBarColorMode.Gradient -> argbs[0]
+        }
+    }
+
+    fun ensureShaders(
+        width: Float,
+        topY: Float,
+        bottomY: Float,
+        density: Float,
+        mode: AudioMotionDrawMode,
+        gradient: AudioMotionGradient,
+        accentColor: Color,
+    ) {
+        val accentArgb = accentColor.toArgb()
+        if (
+            cachedWidth == width &&
+            cachedTop == topY &&
+            cachedBottom == bottomY &&
+            cachedGradient == gradient &&
+            cachedMode == mode &&
+            cachedAccentArgb == accentArgb &&
+            barPaint.shader != null
+        ) {
+            return
+        }
+        cachedWidth = width
+        cachedTop = topY
+        cachedBottom = bottomY
+        cachedGradient = gradient
+        cachedMode = mode
+        cachedAccentArgb = accentArgb
+
+        val baseColors: List<Color>
+        val stops: FloatArray?
+        if (gradient == AudioMotionGradient.FollowCover) {
+            val topColor = androidx.compose.ui.graphics.lerp(accentColor.copy(alpha = 1f), Color.White, 0.34f)
+            val midColor = accentColor.copy(alpha = 0.96f)
+            val bottomColor = accentColor.copy(alpha = 0.76f)
+            baseColors = listOf(topColor, midColor, bottomColor)
+            stops = floatArrayOf(0f, 0.45f, 1f)
+        } else {
+            baseColors = gradient.colors
+            stops = gradient.stops?.toFloatArray()
+        }
+
+        val mainArgbs = IntArray(baseColors.size) { i -> baseColors[i].toArgb() }
+        resolvedArgbs = mainArgbs
+        resolvedLevels = gradient.levelThresholds?.toFloatArray() ?: FloatArray(baseColors.size) { i ->
+            if (baseColors.size <= 1) 1.0f else 1.0f - (i.toFloat() / baseColors.size.toFloat())
+        }
+
+        val isHorizontal = gradient.isHorizontal
+        val areaFillArgbs = IntArray(baseColors.size) { i ->
+            baseColors[i].copy(alpha = baseColors[i].alpha * 0.35f).toArgb()
+        }
+        val mainShader = if (isHorizontal) {
+            android.graphics.LinearGradient(0f, 0f, width, 0f, mainArgbs, stops, android.graphics.Shader.TileMode.CLAMP)
+        } else {
+            android.graphics.LinearGradient(0f, topY, 0f, bottomY, mainArgbs, stops, android.graphics.Shader.TileMode.CLAMP)
+        }
+        val areaShader = if (isHorizontal) {
+            android.graphics.LinearGradient(0f, 0f, width, 0f, areaFillArgbs, stops, android.graphics.Shader.TileMode.CLAMP)
+        } else {
+            android.graphics.LinearGradient(0f, topY, 0f, bottomY, areaFillArgbs, stops, android.graphics.Shader.TileMode.CLAMP)
+        }
+        barPaint.shader = if (mode == AudioMotionDrawMode.Graph) areaShader else mainShader
+        strokePaint.shader = mainShader
+        strokePaint.strokeWidth = (1.35f * density).coerceIn(1.2f, 3.0f)
+        if (gradient == AudioMotionGradient.FollowCover) {
+            peakPaint.shader = null
+            peakPaint.color = androidx.compose.ui.graphics.lerp(accentColor.copy(alpha = 1f), Color.White, 0.52f).toArgb()
+        } else {
+            peakPaint.shader = mainShader
+        }
+    }
+}
+
 /**
- * 当前播放歌曲列表行内的真实实时柱状频谱：
- * 直接由播放引擎 FFT 频谱数据驱动，通过 withFrameNanos 独立驱动 Canvas 绘制阶段，
- * 避免底层复用同一 FloatArray 引用时部分列表项不触发重绘的问题。
+ * 当前播放歌曲列表行内的真实实时频谱（与全屏 audioMotion 共用同一套 W3C 单边 dBFS FFT 算法与全套外观样式）：
+ * - 实时同步全屏频谱的显示样式（Bars / FFT / Graph）、17 套官方 Gradients + 跟随封面、Bar Color Mode、
+ *   LED 分段 / 圆顶、左/右镜像、灵敏度、频率范围与标尺、电平标尺及重力峰值小点；
+ * - 针对三栏小高度保留自适应峰值天花板 + 双曲软限幅 + 顶部安全留白，确保高潮段绝不冲顶。
  */
 @Composable
 private fun MiddleRowSpectrumBars(
@@ -2865,23 +3000,24 @@ private fun MiddleRowSpectrumBars(
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val smoothedLevels = remember { FloatArray(48) }
-    val barBaselines = remember { FloatArray(48) }
+    val maxCapacity = 160
+    val smoothedLevels = remember { FloatArray(maxCapacity) }
+    val peakLevels = remember { FloatArray(maxCapacity) }
+    val peakHoldRemaining = remember { FloatArray(maxCapacity) }
+    val peakFallElapsed = remember { FloatArray(maxCapacity) }
+    val rawTargets = remember { FloatArray(maxCapacity) }
+    val autoCeilingHolder = remember { floatArrayOf(0.62f) }
+    val drawCache = remember { MiddleRowSpectrumDrawCache(maxCapacity) }
     val frameTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val lastFrameNsHolder = remember { longArrayOf(0L) }
-    val topHighlight = remember(accentColor) {
-        androidx.compose.ui.graphics.lerp(accentColor.copy(alpha = 1f), Color.White, 0.34f)
-    }
-    val bottomColor = remember(accentColor) {
-        accentColor.copy(alpha = 0.76f)
-    }
-    val cachedBrushHolder = remember(topHighlight, bottomColor) {
-        arrayOfNulls<androidx.compose.ui.graphics.Brush>(1)
-    }
-    val cachedHeightHolder = remember(topHighlight, bottomColor) {
-        floatArrayOf(Float.NaN)
-    }
     LyricMotionFrameRateHint(enabled = isPlaying)
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        com.rawsmusic.core.common.spectrum.AudioMotionRawFftBridge.acquire()
+        onDispose {
+            com.rawsmusic.core.common.spectrum.AudioMotionRawFftBridge.release()
+        }
+    }
 
     LaunchedEffect(isPlaying) {
         lastFrameNsHolder[0] = 0L
@@ -2889,7 +3025,7 @@ private fun MiddleRowSpectrumBars(
             androidx.compose.runtime.withFrameNanos { now ->
                 frameTickState.longValue = now
             }
-            if (!isPlaying && smoothedLevels.none { it > 0.005f }) {
+            if (!isPlaying && smoothedLevels.none { it > 0.005f } && peakLevels.none { it > 0.005f }) {
                 break
             }
         }
@@ -2901,112 +3037,365 @@ private fun MiddleRowSpectrumBars(
         val dt = if (prevNs == 0L || tick <= prevNs) {
             1f / 60f
         } else {
-            ((tick - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            ((tick - prevNs) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 20f)
         }
         lastFrameNsHolder[0] = tick
+
+        val totalW = size.width
+        val totalH = size.height
+        if (totalW <= 1f || totalH <= 1f) return@Canvas
+
+        // 与全屏频谱实时同步全部样式设置（MMKV 内存直读，热路径零分配）
+        val drawMode = AudioMotionDrawMode.from(com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.mode)
+        val colorMode = AudioMotionBarColorMode.from(com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.barColorMode)
+        val sensitivity = AudioMotionSensitivity.from(com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.sensitivity)
+        val gradient = AudioMotionGradient.fromId(com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.gradient)
+        val isLed = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.ledBars
+        val isRound = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.roundBars
+        val mirrorMode = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.mirrorMode.coerceIn(-1, 1)
+        val minFreqHz = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.minFreq
+        val maxFreqHz = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.maxFreq
+        val freqScale = AudioMotionFrequencyScale.from(com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.frequencyScale)
+        val linearAmplitude = com.rawsmusic.module.data.prefs.AppPreferences.UI.AudioMotion.linearAmplitude
+        val showPeaks = com.rawsmusic.module.data.prefs.AppPreferences.UI.lyricSpectrumShowPeakCaps
+
         val spectrum = audioSpectrumState?.value ?: audioSpectrum
-        val barWidthPx = 3f * density
-        val gapPx = 2.5f * density
-        val stepPx = barWidthPx + gapPx
-        val barCount = ((size.width + gapPx) / stepPx).toInt().coerceIn(8, smoothedLevels.size)
-        val totalWidth = barCount * barWidthPx + (barCount - 1) * gapPx
-        val startX = ((size.width - totalWidth) * 0.5f).coerceAtLeast(0f)
-        // 上下各预留安全呼吸留白，防止高潮段柱条顶撞或溢出列表卡片上下边缘
-        val verticalInset = (3f * density).coerceAtMost(size.height * 0.16f)
-        val availableHeight = (size.height - verticalInset * 2f).coerceAtLeast(4f * density)
-        val minBarHeight = (2.6f * density).coerceAtMost(availableHeight * 0.25f)
-        val maxBarHeight = availableHeight
-        val cornerRadius = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
-        if (cachedHeightHolder[0] != size.height || cachedBrushHolder[0] == null) {
-            cachedHeightHolder[0] = size.height
-            cachedBrushHolder[0] = androidx.compose.ui.graphics.Brush.verticalGradient(
-                colors = listOf(topHighlight, bottomColor),
-                startY = verticalInset,
-                endY = size.height - verticalInset,
-            )
-        }
-        val brush = cachedBrushHolder[0] ?: return@Canvas
-        val baseAlpha = (1.0 - Math.pow(0.92, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
-        val idleDecay = Math.pow(0.85, (dt * 60f).toDouble()).toFloat()
-        val attackAlpha = (1.0 - Math.pow(0.22, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
-        val decayAlpha = (1.0 - Math.pow(0.70, (dt * 60f).toDouble())).toFloat().coerceIn(0f, 1f)
+        val rawFft = com.rawsmusic.core.common.spectrum.AudioMotionRawFftBridge.latestSnapshot
+        val hasRawFft = rawFft != null && rawFft.binCount > 2 && rawFft.sampleRate >= 8000 && rawFft.fftSize >= 512
 
-        // StereoSpectrumAnalyzer 输出通常包含左右声道（前半/后半），若长度 >= 64 取有效前半并合并双声道峰值
-        val effectiveLen = when {
-            spectrum.isEmpty() -> 0
-            spectrum.size >= 64 -> spectrum.size / 2
-            else -> spectrum.size
-        }
+        val verticalInset = (3.5f * density).coerceAtMost(totalH * 0.18f)
+        val baselineY = totalH - verticalInset
+        val availableHeight = (totalH - verticalInset * 2f).coerceAtLeast(4f * density)
+        val maxBarHeight = availableHeight * 0.86f
+        val minBarHeight = (1.6f * density).coerceAtMost(availableHeight * 0.16f)
 
-        // 先计算当前帧的动态底噪基线，用于扣除常驻底噪并拉开高低起伏落差
-        var frameMin = 1f
-        if (isPlaying && effectiveLen > 0) {
-            for (bin in 0 until effectiveLen) {
-                val lv = spectrum[bin].coerceIn(0f, 1f)
-                val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
-                val v = maxOf(lv, rv)
-                if (v < frameMin) frameMin = v
+        val totalDisplayCount = when (drawMode) {
+            AudioMotionDrawMode.Fft -> (totalW / (1.8f * density)).toInt().coerceIn(36, maxCapacity)
+            AudioMotionDrawMode.Graph -> (totalW / (2.8f * density)).toInt().coerceIn(32, 120)
+            AudioMotionDrawMode.Bars -> {
+                val barStepPx = 5.5f * density
+                ((totalW + 2.5f * density) / barStepPx).toInt().coerceIn(10, 64)
+            }
+        }
+        val sourceCount = if (mirrorMode != 0) kotlin.math.max(6, totalDisplayCount / 2) else totalDisplayCount
+        val renderCount = if (mirrorMode != 0) sourceCount * 2 else sourceCount
+
+        drawCache.ensureShaders(
+            width = totalW,
+            topY = baselineY - maxBarHeight,
+            bottomY = baselineY,
+            density = density,
+            mode = drawMode,
+            gradient = gradient,
+            accentColor = accentColor,
+        )
+
+        val pauseDecay = Math.pow(0.62, (dt * 60f).toDouble()).toFloat()
+        val fallbackRelease = Math.pow(0.66, (dt * 60f).toDouble()).toFloat()
+
+        // 1. 优先复用 audioMotion 最新真实 dBFS FFT，严格同步频率范围/标尺/灵敏度/电平标尺
+        val safeMinFreq = minFreqHz.coerceIn(16, 20000).toDouble()
+        val safeMaxFreq = maxFreqHz.coerceIn(safeMinFreq.toInt() + 100, 22000).toDouble()
+        val scaleMin = freqScale.forward(safeMinFreq)
+        val scaleSpan = (freqScale.forward(safeMaxFreq) - scaleMin).coerceAtLeast(1e-6)
+        val (minDb, maxDb, boost) = when (sensitivity) {
+            AudioMotionSensitivity.Low -> Triple(-70.0, -20.0, 1.0)
+            AudioMotionSensitivity.Medium -> Triple(-85.0, -25.0, 1.6)
+            AudioMotionSensitivity.High -> Triple(-100.0, -30.0, 2.4)
+        }
+        val minLin = Math.pow(10.0, minDb / 20.0)
+        val maxLin = Math.pow(10.0, maxDb / 20.0)
+        val linSpan = (maxLin - minLin).coerceAtLeast(1e-9)
+        val invBoost = 1.0 / boost
+
+        val n = spectrum.size
+        var framePeak = 0f
+        if (isPlaying && hasRawFft) {
+            val bins = rawFft.quantizedDb
+            val binCount = kotlin.math.min(rawFft.binCount, bins.size)
+            val binHz = rawFft.sampleRate.toDouble() / rawFft.fftSize.toDouble()
+
+            fun dbAt(idx: Int): Double = -128.0 + (bins[idx].toInt() and 0xFF) * 0.5
+            fun interpDb(pos: Double): Double {
+                val i0 = kotlin.math.floor(pos).toInt().coerceIn(1, binCount - 1)
+                val i1 = kotlin.math.min(i0 + 1, binCount - 1)
+                val frac = pos - i0
+                val d0 = dbAt(i0)
+                return d0 + (dbAt(i1) - d0) * frac
+            }
+
+            for (i in 0 until sourceCount) {
+                val f0 = freqScale.inverse(scaleMin + (i.toDouble() / sourceCount.toDouble()) * scaleSpan)
+                val f1 = freqScale.inverse(scaleMin + ((i + 1).toDouble() / sourceCount.toDouble()) * scaleSpan)
+                val exactLo = (f0 / binHz).coerceIn(1.0, (binCount - 1).toDouble())
+                val exactHi = (f1 / binHz).coerceIn(exactLo, (binCount - 1).toDouble())
+                val iLo = kotlin.math.floor(exactLo).toInt().coerceIn(1, binCount - 1)
+                val iHi = kotlin.math.floor(exactHi).toInt().coerceIn(iLo, binCount - 1)
+                val bandDb = if (iHi <= iLo) {
+                    interpDb((exactLo + exactHi) * 0.5)
+                } else {
+                    var maxBinDb = kotlin.math.max(interpDb(exactLo), interpDb(exactHi))
+                    for (b in (iLo + 1)..iHi) {
+                        val d = dbAt(b)
+                        if (d > maxBinDb) maxBinDb = d
+                    }
+                    maxBinDb
+                }
+                val norm = if (!bandDb.isFinite() || bandDb <= -127.5) {
+                    0f
+                } else if (!linearAmplitude) {
+                    ((bandDb - minDb) / (maxDb - minDb)).toFloat().coerceIn(0f, 1f)
+                } else {
+                    val curLin = Math.pow(10.0, bandDb / 20.0).coerceIn(minLin, maxLin)
+                    val ratio = ((curLin - minLin) / linSpan).coerceIn(0.0, 1.0)
+                    Math.pow(ratio, invBoost).toFloat().coerceIn(0f, 1f)
+                }
+                rawTargets[i] = norm
+                if (norm > framePeak) framePeak = norm
+            }
+        } else if (isPlaying && n > 0) {
+            for (i in 0 until sourceCount) {
+                val u0 = (i.toFloat() * n / sourceCount).coerceIn(0f, (n - 1).toFloat())
+                val u1 = (((i + 1).toFloat() * n / sourceCount)).coerceIn(u0, (n - 1).toFloat())
+                val i0 = kotlin.math.floor(u0).toInt().coerceIn(0, n - 1)
+                val i1 = kotlin.math.min(i0 + 1, n - 1)
+                val v0 = spectrum[i0].coerceIn(0f, 1f) +
+                    (spectrum[i1].coerceIn(0f, 1f) - spectrum[i0].coerceIn(0f, 1f)) * (u0 - i0)
+                val j0 = kotlin.math.floor(u1).toInt().coerceIn(0, n - 1)
+                val j1 = kotlin.math.min(j0 + 1, n - 1)
+                val v1 = spectrum[j0].coerceIn(0f, 1f) +
+                    (spectrum[j1].coerceIn(0f, 1f) - spectrum[j0].coerceIn(0f, 1f)) * (u1 - j0)
+                var peak = kotlin.math.max(v0, v1)
+                var sumSq = v0 * v0 + v1 * v1
+                var count = 2
+                for (k in (i0 + 1)..j0) {
+                    val v = spectrum[k].coerceIn(0f, 1f)
+                    if (v > peak) peak = v
+                    sumSq += v * v
+                    count++
+                }
+                val rms = kotlin.math.sqrt(sumSq / count)
+                val combined = (peak * 0.68f + rms * 0.32f).coerceIn(0f, 1f)
+                rawTargets[i] = combined
+                if (combined > framePeak) framePeak = combined
             }
         } else {
-            frameMin = 0f
+            for (i in 0 until sourceCount) rawTargets[i] = 0f
         }
-        val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
 
-        for (i in 0 until barCount) {
-            val target = if (isPlaying && effectiveLen > 0) {
-                val startBin = (i * effectiveLen) / barCount
-                val endBin = (((i + 1) * effectiveLen) / barCount).coerceAtLeast(startBin + 1).coerceAtMost(effectiveLen)
-                var peak = 0f
-                for (bin in startBin until endBin) {
-                    val leftVal = spectrum[bin].coerceIn(0f, 1f)
-                    val rightVal = if (effectiveLen * 2 <= spectrum.size) {
-                        spectrum[bin + effectiveLen].coerceIn(0f, 1f)
-                    } else {
-                        leftVal
-                    }
-                    val combined = maxOf(leftVal, rightVal)
-                    if (combined > peak) peak = combined
-                }
+        // 2. 自适应高度包络（快攻压顶、慢放保动态，下限 0.58 防止安静段底噪抬升，高潮段永不冲顶）
+        val ceilingAttack = (1.0 - Math.pow(0.38, (dt * 60f).toDouble())).toFloat()
+        val ceilingRelease = (1.0 - Math.pow(0.988, (dt * 60f).toDouble())).toFloat()
+        val targetCeiling = kotlin.math.max(framePeak * 1.18f, 0.58f)
+        val prevCeiling = autoCeilingHolder[0]
+        val nextCeiling = prevCeiling + (targetCeiling - prevCeiling) *
+            if (targetCeiling > prevCeiling) ceilingAttack else ceilingRelease
+        autoCeilingHolder[0] = nextCeiling.coerceIn(0.58f, 1.50f)
+        val invCeiling = 1f / autoCeilingHolder[0]
 
-                // 扣除帧内底噪并做动态拉伸，避免柱子整体浮在半空显得平缓
-                val normalized = ((peak - noiseFloor) / (1f - noiseFloor).coerceAtLeast(0.25f))
-                    .coerceIn(0f, 1f)
+        val gravityAccel = 3.8f
+        val peakHoldSeconds = 0.25f
 
-                // 跟踪单柱慢速能量基线，提取人声开口/咬字与鼓点带来的瞬态跃变
-                val prevBaseline = barBaselines[i]
-                val nextBaseline = prevBaseline + (normalized - prevBaseline) * baseAlpha
-                barBaselines[i] = nextBaseline
-                val transientBoost = (normalized - nextBaseline).coerceAtLeast(0f)
-
-                // 人声核心频段（约 18%..68% 区间，中心 42%）施加钟形增益，强化频谱起伏
-                val normPos = if (barCount > 1) i.toFloat() / (barCount - 1).toFloat() else 0.5f
-                val vocalDistance = (normPos - 0.42f) / 0.26f
-                val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
-                val vocalGain = 0.88f + 0.68f * vocalBell
-                val vocalTransientWeight = 1.15f + 1.15f * vocalBell
-
-                val enhanced = (normalized * vocalGain + transientBoost * vocalTransientWeight)
-                    .coerceIn(0f, 1.35f)
-                // 幂次对比度扩张：低谷压低、波峰拉高，波动层次更分明
-                Math.pow(enhanced.coerceIn(0f, 1f).toDouble(), 1.28).toFloat()
+        for (i in 0 until sourceCount) {
+            val target = if (isPlaying && (hasRawFft || n > 0)) {
+                val scaled = (rawTargets[i] * invCeiling).coerceIn(0f, 1.25f)
+                (scaled / (1f + 0.28f * scaled)).coerceIn(0f, 1f)
             } else {
-                barBaselines[i] = barBaselines[i] * idleDecay
                 0f
             }
-
             val prev = smoothedLevels[i]
-            val next = prev + (target - prev) * if (target >= prev) attackAlpha else decayAlpha
-            smoothedLevels[i] = if (next < 0.005f) 0f else next
+            val next = when {
+                !isPlaying -> prev * pauseDecay
+                hasRawFft -> target
+                target >= prev -> target
+                else -> prev * fallbackRelease + target * (1f - fallbackRelease)
+            }
+            val cleaned = if (next < 0.004f && target <= 0.004f) 0f else next.coerceIn(0f, 1f)
+            smoothedLevels[i] = cleaned
 
-            val barHeight = minBarHeight + (maxBarHeight - minBarHeight) * smoothedLevels[i]
-            val x = startX + i * stepPx
-            val y = size.height - verticalInset - barHeight
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(x, y),
-                size = androidx.compose.ui.geometry.Size(barWidthPx, barHeight),
-                cornerRadius = cornerRadius,
-            )
+            if (cleaned >= peakLevels[i]) {
+                peakLevels[i] = cleaned
+                peakHoldRemaining[i] = peakHoldSeconds
+                peakFallElapsed[i] = 0f
+            } else if (peakLevels[i] > 0f) {
+                if (peakHoldRemaining[i] > 0f) {
+                    peakHoldRemaining[i] -= dt
+                } else {
+                    peakFallElapsed[i] += dt
+                    val nextPeak = peakLevels[i] - gravityAccel * peakFallElapsed[i] * dt
+                    peakLevels[i] = kotlin.math.max(nextPeak, cleaned)
+                    if (peakLevels[i] < 0.004f) {
+                        peakLevels[i] = 0f
+                        peakFallElapsed[i] = 0f
+                    }
+                }
+            }
+        }
+
+        fun mappedIndex(displayIdx: Int): Int {
+            if (mirrorMode == 0) return displayIdx.coerceIn(0, sourceCount - 1)
+            val half = renderCount / 2
+            val fromCenter = if (displayIdx < half) half - 1 - displayIdx else displayIdx - half
+            return if (mirrorMode < 0) {
+                fromCenter.coerceIn(0, sourceCount - 1)
+            } else {
+                (sourceCount - 1 - fromCenter).coerceIn(0, sourceCount - 1)
+            }
+        }
+
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        val useGradient = colorMode == AudioMotionBarColorMode.Gradient
+        val barPaint = if (useGradient) drawCache.barPaint else drawCache.solidBarPaint
+        val peakPaint = if (useGradient) drawCache.peakPaint else drawCache.solidPeakPaint
+
+        when (drawMode) {
+            AudioMotionDrawMode.Fft -> {
+                val lineW = (0.55f * density).coerceIn(1.0f, 1.8f)
+                val halfLineW = lineW * 0.5f
+                val peakH = (1.0f * density).coerceIn(1.2f, 2.0f)
+                val stepX = if (renderCount > 1) totalW / (renderCount - 1) else totalW
+                for (i in 0 until renderCount) {
+                    val srcIdx = mappedIndex(i)
+                    val value = smoothedLevels[srcIdx]
+                    val peak = peakLevels[srcIdx]
+                    val x = i * stepX
+                    if (!useGradient) {
+                        val argb = drawCache.resolveDiscreteArgb(colorMode, value, srcIdx)
+                        barPaint.color = argb
+                        peakPaint.color = if (colorMode == AudioMotionBarColorMode.Level) {
+                            drawCache.resolveDiscreteArgb(colorMode, peak, srcIdx)
+                        } else argb
+                    }
+                    val barH = value * maxBarHeight
+                    if (barH >= 0.8f) {
+                        nativeCanvas.drawRect(x - halfLineW, baselineY - barH, x + halfLineW, baselineY, barPaint)
+                    }
+                    if (showPeaks && peak > 0.02f) {
+                        val pTop = (baselineY - peak * maxBarHeight - peakH).coerceAtLeast(verticalInset * 0.5f)
+                        nativeCanvas.drawRect(x - halfLineW, pTop, x + halfLineW, pTop + peakH, peakPaint)
+                    }
+                }
+            }
+            AudioMotionDrawMode.Graph -> {
+                val count = renderCount.coerceIn(2, drawCache.pointX.size)
+                val stepX = totalW / (count - 1)
+                val px = drawCache.pointX
+                val py = drawCache.pointY
+                for (i in 0 until count) {
+                    val srcIdx = mappedIndex(i)
+                    px[i] = i * stepX
+                    py[i] = baselineY - smoothedLevels[srcIdx] * maxBarHeight
+                }
+                val areaPath = drawCache.areaPath
+                val strokePath = drawCache.strokePath
+                areaPath.reset()
+                strokePath.reset()
+                strokePath.moveTo(px[0], py[0])
+                areaPath.moveTo(0f, baselineY)
+                areaPath.lineTo(px[0], py[0])
+                for (i in 1 until count) {
+                    strokePath.lineTo(px[i], py[i])
+                    areaPath.lineTo(px[i], py[i])
+                }
+                areaPath.lineTo(totalW, baselineY)
+                areaPath.close()
+                nativeCanvas.drawPath(areaPath, drawCache.barPaint)
+                nativeCanvas.drawPath(strokePath, drawCache.strokePaint)
+
+                if (showPeaks) {
+                    val dotHalf = (0.9f * density).coerceIn(1.0f, 1.8f)
+                    for (i in 0 until count) {
+                        val srcIdx = mappedIndex(i)
+                        val peak = peakLevels[srcIdx]
+                        if (peak > 0.025f) {
+                            val pyPeak = (baselineY - peak * maxBarHeight).coerceAtLeast(verticalInset * 0.5f + dotHalf)
+                            nativeCanvas.drawRect(
+                                px[i] - dotHalf,
+                                pyPeak - dotHalf,
+                                px[i] + dotHalf,
+                                pyPeak + dotHalf,
+                                drawCache.peakPaint,
+                            )
+                        }
+                    }
+                }
+            }
+            AudioMotionDrawMode.Bars -> {
+                val gapPx = 2.0f * density
+                val barW = ((totalW - (renderCount - 1) * gapPx) / renderCount).coerceAtLeast(1.8f)
+                val stepPx = barW + gapPx
+                val usedW = renderCount * barW + (renderCount - 1) * gapPx
+                val startX = ((totalW - usedW) * 0.5f).coerceAtLeast(0f)
+
+                if (isLed) {
+                    val ledGapV = (1.5f * density).coerceAtLeast(1.2f)
+                    val targetLedH = (2.6f * density).coerceAtLeast(2.0f)
+                    val ledCount = (maxBarHeight / (targetLedH + ledGapV)).toInt().coerceIn(5, 16)
+                    val stepV = maxBarHeight / ledCount
+                    val ledH = (stepV - ledGapV).coerceAtLeast(1.2f)
+                    val ledRadius = (0.8f * density).coerceAtMost(ledH * 0.4f)
+
+                    for (i in 0 until renderCount) {
+                        val srcIdx = mappedIndex(i)
+                        val value = smoothedLevels[srcIdx]
+                        val peak = peakLevels[srcIdx]
+                        val left = startX + i * stepPx
+                        val right = left + barW
+                        if (!useGradient) {
+                            val argb = drawCache.resolveDiscreteArgb(colorMode, value, srcIdx)
+                            barPaint.color = argb
+                            peakPaint.color = if (colorMode == AudioMotionBarColorMode.Level) {
+                                drawCache.resolveDiscreteArgb(colorMode, peak, srcIdx)
+                            } else argb
+                        }
+                        val litCount = (value * ledCount).toInt().coerceIn(0, ledCount)
+                        for (seg in litCount until ledCount) {
+                            val b = baselineY - seg * stepV
+                            nativeCanvas.drawRoundRect(left, b - ledH, right, b, ledRadius, ledRadius, drawCache.unlitLedPaint)
+                        }
+                        for (seg in 0 until litCount) {
+                            val b = baselineY - seg * stepV
+                            nativeCanvas.drawRoundRect(left, b - ledH, right, b, ledRadius, ledRadius, barPaint)
+                        }
+                        if (showPeaks && peak > 0.03f) {
+                            val peakSeg = (peak * ledCount).toInt().coerceIn(0, ledCount - 1)
+                            if (peakSeg >= litCount) {
+                                val b = baselineY - peakSeg * stepV
+                                nativeCanvas.drawRoundRect(left, b - ledH, right, b, ledRadius, ledRadius, peakPaint)
+                            }
+                        }
+                    }
+                } else {
+                    val cornerPx = if (isRound) barW * 0.5f else 0f
+                    val capH = (1.5f * density).coerceIn(1.4f, 2.4f)
+                    val capGap = 1.2f * density
+                    for (i in 0 until renderCount) {
+                        val srcIdx = mappedIndex(i)
+                        val value = smoothedLevels[srcIdx]
+                        val peak = peakLevels[srcIdx]
+                        val x = startX + i * stepPx
+                        val barH = (minBarHeight + (maxBarHeight - minBarHeight) * value).coerceAtMost(maxBarHeight)
+                        val top = baselineY - barH
+                        if (!useGradient) {
+                            val argb = drawCache.resolveDiscreteArgb(colorMode, value, srcIdx)
+                            barPaint.color = argb
+                            peakPaint.color = if (colorMode == AudioMotionBarColorMode.Level) {
+                                drawCache.resolveDiscreteArgb(colorMode, peak, srcIdx)
+                            } else argb
+                        }
+                        if (cornerPx > 0.5f) {
+                            nativeCanvas.drawRoundRect(x, top, x + barW, baselineY, cornerPx, cornerPx, barPaint)
+                        } else {
+                            nativeCanvas.drawRect(x, top, x + barW, baselineY, barPaint)
+                        }
+                        if (showPeaks && peak > 0.03f) {
+                            val peakH = (minBarHeight + (maxBarHeight - minBarHeight) * peak).coerceAtLeast(barH)
+                            val pTop = (baselineY - peakH - capH - capGap).coerceAtLeast(verticalInset * 0.5f)
+                            nativeCanvas.drawRect(x, pTop, x + barW, pTop + capH, peakPaint)
+                        }
+                    }
+                }
+            }
         }
     }
 }

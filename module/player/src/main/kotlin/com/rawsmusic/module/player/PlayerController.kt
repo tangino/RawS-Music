@@ -1419,13 +1419,27 @@ class PlayerController private constructor(context: Context) {
                 validBitsPerSample: Int,
                 sampleEncoding: Int,
             ) {
+                // ExternalPcmDspHook 传入的是 android.media.AudioFormat 编码常量，
+                // 必须映射为 NativeStereoSpectrumAnalyzer 内部编码枚举；
+                // 否则 ENCODING_PCM_16BIT(2) 会撞上 PCM_S24_PACKED_LE(2) 导致 2 字节按 3 字节错位解码成全频段白噪声。
+                val mappedEncoding = when (sampleEncoding) {
+                    android.media.AudioFormat.ENCODING_PCM_16BIT ->
+                        com.rawsmusic.module.player.dsp.NativeStereoSpectrumAnalyzer.PCM_S16_LE
+                    21 -> // android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED
+                        com.rawsmusic.module.player.dsp.NativeStereoSpectrumAnalyzer.PCM_S24_PACKED_LE
+                    22 -> // android.media.AudioFormat.ENCODING_PCM_32BIT
+                        com.rawsmusic.module.player.dsp.NativeStereoSpectrumAnalyzer.PCM_S32_LE
+                    android.media.AudioFormat.ENCODING_PCM_FLOAT ->
+                        com.rawsmusic.module.player.dsp.NativeStereoSpectrumAnalyzer.PCM_FLOAT32_LE
+                    else -> return
+                }
                 onPcmWaveformFrame?.invoke(
                     buffer,
                     read,
                     channels,
                     sampleRate,
                     validBitsPerSample,
-                    sampleEncoding,
+                    mappedEncoding,
                 )
             }
 
