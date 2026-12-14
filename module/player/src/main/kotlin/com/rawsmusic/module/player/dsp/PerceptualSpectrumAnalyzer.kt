@@ -103,6 +103,8 @@ internal class PerceptualSpectrumAnalyzer(
     private var webAudioSmoothedMag = FloatArray(DEFAULT_FFT_SIZE / 2)
     private var rawDbBufA = ByteArray(DEFAULT_FFT_SIZE / 2)
     private var rawDbBufB = ByteArray(DEFAULT_FFT_SIZE / 2)
+    private var rawFloatDbBufA = FloatArray(DEFAULT_FFT_SIZE / 2)
+    private var rawFloatDbBufB = FloatArray(DEFAULT_FFT_SIZE / 2)
     private var useRawDbBufA = true
     private var rawFftSequence = 0L
     private var fftReal = FloatArray(DEFAULT_FFT_SIZE)
@@ -143,6 +145,8 @@ internal class PerceptualSpectrumAnalyzer(
             webAudioSmoothedMag = FloatArray(half)
             rawDbBufA = ByteArray(half)
             rawDbBufB = ByteArray(half)
+            rawFloatDbBufA = FloatArray(half)
+            rawFloatDbBufB = FloatArray(half)
             fftReal = FloatArray(size)
             fftImag = FloatArray(size)
             bitReverse = IntArray(size)
@@ -464,29 +468,32 @@ internal class PerceptualSpectrumAnalyzer(
         val fftAttackInject = 1.0f - fftAttackRetention
 
         val publishRawAudioMotion = AudioMotionRawFftBridge.active
-        val rawDbOut = if (publishRawAudioMotion) {
-            val buf = if (useRawDbBufA) rawDbBufA else rawDbBufB
+        val rawDbOut: ByteArray?
+        val rawFloatDbOut: FloatArray?
+        if (publishRawAudioMotion) {
+            if (useRawDbBufA) {
+                rawDbOut = rawDbBufA
+                rawFloatDbOut = rawFloatDbBufA
+            } else {
+                rawDbOut = rawDbBufB
+                rawFloatDbOut = rawFloatDbBufB
+            }
             useRawDbBufA = !useRawDbBufA
-            buf
         } else {
-            null
+            rawDbOut = null
+            rawFloatDbOut = null
         }
-        // 对齐 Chromium/WebKit Web Audio AnalyserNode 单边实数 FFT 幅值标定：2 * hypot(re, im) / fftSize
-        // （补齐双边复数 FFT 与单边实数 FFT 之间缺失的 +6.02 dB，使相同灵敏度下与电脑浏览器 1:1 一致）
-        // 节拍卡点优化：起音（Attack）采用极速瞬态响应，让鼓点/拨弦瞬间到位；回落（Release）保持平滑丝滑
-        val webAudioInvN = 2.0f / fftSize.toFloat()
-        val webAudioReleaseRet = fftRetention
-        val webAudioReleaseInj = 1.0f - webAudioReleaseRet
-        val webAudioAttackRatio = if (clampedFftSmooth <= 0.72f) {
-            0.12f
-        } else {
-            0.12f + ((clampedFftSmooth - 0.72f) / 0.23f) * 0.48f
-        }
-        val webAudioAttackRet = (webAudioReleaseRet * webAudioAttackRatio).coerceIn(0.0f, 0.78f)
-        val webAudioAttackInj = 1.0f - webAudioAttackRet
+        // 1:1 对齐 W3C Web Audio AnalyserNode（Chromium RealtimeAnalyser.cpp）：
+        // 1. Blackman 窗 + 实数 FFT 后幅值按 1 / fftSize 归一化（audioMotion 默认 -85..-25 dB 正是为此标定）；
+        // 2. 采用标准对称一阶指数平滑：smooth = s * prev + (1 - s) * mag（以 60Hz 帧率做时间无关换算），
+        //    去除此前非对称 Attack=0.12 带来的瞬态尖刺与底噪抬升，恢复 PC 浏览器端干净有规律的人声与节奏起伏。
+        val webAudioInvN = 1.0f / fftSize.toFloat()
+        val webAudioRet = fftRetention
+        val webAudioInj = 1.0f - webAudioRet
 
         if (rawDbOut != null) {
             rawDbOut[0] = 0
+            rawFloatDbOut?.set(0, -128.0f)
         }
 
         var weightedPowerSum = 0.0
@@ -504,18 +511,15 @@ internal class PerceptualSpectrumAnalyzer(
             if (rawDbOut != null) {
                 val waMag = rawBinHypot * webAudioInvN
                 val waPrev = webAudioSmoothedMag[bin]
-                val waSmooth = if (waMag > waPrev) {
-                    waPrev * webAudioAttackRet + waMag * webAudioAttackInj
-                } else {
-                    waPrev * webAudioReleaseRet + waMag * webAudioReleaseInj
-                }
+                val waSmooth = waPrev * webAudioRet + waMag * webAudioInj
                 webAudioSmoothedMag[bin] = waSmooth
                 val waDb = if (waSmooth < 1.5e-5f) {
                     -128.0f
                 } else {
                     20.0f * log10(waSmooth)
                 }
-                // 0.5 dB 精度量化至 u8（-128.0 dB ~ -0.5 dB）
+                rawFloatDbOut?.set(bin, waDb)
+                // 0.5 dB 精度量化至 u8（-128.0 dB ~ -0.5 dB），供 WebView Base64 传输
                 val q = ((waDb + 128.0f) * 2.0f).toInt().coerceIn(0, 255)
                 rawDbOut[bin] = q.toByte()
             }
@@ -532,6 +536,7 @@ internal class PerceptualSpectrumAnalyzer(
                 fftSize = fftSize,
                 sampleRate = analysisSampleRate,
                 sequence = ++rawFftSequence,
+                floatDb = rawFloatDbOut,
             )
         }
         val perceptualRms = sqrt(weightedPowerSum / 3.0).toFloat()

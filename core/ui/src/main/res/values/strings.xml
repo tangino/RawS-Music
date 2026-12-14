@@ -214,6 +214,8 @@
     <string name="lyric_spectrum_vinyl_alpha">转盘封面透明度</string>
     <string name="lyric_spectrum_show_lyrics">频谱页显示歌词</string>
     <string name="lyric_spectrum_show_lyrics_summary">在频谱页面顶部横向切换显示当前歌词</string>
+    <string name="lyric_spectrum_target_fps">绘制帧率</string>
+    <string name="lyric_spectrum_target_fps_auto">自动</string>
     <string name="lyric_spectrum_reset_defaults">恢复默认</string>
     <string name="lyric_spectrum_done">完成</string>
     <string name="player_no_music">暂无音乐播放</string>
@@ -447,6 +449,8 @@
     <string name="audiomotion_mirror_left">左镜像</string>
     <string name="audiomotion_mirror_right">右镜像</string>
     <string name="audiomotion_smoothing_title">FFT Smoothing（平滑度）</string>
+    <string name="audiomotion_sync_offset_title">节奏同步校准</string>
+    <string name="audiomotion_sync_offset_summary">频谱比声音早时调大，晚时调小（蓝牙耳机建议 380~550 ms）</string>
     <string name="audiomotion_freq_range_title">Frequency Range（频率范围）</string>
     <string name="audiomotion_freq_range_min">最低频率</string>
     <string name="audiomotion_freq_range_max">最高频率</string>

@@ -198,6 +198,7 @@ fun LyricPage(
     var audioMotionRoundBars by remember { mutableStateOf(AppPreferences.UI.AudioMotion.roundBars) }
     var audioMotionMirrorMode by remember { mutableStateOf(AppPreferences.UI.AudioMotion.mirrorMode) }
     var audioMotionSmoothing by remember { mutableStateOf(AppPreferences.UI.AudioMotion.smoothing.coerceIn(0.0f, 0.95f)) }
+    var audioMotionSyncOffsetMs by remember { mutableStateOf(AppPreferences.UI.AudioMotion.syncOffsetMs.coerceIn(0, 800)) }
     var audioMotionMinFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.minFreq) }
     var audioMotionMaxFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.maxFreq) }
     var audioMotionFrequencyScale by remember { mutableStateOf(AudioMotionFrequencyScale.from(AppPreferences.UI.AudioMotion.frequencyScale)) }
@@ -208,6 +209,7 @@ fun LyricPage(
     var audioMotionSolidBgEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgEnabled) }
     var audioMotionSolidBgColorArgb by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgColorArgb) }
     var audioMotionRenderEngine by remember { mutableStateOf(AppPreferences.UI.AudioMotion.renderEngine.coerceIn(0, 1)) }
+    var spectrumTargetFps by remember { mutableStateOf(AppPreferences.UI.AudioMotion.targetFps) }
     var vinylCoverAlpha by remember { mutableStateOf(AppPreferences.UI.lyricVinylCoverAlpha) }
     var spectrumShowLyrics by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowLyrics) }
     var vinylMode by remember { mutableStateOf(false) }
@@ -604,6 +606,7 @@ fun LyricPage(
                             accentColor = accent,
                             followCoverColor = spectrumWaveColorMode == 1,
                             topPadding = spectrumTopPadding,
+                            targetFps = spectrumTargetFps,
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
@@ -635,6 +638,7 @@ fun LyricPage(
                             showScaleY = audioMotionShowScaleY,
                             mirrorMode = audioMotionMirrorMode,
                             smoothing = audioMotionSmoothing,
+                            targetFps = spectrumTargetFps,
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
@@ -664,6 +668,7 @@ fun LyricPage(
                             showScaleY = audioMotionShowScaleY,
                             mirrorMode = audioMotionMirrorMode,
                             smoothing = audioMotionSmoothing,
+                            targetFps = spectrumTargetFps,
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
@@ -1035,6 +1040,7 @@ fun LyricPage(
             audioMotionRoundBars = audioMotionRoundBars,
             audioMotionMirrorMode = audioMotionMirrorMode,
             audioMotionSmoothing = audioMotionSmoothing,
+            audioMotionSyncOffsetMs = audioMotionSyncOffsetMs,
             audioMotionMinFreq = audioMotionMinFreq,
             audioMotionMaxFreq = audioMotionMaxFreq,
             audioMotionFrequencyScale = audioMotionFrequencyScale,
@@ -1045,6 +1051,7 @@ fun LyricPage(
             audioMotionSolidBgEnabled = audioMotionSolidBgEnabled,
             audioMotionSolidBgColorArgb = audioMotionSolidBgColorArgb,
             audioMotionRenderEngine = audioMotionRenderEngine,
+            targetFps = spectrumTargetFps,
             barWidthDp = spectrumBarWidthDp,
             showPeakCaps = spectrumShowPeakCaps,
             showReflection = spectrumShowReflection,
@@ -1101,6 +1108,11 @@ fun LyricPage(
                 val clamped = value.coerceIn(0.0f, 0.95f)
                 audioMotionSmoothing = clamped
                 AppPreferences.UI.AudioMotion.smoothing = clamped
+            },
+            onAudioMotionSyncOffsetMsChange = { value ->
+                val clamped = value.coerceIn(0, 800)
+                audioMotionSyncOffsetMs = clamped
+                AppPreferences.UI.AudioMotion.syncOffsetMs = clamped
             },
             onAudioMotionMinFreqChange = { minFreq ->
                 audioMotionMinFreq = minFreq
@@ -1178,6 +1190,11 @@ fun LyricPage(
                 spectrumShowLyrics = enabled
                 AppPreferences.UI.lyricSpectrumShowLyrics = enabled
             },
+            onTargetFpsChange = { fps ->
+                val sanitized = if (fps in setOf(0, 30, 60, 120)) fps else 0
+                spectrumTargetFps = sanitized
+                AppPreferences.UI.AudioMotion.targetFps = sanitized
+            },
             onResetDefaults = {
                 spectrumStyle = 0
                 spectrumWaveColorMode = 0
@@ -1189,6 +1206,7 @@ fun LyricPage(
                 audioMotionRoundBars = false
                 audioMotionMirrorMode = 0
                 audioMotionSmoothing = 0.70f
+                audioMotionSyncOffsetMs = 300
                 audioMotionMinFreq = 20
                 audioMotionMaxFreq = 20000
                 audioMotionFrequencyScale = AudioMotionFrequencyScale.Log
@@ -1199,6 +1217,7 @@ fun LyricPage(
                 audioMotionSolidBgEnabled = false
                 audioMotionSolidBgColorArgb = 0xFF000000L
                 audioMotionRenderEngine = 0
+                spectrumTargetFps = 0
                 spectrumBarWidthDp = 7.5f
                 spectrumShowPeakCaps = true
                 spectrumShowReflection = true
@@ -1214,6 +1233,7 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.roundBars = false
                 AppPreferences.UI.AudioMotion.mirrorMode = 0
                 AppPreferences.UI.AudioMotion.smoothing = 0.70f
+                AppPreferences.UI.AudioMotion.syncOffsetMs = 300
                 AppPreferences.UI.AudioMotion.minFreq = 20
                 AppPreferences.UI.AudioMotion.maxFreq = 20000
                 AppPreferences.UI.AudioMotion.frequencyScale = AudioMotionFrequencyScale.Log.value
@@ -1224,6 +1244,7 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.solidBgEnabled = false
                 AppPreferences.UI.AudioMotion.solidBgColorArgb = 0xFF000000L
                 AppPreferences.UI.AudioMotion.renderEngine = 0
+                AppPreferences.UI.AudioMotion.targetFps = 0
                 AppPreferences.UI.AudioMotion.showPeaks = true
                 AppPreferences.UI.AudioMotion.reflexEnabled = true
                 AppPreferences.UI.lyricSpectrumBarWidthDp = 7.5f
@@ -2797,6 +2818,7 @@ private fun LyricSpectrumSettingsDialog(
     audioMotionRoundBars: Boolean,
     audioMotionMirrorMode: Int,
     audioMotionSmoothing: Float,
+    audioMotionSyncOffsetMs: Int,
     audioMotionMinFreq: Int,
     audioMotionMaxFreq: Int,
     audioMotionFrequencyScale: AudioMotionFrequencyScale,
@@ -2807,6 +2829,7 @@ private fun LyricSpectrumSettingsDialog(
     audioMotionSolidBgEnabled: Boolean,
     audioMotionSolidBgColorArgb: Long,
     audioMotionRenderEngine: Int,
+    targetFps: Int,
     barWidthDp: Float,
     showPeakCaps: Boolean,
     showReflection: Boolean,
@@ -2822,6 +2845,7 @@ private fun LyricSpectrumSettingsDialog(
     onAudioMotionRoundBarsChange: (Boolean) -> Unit,
     onAudioMotionMirrorModeChange: (Int) -> Unit,
     onAudioMotionSmoothingChange: (Float) -> Unit,
+    onAudioMotionSyncOffsetMsChange: (Int) -> Unit,
     onAudioMotionMinFreqChange: (Int) -> Unit,
     onAudioMotionMaxFreqChange: (Int) -> Unit,
     onAudioMotionFrequencyScaleChange: (AudioMotionFrequencyScale) -> Unit,
@@ -2837,6 +2861,7 @@ private fun LyricSpectrumSettingsDialog(
     onShowReflectionChange: (Boolean) -> Unit,
     onVinylCoverAlphaChange: (Float) -> Unit,
     onShowLyricsChange: (Boolean) -> Unit,
+    onTargetFpsChange: (Int) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -3236,6 +3261,44 @@ private fun LyricSpectrumSettingsDialog(
                     )
                 }
 
+                // 6b. 节奏同步校准（0..500 ms，默认 140 ms，对齐 AudioTrack / 蓝牙耳机发声延迟）
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.audiomotion_sync_offset_title),
+                                color = scheme.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                            )
+                            Text(
+                                text = stringResource(R.string.audiomotion_sync_offset_summary),
+                                color = scheme.onSurfaceVariantSummary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Text(
+                            text = "${audioMotionSyncOffsetMs} ms",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = audioMotionSyncOffsetMs.toFloat().coerceIn(0f, 800f),
+                        onValueChange = { raw ->
+                            val snapped = ((kotlin.math.round(raw / 5f) * 5f).toInt()).coerceIn(0, 800)
+                            onAudioMotionSyncOffsetMsChange(snapped)
+                        },
+                        valueRange = 0f..800f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 // 7. 频谱镜像选择：关闭 / 左镜像（低频居中） / 右镜像（高频居中）
                 val mirrorValues = listOf(0, -1, 1)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3575,6 +3638,27 @@ private fun LyricSpectrumSettingsDialog(
                 Switch(
                     checked = showLyrics,
                     onCheckedChange = onShowLyricsChange,
+                )
+            }
+
+            // 通用：绘制帧率选择（自动 / 30 / 60 / 120 fps）
+            val fpsOptions = listOf(0, 30, 60, 120)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.lyric_spectrum_target_fps),
+                    color = scheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                )
+                SpectrumOptionSegmentRow(
+                    options = listOf(
+                        stringResource(R.string.lyric_spectrum_target_fps_auto),
+                        "30",
+                        "60",
+                        "120",
+                    ),
+                    selectedIndex = fpsOptions.indexOf(targetFps).coerceAtLeast(0),
+                    onSelect = { idx -> onTargetFpsChange(fpsOptions.getOrElse(idx) { 0 }) },
                 )
             }
             }
@@ -4017,6 +4101,7 @@ private fun FullScreenAuroraWaveSpectrumView(
     accentColor: Color,
     followCoverColor: Boolean,
     topPadding: Dp,
+    targetFps: Int = 0,
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
@@ -4025,7 +4110,7 @@ private fun FullScreenAuroraWaveSpectrumView(
     val subBandCount = 32
     val bandCount = 5
     val samplePoints = 96
-    LyricMotionFrameRateHint(enabled = isPlaying)
+    LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
 
     val smoothedBins = remember { FloatArray(subBandCount) }
     val binBaselines = remember { FloatArray(subBandCount) }
@@ -4078,6 +4163,7 @@ private fun FullScreenAuroraWaveSpectrumView(
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestSpectrum by rememberUpdatedState(audioSpectrum)
     val latestSpectrumState by rememberUpdatedState(audioSpectrumState)
+    val latestTargetFps by rememberUpdatedState(targetFps)
 
     val palette = remember(followCoverColor, brightColor, accentColor) {
         buildAuroraPalette(
@@ -4117,7 +4203,12 @@ private fun FullScreenAuroraWaveSpectrumView(
         var lastTime = androidx.compose.runtime.withFrameNanos { it }
         while (true) {
             val now = androidx.compose.runtime.withFrameNanos { it }
-            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            val fpsCap = latestTargetFps
+            if (fpsCap > 0) {
+                val minIntervalNs = (1_000_000_000L / fpsCap) - 1_500_000L
+                if (now - lastTime < minIntervalNs) continue
+            }
+            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.067f)
             lastTime = now
 
             val playing = latestIsPlaying
@@ -4387,13 +4478,14 @@ private fun FullScreenBarSpectrumView(
     barWidthDp: Float = 7.5f,
     showPeakCaps: Boolean = true,
     showReflection: Boolean = true,
+    targetFps: Int = 0,
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val maxBars = 160
-    LyricMotionFrameRateHint(enabled = isPlaying)
+    LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
     val displayBars = remember { FloatArray(maxBars) }
     val displayPeaks = remember { FloatArray(maxBars) }
     val peakVelocities = remember { FloatArray(maxBars) }
@@ -4417,6 +4509,7 @@ private fun FullScreenBarSpectrumView(
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestSpectrum by rememberUpdatedState(audioSpectrum)
     val latestSpectrumState by rememberUpdatedState(audioSpectrumState)
+    val latestTargetFps by rememberUpdatedState(targetFps)
 
     val topBarColor = remember(brightColor) {
         androidx.compose.ui.graphics.lerp(brightColor.copy(alpha = 1f), Color.White, 0.22f)
@@ -4467,7 +4560,12 @@ private fun FullScreenBarSpectrumView(
             var lastTime = androidx.compose.runtime.withFrameNanos { it }
             while (true) {
                 val now = androidx.compose.runtime.withFrameNanos { it }
-                val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                val fpsCap = latestTargetFps
+                if (fpsCap > 0) {
+                    val minIntervalNs = (1_000_000_000L / fpsCap) - 1_500_000L
+                    if (now - lastTime < minIntervalNs) continue
+                }
+                val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.067f)
                 lastTime = now
 
                 val playing = latestIsPlaying

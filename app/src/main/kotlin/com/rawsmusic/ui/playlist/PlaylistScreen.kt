@@ -182,19 +182,26 @@ fun PlaylistScreen(
     val onlineFavorites by OnlinePlaylistFavoriteStore.favorites.collectAsState()
     val allLibrarySongs = if (librarySongs.isNotEmpty()) librarySongs else MusicRepository.songs.collectAsState().value
 
-    // 实时在 IO 线程计算每个本地/混合歌单的真实本地曲数与网络曲数（随本地曲库增删、离线下载完成、同步动态刷新）
+    // 首帧 O(1) 纯内存预览已命中快照的统计，随后后台一次性共享全库索引多核并行补齐未命中歌单
+    val initialSourceCounts = remember(playlists, allLibrarySongs) {
+        playlistStore.peekAllCachedSourceCounts(playlists, allLibrarySongs)
+    }
     val playlistSourceCountsMap by produceState<Map<String, PlaylistSourceCounts>>(
-        initialValue = emptyMap(),
+        initialValue = initialSourceCounts,
         playlists,
         allLibrarySongs,
         matchCacheVersion,
         completedDownloadCount,
     ) {
-        value = withContext(Dispatchers.IO) {
-            playlists.associate { pl ->
-                pl.id to playlistStore.computePlaylistSourceCounts(pl, allLibrarySongs)
-            }
+        val instant = playlistStore.peekAllCachedSourceCounts(playlists, allLibrarySongs)
+        if (instant.size == playlists.size && instant.isNotEmpty()) {
+            value = instant
+            return@produceState
         }
+        if (instant.isNotEmpty() && value.isEmpty()) {
+            value = instant
+        }
+        value = playlistStore.computeAllPlaylistSourceCounts(playlists, allLibrarySongs)
     }
     val dislikedKeys by SongAttitudeRepository.dislikedKeys.collectAsState()
     val onlineFavoriteKeys by SongAttitudeRepository.onlineFavoriteKeys.collectAsState()

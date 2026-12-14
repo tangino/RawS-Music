@@ -2355,23 +2355,31 @@ private fun StandardPlayerLyricStack(
         val latestPlayerLyricArtworkHitRect by rememberUpdatedState(measuredPlayerCoverRect)
         val latestPlayerLyricTitleHitRect by rememberUpdatedState(measuredPlayerTitleRect)
         val playerLyricSwipeUpModifier = Modifier.pointerInput(widthPx) {
+            val coverSlopMarginPx = 16.dp.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(
                     requireUnconsumed = false,
                     pass = PointerEventPass.Initial
                 )
                 val start = down.position
+                val coverHit = latestPlayerLyricArtworkHitRect?.let { rect ->
+                    start.x in (rect.left - coverSlopMarginPx)..(rect.right + coverSlopMarginPx) &&
+                        start.y in (rect.top - coverSlopMarginPx)..(rect.bottom + coverSlopMarginPx)
+                } == true
+                val titleHit = latestPlayerLyricTitleHitRect?.contains(start.x, start.y) == true
                 val enabledAtDown =
                     latestPlayerLyricUpScene == PlayerSceneController.Scene.PLAYER &&
                         !latestPlayerLyricUpTransition &&
                         !latestPlayerLyricUpQueueVisible &&
                         !latestPlayerLyricUpSceneGestureSuspended &&
                         !playbackControls.seekGestureActiveState.value &&
-                        (
-                            latestPlayerLyricArtworkHitRect?.contains(start.x, start.y) == true ||
-                                latestPlayerLyricTitleHitRect?.contains(start.x, start.y) == true
-                            )
+                        (coverHit || titleHit)
                 if (!enabledAtDown) return@awaitEachGesture
+
+                // 横屏三栏下容器宽度(widthPx)远大于高度，若用 widthPx 作垂直上滑分母会产生极大阻力感；
+                // 改为按垂直可视高度的 45%（且不超过宽度的 65%）计算上滑行程，横竖屏均轻盈跟手。
+                val verticalTravelPx = minOf(size.height.toFloat() * 0.45f, widthPx * 0.65f)
+                    .coerceAtLeast(220f)
 
                 val pointerId = down.id
                 val tracker = VelocityTracker().apply {
@@ -2405,9 +2413,10 @@ private fun StandardPlayerLyricStack(
                             (kotlin.math.abs(dx) > viewConfiguration.touchSlop ||
                                 kotlin.math.abs(dy) > viewConfiguration.touchSlop)
                         ) {
+                            // 放宽上滑斜角容差（0.85x），横屏拇指略斜上滑也能稳定捕获
                             axis = if (
                                 dy < 0f &&
-                                kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f
+                                kotlin.math.abs(dy) > kotlin.math.abs(dx) * 0.85f
                             ) {
                                 1
                             } else {
@@ -2418,15 +2427,15 @@ private fun StandardPlayerLyricStack(
 
                         if (axis == 1) {
                             effectiveDy = (dy + viewConfiguration.touchSlop)
-                                .coerceIn(-widthPx, 0f)
-                            latestPlayerLyricUpProgress((-effectiveDy / widthPx).coerceIn(0f, 1f))
+                                .coerceIn(-verticalTravelPx, 0f)
+                            latestPlayerLyricUpProgress((-effectiveDy / verticalTravelPx).coerceIn(0f, 1f))
                             change.consume()
                         }
 
                         if (!change.pressed) {
                             finishedNormally = true
                             if (axis == 1) {
-                                val ratio = (-effectiveDy / widthPx).coerceIn(0f, 1f)
+                                val ratio = (-effectiveDy / verticalTravelPx).coerceIn(0f, 1f)
                                 val velocityY = tracker.calculateVelocity().y
                                 val commit = PlayerLyricsTransitionCoordinator.shouldCommit(
                                     progress = ratio,
@@ -2439,7 +2448,7 @@ private fun StandardPlayerLyricStack(
                                         progress = ratio,
                                         commit = commit,
                                         velocityPxPerSecond = velocityY,
-                                        travelDistancePx = widthPx,
+                                        travelDistancePx = verticalTravelPx,
                                         expectedVelocitySign = -1
                                     )
                                 latestPlayerLyricUpEnd(commit, settleVelocity)

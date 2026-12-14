@@ -85,17 +85,19 @@ internal fun FullScreenAudioMotionWebView(
     showScaleY: Boolean = true,
     mirrorMode: Int = 0,
     smoothing: Float = 0.70f,
+    targetFps: Int = 0,
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LyricMotionFrameRateHint(enabled = isPlaying)
+    LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageReady by remember { mutableStateOf(false) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestTargetFps by rememberUpdatedState(targetFps)
 
     DisposableEffect(Unit) {
         AudioMotionRawFftBridge.acquire()
@@ -138,6 +140,7 @@ internal fun FullScreenAudioMotionWebView(
         showScaleY,
         mirrorMode,
         smoothing,
+        targetFps,
         coverTopHex,
         coverMidHex,
         coverBottomHex,
@@ -161,6 +164,7 @@ internal fun FullScreenAudioMotionWebView(
             put("showScaleY", showScaleY)
             put("mirrorMode", mirrorMode.coerceIn(-1, 1))
             put("smoothing", smoothing.toDouble())
+            put("targetFps", targetFps)
             put("coverTop", coverTopHex)
             put("coverMid", coverMidHex)
             put("coverBottom", coverBottomHex)
@@ -195,22 +199,35 @@ internal fun FullScreenAudioMotionWebView(
     }
 
     // 跟随 V-Sync 将原生 W3C 标准原始 dBFS FFT 实时喂给 audioMotion-analyzer.js
+    // 按用户所选 targetFps 精确节流（0=自动跟随屏幕满帧，30/60/120=对应上限）+ evalInFlight 回调门控，消除 IPC 排队抖动
     LaunchedEffect(pageReady, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!pageReady) return@LaunchedEffect
         var lastSeq = -1L
         var lastFeedNs = 0L
+        var evalInFlight = false
+        var evalStartNs = 0L
         while (true) {
             val nowNs = withFrameNanos { it }
             if (!latestIsPlaying) continue
-            // 约 120Hz 上限喂帧（8ms 最小间隔），降低 JS 桥接排队延迟让鼓点起音更卡点
-            if (nowNs - lastFeedNs < 8_000_000L) continue
+            if (evalInFlight && nowNs - evalStartNs < 80_000_000L) continue
+            val minFeedIntervalNs = when (latestTargetFps) {
+                30 -> 32_000_000L
+                60 -> 15_500_000L
+                120 -> 7_500_000L
+                else -> 7_500_000L // 自动：跟随屏幕 V-Sync 满帧，由 evalInFlight 门控防积压
+            }
+            if (nowNs - lastFeedNs < minFeedIntervalNs) continue
             val snap = AudioMotionRawFftBridge.latestSnapshot ?: continue
             if (snap.sequence == lastSeq) continue
             lastSeq = snap.sequence
             lastFeedNs = nowNs
+            evalInFlight = true
+            evalStartNs = nowNs
             val b64 = Base64.encodeToString(snap.quantizedDb, 0, snap.binCount, Base64.NO_WRAP)
-            wv.evaluateJavascript("window.__amFeed('$b64',${snap.binCount},${snap.sampleRate});", null)
+            wv.evaluateJavascript("window.__amFeed('$b64',${snap.binCount},${snap.sampleRate});") {
+                evalInFlight = false
+            }
         }
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,6 +55,7 @@ import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.source.SourcePlatformBindingStore
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadController
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadStatus
+import com.rawsmusic.module.data.source.playback.MusicSourceDownloadTask
 import com.rawsmusic.module.online.playback.OnlineSourceMediaMapper
 
 import androidx.compose.ui.text.TextStyle
@@ -296,12 +298,20 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
         )
     }
 
-    fun getDownloadStatus(song: OnlineSongItem): MusicSourceDownloadStatus? {
-        return downloadTasks.firstOrNull { task ->
-            (task.item.sourceId == song.platform.id && task.item.remoteId == song.id) ||
-            (task.item.title.equals(song.title, ignoreCase = true) &&
-             task.item.artists.any { it.contains(song.artist, ignoreCase = true) || song.artist.contains(it, ignoreCase = true) })
-        }?.status
+    fun resolveDownloadTask(tasks: List<MusicSourceDownloadTask>, song: OnlineSongItem): MusicSourceDownloadTask? {
+        if (tasks.isEmpty()) return null
+        val exact = tasks
+            .filter { it.item.sourceId == song.platform.id && it.item.remoteId == song.id }
+            .maxByOrNull { it.updatedAtMs }
+        if (exact != null) return exact
+        return tasks
+            .filter { task ->
+                task.item.title.equals(song.title, ignoreCase = true) &&
+                    task.item.artists.any {
+                        it.contains(song.artist, ignoreCase = true) || song.artist.contains(it, ignoreCase = true)
+                    }
+            }
+            .maxByOrNull { it.updatedAtMs }
     }
 
     OnlineSearchTabStateStore.ensureInitialized()
@@ -567,7 +577,8 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                     onBindPlatform = { song ->
                         bindingSong = song
                     },
-                    getDownloadStatus = { song -> getDownloadStatus(song) },
+                    downloadTasks = downloadTasks,
+                    resolveDownloadTask = { tasks, song -> resolveDownloadTask(tasks, song) },
                     onDownloadSong = { song -> downloadSong(song) },
                 )
             }
@@ -851,7 +862,8 @@ private fun OnlineSearchResultList(
     onAddToPlaylist: (OnlineSongItem) -> Unit = {},
     getBoundPlatformId: (OnlineSongItem) -> String? = { null },
     onBindPlatform: (OnlineSongItem) -> Unit = {},
-    getDownloadStatus: (OnlineSongItem) -> MusicSourceDownloadStatus? = { null },
+    downloadTasks: List<MusicSourceDownloadTask> = emptyList(),
+    resolveDownloadTask: (List<MusicSourceDownloadTask>, OnlineSongItem) -> MusicSourceDownloadTask? = { _, _ -> null },
     onDownloadSong: (OnlineSongItem) -> Unit = {},
 ) {
     val colors = themeColors()
@@ -880,7 +892,7 @@ private fun OnlineSearchResultList(
                         song = song,
                         isLoading = isSongLoading(song),
                         boundPlatformId = getBoundPlatformId(song),
-                        downloadStatus = getDownloadStatus(song),
+                        downloadTask = resolveDownloadTask(downloadTasks, song),
                         onClick = { onSongClick(group.songs, song, index) },
                         onBindPlatform = { onBindPlatform(song) },
                         onAddToPlaylist = { onAddToPlaylist(song) },
@@ -905,7 +917,7 @@ private fun OnlineSearchSongRow(
     song: OnlineSongItem,
     isLoading: Boolean = false,
     boundPlatformId: String? = null,
-    downloadStatus: MusicSourceDownloadStatus? = null,
+    downloadTask: MusicSourceDownloadTask? = null,
     onBindPlatform: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
@@ -1040,46 +1052,95 @@ private fun OnlineSearchSongRow(
             }
         }
         if (onDownload != null) {
-            val isDownloading = downloadStatus == MusicSourceDownloadStatus.Resolving ||
-                downloadStatus == MusicSourceDownloadStatus.Queued ||
-                downloadStatus == MusicSourceDownloadStatus.Downloading
-            val isCompleted = downloadStatus == MusicSourceDownloadStatus.Completed
+            val status = downloadTask?.status
+            val isDownloading = status == MusicSourceDownloadStatus.Resolving ||
+                status == MusicSourceDownloadStatus.Queued ||
+                status == MusicSourceDownloadStatus.Downloading
+            val isCompleted = status == MusicSourceDownloadStatus.Completed
+            val hasDeterminateProgress = status == MusicSourceDownloadStatus.Downloading &&
+                (downloadTask?.totalBytes ?: 0L) > 0L
+            val progressFraction = if (hasDeterminateProgress) {
+                downloadTask!!.progressFraction.coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val progressPercent = (progressFraction * 100f).toInt().coerceIn(0, 100)
 
             Spacer(Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
+                    .height(36.dp)
+                    .widthIn(min = 36.dp)
+                    .clip(RoundedCornerShape(999.dp))
                     .clickable {
                         if (isCompleted) {
                             AppNoticeBus.post(
-                                message = "歌曲已下载在本地",
+                                message = "歌曲已下载在本地 · ${song.title}",
                                 icon = AppNoticeIcon.DOWNLOAD,
                             )
                         } else if (isDownloading) {
+                            val progressText = when {
+                                hasDeterminateProgress -> "正在下载 · $progressPercent%"
+                                status == MusicSourceDownloadStatus.Resolving -> "正在解析音源..."
+                                status == MusicSourceDownloadStatus.Queued -> "排队等待下载中..."
+                                else -> "正在下载中..."
+                            }
                             AppNoticeBus.post(
-                                message = "正在下载中",
+                                message = progressText,
                                 icon = AppNoticeIcon.DOWNLOAD,
                             )
                         } else {
                             onDownload()
                         }
-                    },
+                    }
+                    .padding(horizontal = if (isDownloading && hasDeterminateProgress) 6.dp else 0.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isDownloading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.primary,
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_source_download),
-                        contentDescription = stringResource(R.string.source_online_download),
-                        tint = if (isCompleted) colors.primary else colors.secondaryText,
-                        modifier = Modifier.size(20.dp),
-                    )
+                when {
+                    isDownloading && hasDeterminateProgress -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { progressFraction },
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary,
+                                trackColor = colors.outline.copy(alpha = 0.25f),
+                            )
+                            Text(
+                                text = "$progressPercent%",
+                                color = colors.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    isDownloading -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary,
+                        )
+                    }
+                    isCompleted -> {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_select_checked),
+                            contentDescription = "已下载",
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_source_download),
+                            contentDescription = stringResource(R.string.source_online_download),
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

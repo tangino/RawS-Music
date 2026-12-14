@@ -16,6 +16,8 @@ import com.rawsmusic.core.common.source.RawSourceMediaItem
 import com.rawsmusic.core.common.source.RawSourceMediaType
 import com.rawsmusic.core.common.source.RawSourceQuality
 import com.rawsmusic.core.common.taglib.TagLibBridge
+import com.rawsmusic.core.common.ui.AppNoticeBus
+import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.PlaylistStore
@@ -677,6 +679,10 @@ object MusicSourceDownloadController {
                 updatedAtMs = System.currentTimeMillis(),
             )
         }
+        AppNoticeBus.post(
+            message = "下载完成 · ${task.item.title}",
+            icon = AppNoticeIcon.DOWNLOAD,
+        )
         PlaylistStore.getInstance(context.applicationContext).invalidateMatchCache()
 
         // 登记内部自写路径，避免随后的 MediaScannerConnection 回调再次触发全盘扫描提示
@@ -896,6 +902,10 @@ object MusicSourceDownloadController {
                         updatedAtMs = System.currentTimeMillis(),
                     )
                 }
+                AppNoticeBus.post(
+                    message = "下载完成 · ${task.item.title}",
+                    icon = AppNoticeIcon.DOWNLOAD,
+                )
                 PlaylistStore.getInstance(context.applicationContext).invalidateMatchCache()
                 recordInternalMediaWrite(output.absolutePath)
                 MediaScannerConnection.scanFile(

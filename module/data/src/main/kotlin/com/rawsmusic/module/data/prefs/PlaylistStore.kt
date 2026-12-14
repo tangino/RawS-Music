@@ -26,6 +26,7 @@ import java.util.UUID
 import com.rawsmusic.core.common.source.RawSourceQuality
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadController
 import com.rawsmusic.module.data.source.playback.MusicSourceDownloadStatus
+import com.rawsmusic.module.data.source.playback.MusicSourceDownloadTask
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
@@ -33,6 +34,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -188,7 +192,16 @@ class PlaylistStore private constructor(private val context: Context) {
         val sourceSongs: List<AudioFile>,
         val byIdentity: Map<String, AudioFile>,
         val byPath: Map<String, AudioFile>,
-    )
+    ) {
+        // 全局复用同一份 SongMatcher 索引，避免歌单总览页遍历 N 个歌单时重复构建 N 遍全量曲库索引
+        val songIndex by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            if (sourceSongs.isNotEmpty()) {
+                SongMatcher.buildIndex(sourceSongs)
+            } else {
+                null
+            }
+        }
+    }
 
     @Volatile
     private var libraryLookupCache: LibraryLookupCache? = null
@@ -1283,10 +1296,14 @@ class PlaylistStore private constructor(private val context: Context) {
     fun resolveOrderedPlaylistSongs(
         playlist: UserPlaylist?,
         librarySongs: List<AudioFile>,
+        triggerArtworkResolution: Boolean = true,
+        sharedDownloadedFiles: Set<String>? = null,
+        sharedCompletedTasks: List<MusicSourceDownloadTask>? = null,
+        skipSnapshotDiskVerify: Boolean = false,
     ): List<AudioFile> {
         playlist ?: return emptyList()
         peekExactSnapshot(playlist, librarySongs)?.let { cachedSnap ->
-            if (!hasMissingLocalFileInSnapshot(cachedSnap)) {
+            if (skipSnapshotDiskVerify || !hasMissingLocalFileInSnapshot(cachedSnap)) {
                 return cachedSnap
             }
             invalidateDeletedLocalEntries(playlist, cachedSnap)
@@ -1297,28 +1314,24 @@ class PlaylistStore private constructor(private val context: Context) {
         val byIdentity = lookup.byIdentity
         val byPath = lookup.byPath
 
-        // 仅在有在线歌曲或未索引的本地歌曲时才懒加载构建索引，避免无意义的开销
+        // 复用全库缓存的 SongMatcher 索引（线程安全懒加载，整个曲库生命周期仅构建一次）
         val localSongIndex by lazy(LazyThreadSafetyMode.NONE) {
-            if (hasLocalLibrary) {
-                SongMatcher.buildIndex(librarySongs)
-            } else {
-                null
-            }
+            if (hasLocalLibrary) lookup.songIndex else null
         }
 
-        // 离线下载目录文件快照（仅在有未命中的在线歌曲且需要磁盘探活时懒加载只扫描一次，避免几千次 File.exists 系统 I/O）
+        // 离线下载目录文件快照（优先复用批量传入的快照，避免多歌单重复扫描磁盘目录）
         val downloadDir = MusicSourceDownloadController.publicDownloadDirectory()
         val downloadedFilesSnapshot: Set<String>? by lazy(LazyThreadSafetyMode.NONE) {
-            if (downloadDir.exists() && downloadDir.isDirectory) {
+            sharedDownloadedFiles ?: if (downloadDir.exists() && downloadDir.isDirectory) {
                 downloadDir.list()?.map { it.lowercase(Locale.ROOT) }?.toSet()
             } else {
                 emptySet()
             }
         }
 
-        // 下载任务快照（仅在有未命中的在线歌曲时懒加载过滤一次）
+        // 下载任务快照（优先复用批量传入的快照）
         val completedTasksSnapshot by lazy(LazyThreadSafetyMode.NONE) {
-            MusicSourceDownloadController.tasks.value.filter {
+            sharedCompletedTasks ?: MusicSourceDownloadController.tasks.value.filter {
                 it.status == MusicSourceDownloadStatus.Completed && it.localUri.isNotBlank()
             }
         }
@@ -1373,7 +1386,7 @@ class PlaylistStore private constructor(private val context: Context) {
                     .ifBlank { cachedCover }
 
                 // 若当前在线条目无有效同源封面（含默认占位图或跨平台错位脏封面），自动从原声平台（或 QQ 音乐）异步寻源自愈
-                if (cleanedArtPath.isBlank() && stored.title.isNotBlank() && artworkResolutionCount < 60) {
+                if (triggerArtworkResolution && cleanedArtPath.isBlank() && stored.title.isNotBlank() && artworkResolutionCount < 60) {
                     artworkResolutionCount++
                     artworkFallbackDelegate?.requestArtworkResolution(stored.title, stored.artist, refKey)
                 }
@@ -1473,7 +1486,8 @@ class PlaylistStore private constructor(private val context: Context) {
                     val hasValidMetaCover = isValidExternalArtworkUrl(cachedMeta?.coverUrl, cached.path, hintPlatform)
                     val hasValidStoredCover = isValidExternalArtworkUrl(stored.albumArtPath, cached.path, hintPlatform)
                     val hasValidCachedCover = isValidExternalArtworkUrl(cached.albumArtPath, cached.path, hintPlatform)
-                    if ((!hasValidMetaCover && !hasValidStoredCover && !hasValidCachedCover) &&
+                    if (triggerArtworkResolution &&
+                        (!hasValidMetaCover && !hasValidStoredCover && !hasValidCachedCover) &&
                         stored.title.isNotBlank() && artworkResolutionCount < 60
                     ) {
                         artworkResolutionCount++
@@ -1510,7 +1524,7 @@ class PlaylistStore private constructor(private val context: Context) {
                                 onlineToLocalMatchCache.put(cacheKey, it)
                             }
                         } else {
-                            if (artworkResolutionCount < 60) {
+                            if (triggerArtworkResolution && artworkResolutionCount < 60) {
                                 artworkResolutionCount++
                                 artworkFallbackDelegate?.requestArtworkResolution(stored.title, stored.artist, stored.key)
                             }
@@ -1543,7 +1557,7 @@ class PlaylistStore private constructor(private val context: Context) {
                             if (cachedCover.isNotBlank()) {
                                 matched.copy(albumArtPath = cachedCover)
                             } else {
-                                if (artworkResolutionCount < 60) {
+                                if (triggerArtworkResolution && artworkResolutionCount < 60) {
                                     artworkResolutionCount++
                                     artworkFallbackDelegate?.requestArtworkResolution(stored.title, stored.artist, stored.key)
                                 }
@@ -1564,7 +1578,7 @@ class PlaylistStore private constructor(private val context: Context) {
                         val virtualAudio = buildVirtualOnlineAudio(stored, cachedMeta)
                         val hasValidCover = isValidExternalArtworkUrl(cachedMeta?.coverUrl, virtualAudio.path, hintPlatform) ||
                             isValidExternalArtworkUrl(stored.albumArtPath, virtualAudio.path, hintPlatform)
-                        if ((cachedMeta == null || !hasValidCover) && stored.title.isNotBlank() && artworkResolutionCount < 60) {
+                        if (triggerArtworkResolution && (cachedMeta == null || !hasValidCover) && stored.title.isNotBlank() && artworkResolutionCount < 60) {
                             artworkResolutionCount++
                             val resolveKey = if (virtualAudio.path.startsWith("online://") && cachedMeta?.songId?.isNotBlank() == true) {
                                 virtualAudio.path
@@ -1633,6 +1647,126 @@ class PlaylistStore private constructor(private val context: Context) {
     }
 
     /**
+     * O(1) 纯内存预览所有已命中缓存快照的歌单本地/网络曲数统计（零 I/O、零匹配计算），
+     * 供歌单总览页首帧立即呈现，消除二次进入时的空白与闪烁。
+     */
+    fun peekAllCachedSourceCounts(
+        playlists: List<UserPlaylist>,
+        librarySongs: List<AudioFile>,
+    ): Map<String, PlaylistSourceCounts> {
+        if (playlists.isEmpty()) return emptyMap()
+        val result = HashMap<String, PlaylistSourceCounts>(playlists.size)
+        for (pl in playlists) {
+            if (pl.songs.isEmpty()) {
+                result[pl.id] = PlaylistSourceCounts(0, 0, 0)
+            } else {
+                peekExactSnapshot(pl, librarySongs)?.let { snap ->
+                    val onlineCount = snap.count { it.path.startsWith("online://") }
+                    result[pl.id] = PlaylistSourceCounts(
+                        totalCount = snap.size,
+                        localCount = (snap.size - onlineCount).coerceAtLeast(0),
+                        onlineCount = onlineCount,
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 歌单总览页高速批量统计所有歌单的本地/网络歌曲数量：
+     * 1. 全局仅构建一次本地曲库哈希索引与 SongMatcher 索引、仅扫描一次下载目录；
+     * 2. 已命中快照的歌单 O(1) 直接返回，免去数千次无意义的 File.isFile 系统调用；
+     * 3. 跳过总览页用不到的逐首网络封面寻源，彻底阻断 matchCacheVersion 连锁重算雪崩；
+     * 4. 未命中快照的多个歌单使用多核并行匹配（Dispatchers.Default），大幅提速。
+     */
+    suspend fun computeAllPlaylistSourceCounts(
+        playlists: List<UserPlaylist>,
+        librarySongs: List<AudioFile>,
+    ): Map<String, PlaylistSourceCounts> = withContext(Dispatchers.Default) {
+        if (playlists.isEmpty()) return@withContext emptyMap()
+        ensureLibraryCacheFresh(librarySongs)
+
+        val result = ConcurrentHashMap<String, PlaylistSourceCounts>(playlists.size)
+        val pending = ArrayList<UserPlaylist>(playlists.size)
+        for (pl in playlists) {
+            if (pl.songs.isEmpty()) {
+                result[pl.id] = PlaylistSourceCounts(0, 0, 0)
+                continue
+            }
+            val cachedSnap = peekExactSnapshot(pl, librarySongs)
+            if (cachedSnap != null) {
+                val onlineCount = cachedSnap.count { it.path.startsWith("online://") }
+                result[pl.id] = PlaylistSourceCounts(
+                    totalCount = cachedSnap.size,
+                    localCount = (cachedSnap.size - onlineCount).coerceAtLeast(0),
+                    onlineCount = onlineCount,
+                )
+            } else {
+                pending.add(pl)
+            }
+        }
+        if (pending.isEmpty()) return@withContext result
+
+        // 统一预热共享索引与磁盘快照（所有待计算歌单只建 1 次索引、只扫 1 次下载目录）
+        val lookup = getOrBuildLibraryLookup(librarySongs)
+        if (librarySongs.isNotEmpty()) {
+            lookup.songIndex
+        }
+        val sharedCompletedTasks = MusicSourceDownloadController.tasks.value.filter {
+            it.status == MusicSourceDownloadStatus.Completed && it.localUri.isNotBlank()
+        }
+        val sharedDownloadedFiles = withContext(Dispatchers.IO) {
+            val downloadDir = MusicSourceDownloadController.publicDownloadDirectory()
+            if (downloadDir.exists() && downloadDir.isDirectory) {
+                downloadDir.list()?.map { it.lowercase(Locale.ROOT) }?.toSet() ?: emptySet()
+            } else {
+                emptySet()
+            }
+        }
+
+        if (pending.size == 1) {
+            val pl = pending[0]
+            val resolved = resolveOrderedPlaylistSongs(
+                playlist = pl,
+                librarySongs = librarySongs,
+                triggerArtworkResolution = false,
+                sharedDownloadedFiles = sharedDownloadedFiles,
+                sharedCompletedTasks = sharedCompletedTasks,
+                skipSnapshotDiskVerify = true,
+            )
+            val onlineCount = resolved.count { it.path.startsWith("online://") }
+            result[pl.id] = PlaylistSourceCounts(
+                totalCount = resolved.size,
+                localCount = (resolved.size - onlineCount).coerceAtLeast(0),
+                onlineCount = onlineCount,
+            )
+        } else {
+            coroutineScope {
+                pending.map { pl ->
+                    async(Dispatchers.Default) {
+                        val resolved = resolveOrderedPlaylistSongs(
+                            playlist = pl,
+                            librarySongs = librarySongs,
+                            triggerArtworkResolution = false,
+                            sharedDownloadedFiles = sharedDownloadedFiles,
+                            sharedCompletedTasks = sharedCompletedTasks,
+                            skipSnapshotDiskVerify = true,
+                        )
+                        val onlineCount = resolved.count { it.path.startsWith("online://") }
+                        result[pl.id] = PlaylistSourceCounts(
+                            totalCount = resolved.size,
+                            localCount = (resolved.size - onlineCount).coerceAtLeast(0),
+                            onlineCount = onlineCount,
+                        )
+                    }
+                }.awaitAll()
+            }
+        }
+        result
+    }
+
+    /**
      * 实时计算单个歌单的本地/网络歌曲数量。
      * 复用 [resolveOrderedPlaylistSongs] 的完整本地曲库对齐与磁盘核验结果，
      * 保证歌单列表页与歌单详情页的统计口径完全一致。
@@ -1644,7 +1778,12 @@ class PlaylistStore private constructor(private val context: Context) {
         if (playlist == null || playlist.songs.isEmpty()) {
             return PlaylistSourceCounts(totalCount = 0, localCount = 0, onlineCount = 0)
         }
-        val resolved = resolveOrderedPlaylistSongs(playlist, librarySongs)
+        val resolved = resolveOrderedPlaylistSongs(
+            playlist = playlist,
+            librarySongs = librarySongs,
+            triggerArtworkResolution = false,
+            skipSnapshotDiskVerify = true,
+        )
         val onlineCount = resolved.count { it.path.startsWith("online://") }
         val localCount = (resolved.size - onlineCount).coerceAtLeast(0)
         return PlaylistSourceCounts(

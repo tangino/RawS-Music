@@ -188,6 +188,8 @@
     <string name="lyric_spectrum_vinyl_alpha">Vinyl cover opacity</string>
     <string name="lyric_spectrum_show_lyrics">Show lyrics on spectrum</string>
     <string name="lyric_spectrum_show_lyrics_summary">Display current lyric horizontally at the top</string>
+    <string name="lyric_spectrum_target_fps">Render frame rate</string>
+    <string name="lyric_spectrum_target_fps_auto">Auto</string>
     <string name="lyric_spectrum_reset_defaults">Reset</string>
     <string name="lyric_spectrum_done">Done</string>
     <string name="player_no_music">No music playing</string>
@@ -232,6 +234,8 @@
     <string name="audiomotion_mirror_left">Left</string>
     <string name="audiomotion_mirror_right">Right</string>
     <string name="audiomotion_smoothing_title">FFT Smoothing</string>
+    <string name="audiomotion_sync_offset_title">Beat sync delay</string>
+    <string name="audiomotion_sync_offset_summary">Increase if spectrum leads audio (380~550 ms for Bluetooth)</string>
     <string name="audiomotion_freq_range_title">Frequency Range</string>
     <string name="audiomotion_freq_range_min">Min</string>
     <string name="audiomotion_freq_range_max">Max</string>

@@ -16,6 +16,8 @@ object AudioMotionRawFftBridge {
         val fftSize: Int,
         val sampleRate: Int,
         val sequence: Long,
+        /** 连续 32-bit 浮点 dBFS 频谱（供同进程 Android 原生 Canvas 引擎直读，彻底消除 0.5 dB 量化台阶感）。 */
+        val floatDb: FloatArray? = null,
     )
 
     private val subscriberCount = AtomicInteger(0)

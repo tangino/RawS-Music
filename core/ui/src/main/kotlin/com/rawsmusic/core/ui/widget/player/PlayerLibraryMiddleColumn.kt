@@ -378,7 +378,8 @@ fun PlayerLibraryMiddleColumn(
             val fallback = when {
                 entry != null && !entry.isOnline -> {
                     val pl = userPlaylists.firstOrNull { it.id == entry.id }
-                    playlistStore.resolveOrderedPlaylistSongs(pl, allLibrarySongs)
+                    // 主线程零 I/O 预览，避免队列页重组时触发磁盘 File.isFile 阻塞
+                    playlistStore.peekCachedPlaylistSongs(pl, allLibrarySongs)
                 }
                 entry != null && entry.isOnline -> {
                     currentPlayedOnlineSongs
@@ -401,14 +402,60 @@ fun PlayerLibraryMiddleColumn(
         }
     }
 
-    // 在线歌单二级详情异步加载状态
+    // 本地/混合歌单二级详情：点击瞬间用零 I/O 内存快照秒开，随后在后台并行补齐精确本地匹配
+    var resolvedLocalPlaylistId by remember { mutableStateOf<String?>(null) }
+    var resolvedLocalPlaylistSongs by remember { mutableStateOf<List<AudioFile>?>(null) }
+
+    // 在线歌单二级详情异步加载状态 + 轻量内存缓存（二次点击同一在线歌单 0ms 秒开）
     var onlinePlaylistLoading by remember { mutableStateOf(false) }
     var onlinePlaylistSongs by remember { mutableStateOf<List<AudioFile>>(emptyList()) }
     var onlinePlaylistRawItems by remember { mutableStateOf<List<OnlineSongItem>>(emptyList()) }
+    val onlinePlaylistDetailCache = remember {
+        android.util.LruCache<String, Pair<List<OnlineSongItem>, List<AudioFile>>>(20)
+    }
+
+    LaunchedEffect(drillDownTarget, userPlaylists, allLibrarySongs) {
+        val target = drillDownTarget
+        if (target is MiddleDrillDownTarget.LocalPlaylist) {
+            val pl = userPlaylists.firstOrNull { it.id == target.playlistId }
+            if (pl == null) {
+                resolvedLocalPlaylistId = target.playlistId
+                resolvedLocalPlaylistSongs = emptyList()
+                return@LaunchedEffect
+            }
+            // 若已有精确快照，直接 0ms 复用，避免重复后台解析
+            val exact = playlistStore.peekExactSnapshot(pl, allLibrarySongs)
+            if (exact != null) {
+                resolvedLocalPlaylistId = target.playlistId
+                resolvedLocalPlaylistSongs = exact
+                return@LaunchedEffect
+            }
+            val resolved = withContext(Dispatchers.Default) {
+                playlistStore.resolveOrderedPlaylistSongs(
+                    playlist = pl,
+                    librarySongs = allLibrarySongs,
+                    skipSnapshotDiskVerify = true,
+                )
+            }
+            resolvedLocalPlaylistId = target.playlistId
+            resolvedLocalPlaylistSongs = resolved
+        } else {
+            resolvedLocalPlaylistId = null
+            resolvedLocalPlaylistSongs = null
+        }
+    }
 
     LaunchedEffect(drillDownTarget, allLibrarySongs) {
         val target = drillDownTarget
         if (target is MiddleDrillDownTarget.OnlinePlaylist) {
+            val cacheKey = "${target.entity.platform}:${target.entity.remoteId}:${allLibrarySongs.size}"
+            val cached = onlinePlaylistDetailCache.get(cacheKey)
+            if (cached != null) {
+                onlinePlaylistRawItems = cached.first
+                onlinePlaylistSongs = cached.second
+                onlinePlaylistLoading = false
+                return@LaunchedEffect
+            }
             onlinePlaylistLoading = true
             val (rawItems, loaded) = withContext(Dispatchers.IO) {
                 val platform = OnlinePlatform.entries.firstOrNull {
@@ -427,6 +474,9 @@ fun PlayerLibraryMiddleColumn(
                     SongMatcher.findBestLocalMatch(onlineAudio, allLibrarySongs, localIndex) ?: onlineAudio
                 }
                 items to mapped
+            }
+            if (loaded.isNotEmpty()) {
+                onlinePlaylistDetailCache.put(cacheKey, rawItems to loaded)
             }
             onlinePlaylistRawItems = rawItems
             onlinePlaylistSongs = loaded
@@ -503,14 +553,21 @@ fun PlayerLibraryMiddleColumn(
         effectiveQueueSongs,
         allLibrarySongs,
         userPlaylists,
+        resolvedLocalPlaylistId,
+        resolvedLocalPlaylistSongs,
         onlinePlaylistSongs,
     ) {
         val target = drillDownTarget
         if (target != null) {
             when (target) {
                 is MiddleDrillDownTarget.LocalPlaylist -> {
-                    val pl = userPlaylists.firstOrNull { it.id == target.playlistId }
-                    playlistStore.resolveOrderedPlaylistSongs(pl, allLibrarySongs)
+                    if (resolvedLocalPlaylistId == target.playlistId && resolvedLocalPlaylistSongs != null) {
+                        resolvedLocalPlaylistSongs
+                    } else {
+                        val pl = userPlaylists.firstOrNull { it.id == target.playlistId }
+                        // 首帧零 I/O 瞬时预览，绝不阻塞主线程导致点击歌单延迟
+                        playlistStore.peekCachedPlaylistSongs(pl, allLibrarySongs)
+                    }
                 }
                 is MiddleDrillDownTarget.OnlinePlaylist -> onlinePlaylistSongs
                 is MiddleDrillDownTarget.FolderTarget -> {

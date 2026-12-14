@@ -440,6 +440,43 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
         spatialScratch.fill(0f)
     }
 
+    // 预计算各柱频率边界表（仅在柱数/频率范围/标尺变化时更新，消除每帧数百次 pow() 运算）
+    private var cachedBandCount = -1
+    private var cachedMinFreq = -1
+    private var cachedMaxFreq = -1
+    private var cachedFreqScale: AudioMotionFrequencyScale? = null
+    private val cachedFreqLo = DoubleArray(capacity)
+    private val cachedFreqHi = DoubleArray(capacity)
+
+    private fun ensureFrequencyTable(
+        count: Int,
+        minFreqHz: Int,
+        maxFreqHz: Int,
+        frequencyScale: AudioMotionFrequencyScale,
+    ) {
+        if (cachedBandCount == count &&
+            cachedMinFreq == minFreqHz &&
+            cachedMaxFreq == maxFreqHz &&
+            cachedFreqScale == frequencyScale
+        ) {
+            return
+        }
+        val safeMinFreq = minFreqHz.coerceIn(16, 20000).toDouble()
+        val safeMaxFreq = maxFreqHz.coerceIn(safeMinFreq.toInt() + 100, 22000).toDouble()
+        val scaleMin = frequencyScale.forward(safeMinFreq)
+        val scaleSpan = (frequencyScale.forward(safeMaxFreq) - scaleMin).coerceAtLeast(1e-6)
+        for (i in 0 until count) {
+            val t0 = i.toDouble() / count.toDouble()
+            val t1 = (i + 1).toDouble() / count.toDouble()
+            cachedFreqLo[i] = frequencyScale.inverse(scaleMin + t0 * scaleSpan)
+            cachedFreqHi[i] = frequencyScale.inverse(scaleMin + t1 * scaleSpan)
+        }
+        cachedBandCount = count
+        cachedMinFreq = minFreqHz
+        cachedMaxFreq = maxFreqHz
+        cachedFreqScale = frequencyScale
+    }
+
     fun advance(
         dt: Float,
         sourceLevels: FloatArray,
@@ -457,15 +494,13 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
         val sourceSize = sourceLevels.size
         val hasRawFft = rawFft != null && rawFft.binCount > 2 && rawFft.sampleRate >= 8000 && rawFft.fftSize >= 512
 
-        // 暂停时做自然丝滑衰减；播放且命中原始 dBFS FFT 时不再叠第二层显示平滑，
-        // 因为 FFT 域已完成快速起音 + 平滑回落，这样鼓点/拨弦起音 0 额外帧延迟、瞬间卡点。
+        ensureFrequencyTable(count, minFreqHz, maxFreqHz, frequencyScale)
+
         val pauseDecay = 0.62.pow((dt * 60f).toDouble()).toFloat()
         val fallbackRelease = if (smoothing <= 0.001f) 0f else (smoothing.coerceIn(0f, 0.95f) * 0.85f).toDouble().pow((dt * 60f).toDouble()).toFloat()
-
-        val safeMinFreq = minFreqHz.coerceIn(16, 20000).toDouble()
-        val safeMaxFreq = maxFreqHz.coerceIn(safeMinFreq.toInt() + 100, 22000).toDouble()
-        val scaleMin = frequencyScale.forward(safeMinFreq)
-        val scaleSpan = (frequencyScale.forward(safeMaxFreq) - scaleMin).coerceAtLeast(1e-6)
+        // 极短时间常数（12ms）亚帧连续插值：消除 125Hz 音频线程与 120Hz 屏幕 V-Sync 拍频抖动及 16k/32k FFT 跳帧，
+        // 同时人眼无感延迟，起音依然干脆卡点。
+        val subFrameBlend = (1.0 - kotlin.math.exp((-dt / 0.012f).toDouble())).toFloat().coerceIn(0.18f, 1f)
 
         // 对齐 audioMotion-analyzer.js 默认物理重力峰值（gravity = 3.8, peakHoldTime = 500ms 体感节奏）
         val gravityAccel = 3.8f
@@ -473,10 +508,8 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
 
         for (i in 0 until count) {
             val target = if (playing) {
-                val t0 = i.toDouble() / count.toDouble()
-                val t1 = (i + 1).toDouble() / count.toDouble()
-                val f0 = frequencyScale.inverse(scaleMin + t0 * scaleSpan)
-                val f1 = frequencyScale.inverse(scaleMin + t1 * scaleSpan)
+                val f0 = cachedFreqLo[i]
+                val f1 = cachedFreqHi[i]
                 if (hasRawFft) {
                     val db = sampleRawFftDb(rawFft, f0, f1)
                     normalizeRawDb(db, sensitivity, linearAmplitude)
@@ -493,7 +526,7 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
             val current = barValues[i]
             val updated = when {
                 !playing -> current * pauseDecay
-                hasRawFft -> target
+                hasRawFft -> current + (target - current) * subFrameBlend
                 target >= current -> target
                 else -> current * fallbackRelease + target * (1f - fallbackRelease)
             }
@@ -531,8 +564,13 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
         freqLo: Double,
         freqHi: Double,
     ): Double {
+        val floatBins = snap.floatDb
         val bins = snap.quantizedDb
-        val binCount = min(snap.binCount, bins.size)
+        val binCount = if (floatBins != null) {
+            min(snap.binCount, floatBins.size)
+        } else {
+            min(snap.binCount, bins.size)
+        }
         if (binCount <= 2) return -128.0
         val binHz = snap.sampleRate.toDouble() / snap.fftSize.toDouble()
         if (binHz <= 0.0) return -128.0
@@ -540,7 +578,11 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
         val exactLo = (freqLo / binHz).coerceIn(1.0, (binCount - 1).toDouble())
         val exactHi = (freqHi / binHz).coerceIn(exactLo, (binCount - 1).toDouble())
 
-        fun dbAt(idx: Int): Double = -128.0 + (bins[idx].toInt() and 0xFF) * 0.5
+        fun dbAt(idx: Int): Double = if (floatBins != null) {
+            floatBins[idx].toDouble()
+        } else {
+            -128.0 + (bins[idx].toInt() and 0xFF) * 0.5
+        }
 
         fun interpDb(pos: Double): Double {
             val i0 = floor(pos).toInt().coerceIn(1, binCount - 1)
@@ -966,13 +1008,14 @@ internal fun FullScreenAudioMotionSpectrumView(
     showScaleY: Boolean = true,
     mirrorMode: Int = 0,
     smoothing: Float = 0.70f,
+    targetFps: Int = 0,
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val maxBars = 240
-    LyricMotionFrameRateHint(enabled = isPlaying)
+    LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
     val engine = remember { AudioMotionFullScreenEngine(maxBars) }
     val drawCache = remember { FullScreenAudioMotionDrawCache(maxBars) }
     val animationTickState = remember { mutableLongStateOf(0L) }
@@ -1012,6 +1055,7 @@ internal fun FullScreenAudioMotionSpectrumView(
     val latestShowScaleY by rememberUpdatedState(showScaleY)
     val latestMirrorMode by rememberUpdatedState(mirrorMode.coerceIn(-1, 1))
     val latestSmoothing by rememberUpdatedState(smoothing)
+    val latestTargetFps by rememberUpdatedState(targetFps)
 
     val vp = vinylProgress.coerceIn(0f, 1f)
     val startPad = (12f + 4f * vp).dp
@@ -1075,7 +1119,12 @@ internal fun FullScreenAudioMotionSpectrumView(
             var lastTime = withFrameNanos { it }
             while (true) {
                 val now = withFrameNanos { it }
-                val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 20f)
+                val fpsCap = latestTargetFps
+                if (fpsCap > 0) {
+                    val minIntervalNs = (1_000_000_000L / fpsCap) - 1_500_000L
+                    if (now - lastTime < minIntervalNs) continue
+                }
+                val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 15f)
                 lastTime = now
 
                 val spectrum = latestSpectrumState?.value ?: latestSpectrum

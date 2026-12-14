@@ -353,6 +353,7 @@
             mirror: typeof cfg.mirrorMode === 'number' ? cfg.mirrorMode : (cfg.mirrorEnabled ? 1 : 0),
             showScaleX: !!cfg.showScaleX,
             showScaleY: !!cfg.showScaleY,
+            maxFPS: typeof cfg.targetFps === 'number' && cfg.targetFps > 0 ? cfg.targetFps : 0,
             barSpace: 0.22,
             overlay: true,
             showBgColor: false

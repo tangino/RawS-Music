@@ -1034,6 +1034,11 @@ object AppPreferences {
                 get() = kv.decodeFloat("ui_audiomotion_smoothing", 0.70f)
                 set(value) { kv.encode("ui_audiomotion_smoothing", value) }
 
+            /** 频谱节奏同步延迟补偿（0..800 ms，默认 300 ms，用于精确对齐 AudioTrack / 蓝牙耳机发声延迟）。 */
+            var syncOffsetMs: Int
+                get() = kv.decodeInt("ui_audiomotion_sync_offset_ms", 300).coerceIn(0, 800)
+                set(value) { kv.encode("ui_audiomotion_sync_offset_ms", value.coerceIn(0, 800)) }
+
             /** 最低显示频率（Hz），可选 16..2000，默认 20。 */
             var minFreq: Int
                 get() = kv.decodeInt("ui_audiomotion_min_freq", 20)
@@ -1083,6 +1088,16 @@ object AppPreferences {
             var renderEngine: Int
                 get() = kv.decodeInt("ui_audiomotion_render_engine", 0)
                 set(value) { kv.encode("ui_audiomotion_render_engine", value) }
+
+            /** 全屏频谱绘制目标帧率：0=自动（跟随屏幕刷新率），30/60/120=指定上限帧率。 */
+            var targetFps: Int
+                get() = kv.decodeInt("ui_audiomotion_target_fps", 0).let {
+                    if (it in setOf(0, 30, 60, 120)) it else 0
+                }
+                set(value) {
+                    val sanitized = if (value in setOf(0, 30, 60, 120)) value else 0
+                    kv.encode("ui_audiomotion_target_fps", sanitized)
+                }
         }
 
         /** Only disables player artwork track swipes; buttons and the home carousel remain active. */

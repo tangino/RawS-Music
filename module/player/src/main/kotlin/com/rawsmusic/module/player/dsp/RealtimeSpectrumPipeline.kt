@@ -1,6 +1,7 @@
 package com.rawsmusic.module.player.dsp
 
 import android.os.SystemClock
+import com.rawsmusic.module.data.prefs.AppPreferences
 import java.io.Closeable
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -25,13 +26,13 @@ class RealtimeSpectrumPipeline(
 ) : Closeable {
     companion object {
         private const val FRAME_PERIOD_MS = 8L
-        private const val RING_CAPACITY_BYTES = 512 * 1024
-        private const val MIN_MAX_BUFFERED_MS = 96L
-        private const val MAX_ADAPTIVE_BUFFERED_MS = 520L
-        private const val MIN_TRIM_TARGET_MS = 48L
-        private const val MAX_ADAPTIVE_TRIM_TARGET_MS = 380L
-        private const val BURST_GROUP_GAP_NS = 18_000_000L
+        // 1.5 MB 环形缓冲（48kHz 16-bit 立体声可容纳 >8 秒 PCM），覆盖最大 800ms 同步延迟 + 突击缓冲
+        private const val RING_CAPACITY_BYTES = 1536 * 1024
+        private const val MAX_CHUNK_QUEUE = 512
         private const val INITIAL_SLICE_BYTES = 16 * 1024
+        private const val DEFAULT_SYNC_OFFSET_MS = 300
+        private const val MAX_SYNC_OFFSET_MS = 800
+        private const val MAX_STREAM_LEAD_NS = 1_400_000_000L
     }
 
     private val frameLock = ReentrantLock()
@@ -58,22 +59,28 @@ class RealtimeSpectrumPipeline(
     private var ringTail = 0
     private var ringCount = 0
 
+    // 分片音频时间戳队列：记录每一批入队 PCM 的字节数与连续音频流逻辑起始时刻（单调纳秒），
+    // 确保每一毫秒 PCM 严格在送入 AudioTrack 后精确等待 syncOffsetMs 再进入 FFT，彻底根治频谱抢跑。
+    private val chunkByteCounts = IntArray(MAX_CHUNK_QUEUE)
+    private val chunkStartNs = LongArray(MAX_CHUNK_QUEUE)
+    private var chunkHead = 0
+    private var chunkTail = 0
+    private var chunkCount = 0
+    private var streamClockEndNs = 0L
+
     // 当前环形缓冲的音频格式元数据
     private var streamChannels = 0
     private var streamSampleRate = 0
     private var streamSampleEncoding = 0
     private var streamValidBitsPerSample = 0
     private var streamFrameBytes = 0
-    // 动态跟踪当前曲目的真实投喂窗口（兼容本地 FFmpeg 均匀 46ms 写块与网络 Media3 250ms 突击灌水）：
-    // Media3 DefaultAudioSink 会在几毫秒内连续突击回调 queueInput 吐出 200~300ms PCM，随后等待 AudioTrack 消耗；
-    // 只有让缓冲上限自适应容纳完整突击窗口，tickOnce 才能以恒定 125Hz 与 AudioTrack 同步匀速消化，彻底杜绝断流卡顿。
-    private var observedWindowMs = 0f
-    private var currentBurstMs = 0f
-    private var lastSubmitNs = 0L
 
     // 单次 8ms 切片读取缓冲（仅在分析线程使用）
     private var sliceBuffer = ByteArray(INITIAL_SLICE_BYTES)
     private var lastTickNs = 0L
+    @Volatile
+    private var cachedSyncOffsetMs: Int = DEFAULT_SYNC_OFFSET_MS
+    private var syncPrefCounter: Int = 0
 
     // 双缓冲输出数组，消除每次回调的 FloatArray 堆分配
     private val outputA = FloatArray(NativeStereoSpectrumAnalyzer.OUTPUT_SIZE)
@@ -98,19 +105,53 @@ class RealtimeSpectrumPipeline(
         ringHead = 0
         ringTail = 0
         ringCount = 0
-        observedWindowMs = 0f
-        currentBurstMs = 0f
-        lastSubmitNs = 0L
+        chunkHead = 0
+        chunkTail = 0
+        chunkCount = 0
+        streamClockEndNs = 0L
     }
 
-    private fun dropOldestLocked(bytesToDrop: Int) {
-        val drop = bytesToDrop.coerceIn(0, ringCount)
-        if (drop <= 0) return
-        ringHead = (ringHead + drop) % RING_CAPACITY_BYTES
-        ringCount -= drop
-        if (ringCount == 0) {
+    private fun dropOldestChunkLocked() {
+        if (chunkCount <= 0) {
+            clearRingLocked()
+            return
+        }
+        val bytes = chunkByteCounts[chunkHead].coerceIn(0, ringCount)
+        chunkHead = (chunkHead + 1) % MAX_CHUNK_QUEUE
+        chunkCount--
+        if (bytes > 0) {
+            ringHead = (ringHead + bytes) % RING_CAPACITY_BYTES
+            ringCount -= bytes
+        }
+        if (ringCount <= 0 || chunkCount <= 0) {
+            clearRingLocked()
+        }
+    }
+
+    private fun consumeChunkBytesLocked(consumedBytes: Int, bytesPerSecond: Long) {
+        var remaining = consumedBytes
+        while (remaining > 0 && chunkCount > 0) {
+            val headBytes = chunkByteCounts[chunkHead]
+            if (remaining >= headBytes) {
+                remaining -= headBytes
+                chunkHead = (chunkHead + 1) % MAX_CHUNK_QUEUE
+                chunkCount--
+            } else {
+                chunkByteCounts[chunkHead] = headBytes - remaining
+                if (bytesPerSecond > 0L) {
+                    val advanceNs = (remaining.toLong() * 1_000_000_000L) / bytesPerSecond
+                    chunkStartNs[chunkHead] += advanceNs
+                }
+                remaining = 0
+            }
+        }
+        if (ringCount <= 0 || chunkCount <= 0) {
             ringHead = 0
             ringTail = 0
+            ringCount = 0
+            chunkHead = 0
+            chunkTail = 0
+            chunkCount = 0
         }
     }
 
@@ -217,11 +258,14 @@ class RealtimeSpectrumPipeline(
             val copyBytes = min(alignedRead, maxWrite)
             val sourceOffset = alignedRead - copyBytes
 
-            val freeSpace = RING_CAPACITY_BYTES - ringCount
-            if (copyBytes > freeSpace) {
-                val overflow = copyBytes - freeSpace
-                val alignedDrop = ((overflow + frameBytes - 1) / frameBytes) * frameBytes
-                dropOldestLocked(alignedDrop)
+            while ((RING_CAPACITY_BYTES - ringCount) < copyBytes && chunkCount > 0) {
+                dropOldestChunkLocked()
+            }
+            if (chunkCount >= MAX_CHUNK_QUEUE) {
+                dropOldestChunkLocked()
+            }
+            if ((RING_CAPACITY_BYTES - ringCount) < copyBytes) {
+                clearRingLocked()
             }
 
             val firstPart = min(copyBytes, RING_CAPACITY_BYTES - ringTail)
@@ -233,55 +277,27 @@ class RealtimeSpectrumPipeline(
             ringTail = (ringTail + copyBytes) % RING_CAPACITY_BYTES
             ringCount += copyBytes
 
-            // 根据当前播放源的真实突击窗口自适应缓冲上限与裁剪目标：
-            // - 本地 FFmpeg（均匀 ~23-46ms 投喂）：窗口小，保持超低延迟；
-            // - 网络 Media3（200-300ms 突击灌水 + 等待 AudioTrack 消耗）：完整保留整批突击 PCM，
-            //   按 1.0x 真实音频时钟匀速 125Hz 切片，与扬声器输出同步且全程零断流卡顿。
+            // 连续音频流逻辑时间戳：同一轮 Media3 突击灌水的多个块按各自音频时长顺延铺开，
+            // 保证块内每 1 毫秒音频都能精确匹配对应的扬声器发声时刻。
             val bytesPerSecond = sampleRate.toLong() * frameBytes.toLong()
-            if (bytesPerSecond > 0L) {
-                val nowSubmitNs = SystemClock.elapsedRealtimeNanos()
-                val chunkMs = (copyBytes.toFloat() * 1000f) / bytesPerSecond.toFloat()
-                val prevSubmitNs = lastSubmitNs
-                lastSubmitNs = nowSubmitNs
-                if (prevSubmitNs > 0L) {
-                    val gapNs = nowSubmitNs - prevSubmitNs
-                    if (gapNs <= BURST_GROUP_GAP_NS) {
-                        // 同一轮连续突击灌水，累加本批总时长
-                        currentBurstMs = (currentBurstMs + chunkMs).coerceAtMost(420f)
-                    } else {
-                        // 新一轮到达：结合上一轮突击总量与静默间隔更新窗口
-                        val gapMs = (gapNs / 1_000_000f).coerceIn(0f, 380f)
-                        val sampleWindowMs = maxOf(currentBurstMs, gapMs, chunkMs)
-                        observedWindowMs = if (observedWindowMs <= 0f) {
-                            sampleWindowMs
-                        } else if (sampleWindowMs > observedWindowMs) {
-                            observedWindowMs * 0.25f + sampleWindowMs * 0.75f
-                        } else {
-                            observedWindowMs * 0.94f + sampleWindowMs * 0.06f
-                        }.coerceIn(20f, 360f)
-                        currentBurstMs = chunkMs
-                    }
-                } else {
-                    currentBurstMs = chunkMs
-                    observedWindowMs = chunkMs.coerceIn(20f, 360f)
-                }
-
-                val effectiveWindowMs = maxOf(observedWindowMs, currentBurstMs)
-                val adaptiveTrimMs = (effectiveWindowMs.toLong() + 36L)
-                    .coerceIn(MIN_TRIM_TARGET_MS, MAX_ADAPTIVE_TRIM_TARGET_MS)
-                val adaptiveMaxMs = (effectiveWindowMs.toLong() + 140L)
-                    .coerceIn(maxOf(MIN_MAX_BUFFERED_MS, adaptiveTrimMs + 48L), MAX_ADAPTIVE_BUFFERED_MS)
-
-                val maxBufferedBytes = ((bytesPerSecond * adaptiveMaxMs) / 1000L)
-                    .coerceAtMost(maxWrite.toLong()).toInt()
-                if (ringCount > maxBufferedBytes && maxBufferedBytes > frameBytes) {
-                    val targetBytes = ((bytesPerSecond * adaptiveTrimMs) / 1000L)
-                        .coerceIn(frameBytes.toLong(), maxBufferedBytes.toLong()).toInt()
-                    val excess = ringCount - targetBytes
-                    val alignedExcess = (excess / frameBytes) * frameBytes
-                    dropOldestLocked(alignedExcess)
-                }
+            val nowSubmitNs = SystemClock.elapsedRealtimeNanos()
+            val chunkDurationNs = if (bytesPerSecond > 0L) {
+                (copyBytes.toLong() * 1_000_000_000L) / bytesPerSecond
+            } else {
+                0L
             }
+            val logicalStartNs = when {
+                streamClockEndNs <= 0L -> nowSubmitNs
+                streamClockEndNs > nowSubmitNs + MAX_STREAM_LEAD_NS -> nowSubmitNs
+                streamClockEndNs > nowSubmitNs -> streamClockEndNs
+                else -> nowSubmitNs
+            }
+            streamClockEndNs = logicalStartNs + chunkDurationNs
+
+            chunkByteCounts[chunkTail] = copyBytes
+            chunkStartNs[chunkTail] = logicalStartNs
+            chunkTail = (chunkTail + 1) % MAX_CHUNK_QUEUE
+            chunkCount++
         } finally {
             frameLock.unlock()
         }
@@ -304,47 +320,70 @@ class RealtimeSpectrumPipeline(
         var sampleEncoding = 0
         var validBitsPerSample = 0
 
+        if ((syncPrefCounter++ and 0x07) == 0) {
+            cachedSyncOffsetMs = runCatching {
+                AppPreferences.UI.AudioMotion.syncOffsetMs.coerceIn(0, MAX_SYNC_OFFSET_MS)
+            }.getOrDefault(DEFAULT_SYNC_OFFSET_MS)
+        }
+
         if (playing) {
             frameLock.withLock {
                 val fBytes = streamFrameBytes
                 val sRate = streamSampleRate
-                if (ringCount >= fBytes && fBytes > 0 && sRate > 0) {
-                    val bytesPerSecond = sRate.toFloat() * fBytes.toFloat()
-                    val bufferedMs = (ringCount.toFloat() / bytesPerSecond) * 1000f
-                    // 追赶阈值随真实投喂窗口自适应：仅在缓冲明显超过完整突击窗口时才温和追赶，
-                    // 绝不在 Media3 250ms 突击窗口内提前抽干导致后半段断流卡顿。
-                    val effectiveWindowMs = maxOf(observedWindowMs, currentBurstMs)
-                    val catchupThresholdMs = (effectiveWindowMs + 45f).coerceIn(55f, 380f)
-                    val paceScale = if (bufferedMs > catchupThresholdMs) {
-                        1f + ((bufferedMs - catchupThresholdMs) / 180f).coerceIn(0f, 0.35f)
+                if (ringCount >= fBytes && chunkCount > 0 && fBytes > 0 && sRate > 0) {
+                    val bytesPerSecond = sRate.toLong() * fBytes.toLong()
+                    val delayNs = cachedSyncOffsetMs.toLong().coerceIn(0L, MAX_SYNC_OFFSET_MS.toLong()) * 1_000_000L
+                    val headDueNs = chunkStartNs[chunkHead] + delayNs
+
+                    if (nowNs < headDueNs) {
+                        // 队头音频尚未到达扬声器发声时刻：严格等待，绝不提前抢跑
+                        sliceBytes = 0
                     } else {
-                        1f
-                    }
-                    val desiredFrames = (sRate * dtSeconds * paceScale).roundToInt().coerceAtLeast(1)
-                    val availableFrames = ringCount / fBytes
-                    val takeFrames = min(desiredFrames, availableFrames)
-                    sliceBytes = takeFrames * fBytes
+                        val lagMs = ((nowNs - headDueNs) / 1_000_000f).coerceAtLeast(0f)
+                        // 若滞后超过 260ms（如用户刚把同步延迟从 500ms 快速拉低到 100ms），直接平滑跳齐多余积压
+                        if (lagMs > 260f && bytesPerSecond > 0L) {
+                            val skipMs = (lagMs - 40f).coerceAtLeast(0f)
+                            val skipFrames = ((sRate * skipMs) / 1000f).toInt()
+                            val maxSkipFrames = (ringCount / fBytes) - (sRate * dtSeconds).roundToInt().coerceAtLeast(1)
+                            val actualSkipBytes = skipFrames.coerceIn(0, maxSkipFrames.coerceAtLeast(0)) * fBytes
+                            if (actualSkipBytes > 0) {
+                                ringHead = (ringHead + actualSkipBytes) % RING_CAPACITY_BYTES
+                                ringCount -= actualSkipBytes
+                                consumeChunkBytesLocked(actualSkipBytes, bytesPerSecond)
+                            }
+                        }
 
-                    if (sliceBuffer.size < sliceBytes) {
-                        sliceBuffer = ByteArray(sliceBytes)
-                    }
-                    val firstPart = min(sliceBytes, RING_CAPACITY_BYTES - ringHead)
-                    System.arraycopy(ringBuffer, ringHead, sliceBuffer, 0, firstPart)
-                    val secondPart = sliceBytes - firstPart
-                    if (secondPart > 0) {
-                        System.arraycopy(ringBuffer, 0, sliceBuffer, firstPart, secondPart)
-                    }
-                    ringHead = (ringHead + sliceBytes) % RING_CAPACITY_BYTES
-                    ringCount -= sliceBytes
-                    if (ringCount == 0) {
-                        ringHead = 0
-                        ringTail = 0
-                    }
+                        // 正常跟随真实音频时钟 1.0x 匀速消耗；轻微滞后时温和微调追齐
+                        val paceScale = if (lagMs > 28f) {
+                            1f + ((lagMs - 28f) / 140f).coerceIn(0f, 0.40f)
+                        } else {
+                            1f
+                        }
+                        val desiredFrames = (sRate * dtSeconds * paceScale).roundToInt().coerceAtLeast(1)
+                        val availableFrames = ringCount / fBytes
+                        val takeFrames = min(desiredFrames, availableFrames)
+                        sliceBytes = takeFrames * fBytes
 
-                    channels = streamChannels
-                    sampleRate = sRate
-                    sampleEncoding = streamSampleEncoding
-                    validBitsPerSample = streamValidBitsPerSample
+                        if (sliceBytes > 0) {
+                            if (sliceBuffer.size < sliceBytes) {
+                                sliceBuffer = ByteArray(sliceBytes)
+                            }
+                            val firstPart = min(sliceBytes, RING_CAPACITY_BYTES - ringHead)
+                            System.arraycopy(ringBuffer, ringHead, sliceBuffer, 0, firstPart)
+                            val secondPart = sliceBytes - firstPart
+                            if (secondPart > 0) {
+                                System.arraycopy(ringBuffer, 0, sliceBuffer, firstPart, secondPart)
+                            }
+                            ringHead = (ringHead + sliceBytes) % RING_CAPACITY_BYTES
+                            ringCount -= sliceBytes
+                            consumeChunkBytesLocked(sliceBytes, bytesPerSecond)
+
+                            channels = streamChannels
+                            sampleRate = sRate
+                            sampleEncoding = streamSampleEncoding
+                            validBitsPerSample = streamValidBitsPerSample
+                        }
+                    }
                 }
             }
         }
