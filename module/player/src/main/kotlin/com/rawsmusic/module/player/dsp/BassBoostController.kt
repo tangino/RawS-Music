@@ -30,8 +30,8 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     private val _gainDB = MutableStateFlow(0f)
     val gainDB: StateFlow<Float> = _gainDB.asStateFlow()
 
-    // 转折频率 (Hz)
-    private val _frequency = MutableStateFlow(100f)
+    // 转折频率 (Hz)：默认 75Hz，聚焦超低频下潜与弹性，避免过早抬高 200~350Hz 浑浊区
+    private val _frequency = MutableStateFlow(75f)
     val frequency: StateFlow<Float> = _frequency.asStateFlow()
 
     init {

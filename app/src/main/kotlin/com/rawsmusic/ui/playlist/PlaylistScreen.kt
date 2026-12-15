@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.zIndex
 import com.rawsmusic.core.ui.scene.LocalSceneChromeAlpha
 import com.rawsmusic.core.ui.widget.ActivityOverlayBackOwner
@@ -416,6 +418,27 @@ fun PlaylistScreen(
     var showHeaderCover by remember {
         mutableStateOf(AppPreferences.UI.playlistHeaderCoverVisible)
     }
+    // 歌单布局模式：false=现有横条列表，true=播放页同款大封面网格（大小屏均有效）
+    var useGridCardLayout by remember {
+        mutableStateOf(AppPreferences.UI.playlistGridCardLayout)
+    }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridColumnCount = remember(screenWidthDp, useTabletLayout) {
+        when {
+            !useTabletLayout || screenWidthDp < 600 -> 2
+            screenWidthDp < 900 -> 4
+            else -> 5
+        }
+    }
+    // 估算单张 1:1 封面网格卡片高度 + 外层上下间距，供虚拟列表精确排版不裁切
+    val gridRowHeightDp = remember(screenWidthDp, useTabletLayout, gridColumnCount) {
+        val sideRailWidth = if (useTabletLayout) 184f else 0f
+        val contentWidth = (screenWidthDp - sideRailWidth - 32f).coerceAtLeast(240f)
+        val totalGap = 10f * (gridColumnCount - 1)
+        val cardWidth = (contentWidth - totalGap) / gridColumnCount.toFloat()
+        // 卡片内边距 8dp*2 + 正方形封面 (cardWidth - 16dp) + 文字区 42dp + 外层 vertical 10dp
+        (cardWidth + 54f).dp
+    }
     val headerCoverVisibilityAlpha by animateFloatAsState(
         targetValue = if (showHeaderCover) 1f else 0f,
         animationSpec = tween(220),
@@ -504,6 +527,18 @@ fun PlaylistScreen(
                     AppPreferences.UI.playlistHeaderCoverVisible = next
                 },
             )
+            // 歌单布局切换按钮（现有横条布局 ↔ 播放页同款大封面网格布局）
+            PlaylistLayoutToggleButton(
+                isGridLayout = useGridCardLayout,
+                activeTint = colors.primary,
+                inactiveTint = colors.onSurface.copy(alpha = 0.82f),
+                activeBg = colors.onSurface.copy(alpha = 0.12f),
+                onToggle = {
+                    val next = !useGridCardLayout
+                    useGridCardLayout = next
+                    AppPreferences.UI.playlistGridCardLayout = next
+                },
+            )
             // 歌单多端云同步
             Box(
                 modifier = Modifier
@@ -575,6 +610,8 @@ fun PlaylistScreen(
         activeLocalCount,
         collapsedGroups,
         useTabletLayout,
+        useGridCardLayout,
+        gridColumnCount,
         showFavInCurrent,
         showDislikedInCurrent,
         currentLocalList,
@@ -594,7 +631,18 @@ fun PlaylistScreen(
                 add(PlaylistVirtualItem.LocalSectionHeader(activeLocalCount, isLocalCollapsed))
 
                 if (!isLocalCollapsed) {
-                    if (useTabletLayout) {
+                    if (useGridCardLayout) {
+                        val gridEntries = buildList<LocalGridCardEntry> {
+                            if (showFavInCurrent) add(LocalGridCardEntry.Favorites)
+                            if (showDislikedInCurrent) add(LocalGridCardEntry.Disliked)
+                            currentLocalList.forEach { pl ->
+                                add(LocalGridCardEntry.User(pl))
+                            }
+                        }
+                        gridEntries.chunked(gridColumnCount).forEach { chunk ->
+                            add(PlaylistVirtualItem.LocalGridRow(chunk))
+                        }
+                    } else if (useTabletLayout) {
                         if (showFavInCurrent && showDislikedInCurrent) {
                             add(PlaylistVirtualItem.AttitudeRow(showFav = true, showDisliked = true, isDualTablet = true))
                         } else {
@@ -649,7 +697,11 @@ fun PlaylistScreen(
                     )
 
                     if (!isPlatformCollapsed) {
-                        if (useTabletLayout) {
+                        if (useGridCardLayout) {
+                            favList.chunked(gridColumnCount).forEach { chunk ->
+                                add(PlaylistVirtualItem.OnlinePlaylistRow(platform, brandColor, chunk))
+                            }
+                        } else if (useTabletLayout) {
                             favList.chunked(2).forEach { chunk ->
                                 add(PlaylistVirtualItem.OnlinePlaylistRow(platform, brandColor, chunk))
                             }
@@ -668,7 +720,11 @@ fun PlaylistScreen(
                         val isPrivateCollapsed = collapsedGroups.contains("QQ_PRIVATE_RECOMMEND")
                         add(PlaylistVirtualItem.PrivateRecommendHeader(isRefreshing = isPrivateRefreshing, isCollapsed = isPrivateCollapsed))
                         if (!isPrivateCollapsed) {
-                            if (useTabletLayout) {
+                            if (useGridCardLayout) {
+                                privatePlaylists.chunked(gridColumnCount).forEach { chunk ->
+                                    add(PlaylistVirtualItem.PrivateRecommendRow(chunk))
+                                }
+                            } else if (useTabletLayout) {
                                 privatePlaylists.chunked(2).forEach { chunk ->
                                     add(PlaylistVirtualItem.PrivateRecommendRow(chunk))
                                 }
@@ -684,11 +740,19 @@ fun PlaylistScreen(
         }
     }
 
-    val playlistVirtualSongs = remember(virtualRows) {
+    val playlistVirtualSongs = remember(virtualRows, useGridCardLayout) {
+        val layoutOffset = if (useGridCardLayout) 90000000L else 0L
         virtualRows.mapIndexed { index, item ->
-            val identity = when (item) {
+            val identity = layoutOffset + when (item) {
                 is PlaylistVirtualItem.LocalSectionHeader -> 1000000L + item.count * 31L + if (item.isCollapsed) 1L else 0L
                 is PlaylistVirtualItem.AttitudeRow -> 2000000L + if (item.showFav) 10L else 0L + if (item.showDisliked) 1L else 0L
+                is PlaylistVirtualItem.LocalGridRow -> 2500000L + item.entries.fold(17L) { acc, entry ->
+                    acc * 31L + when (entry) {
+                        LocalGridCardEntry.Favorites -> 101
+                        LocalGridCardEntry.Disliked -> 202
+                        is LocalGridCardEntry.User -> entry.playlist.id.hashCode()
+                    }
+                }
                 is PlaylistVirtualItem.LocalPlaylistRow -> 3000000L + item.playlists.fold(17L) { acc, pl -> acc * 31L + pl.id.hashCode() }
                 is PlaylistVirtualItem.OnlineSectionHeader -> 4000000L + item.platform.name.hashCode() * 31L + if (item.isCollapsed) 1L else 0L
                 is PlaylistVirtualItem.OnlinePlaylistRow -> 5000000L + item.entities.fold(17L) { acc, e -> acc * 31L + e.remoteId.hashCode() }
@@ -717,6 +781,10 @@ fun PlaylistScreen(
         dislikedKeys,
         disFirstCover,
         isPrivateRefreshing,
+        useTabletLayout,
+        useGridCardLayout,
+        gridColumnCount,
+        gridRowHeightDp,
     ) {
         VirtualListCustomProvider(
             itemHeight = { song, index ->
@@ -725,10 +793,17 @@ fun PlaylistScreen(
                     is PlaylistVirtualItem.LocalSectionHeader,
                     is PlaylistVirtualItem.OnlineSectionHeader,
                     is PlaylistVirtualItem.PrivateRecommendHeader -> 50.dp
+                    is PlaylistVirtualItem.LocalGridRow -> gridRowHeightDp
                     is PlaylistVirtualItem.AttitudeRow,
                     is PlaylistVirtualItem.LocalPlaylistRow,
                     is PlaylistVirtualItem.OnlinePlaylistRow,
-                    is PlaylistVirtualItem.PrivateRecommendRow -> 88.dp
+                    is PlaylistVirtualItem.PrivateRecommendRow -> if (useGridCardLayout) {
+                        gridRowHeightDp
+                    } else if (useTabletLayout) {
+                        112.dp
+                    } else {
+                        88.dp
+                    }
                     null -> null
                 }
             },
@@ -739,7 +814,10 @@ fun PlaylistScreen(
                 Box(
                     modifier = modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 5.dp)
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (useTabletLayout) 6.dp else 5.dp,
+                        )
                 ) {
                     when (item) {
                         is PlaylistVirtualItem.LocalSectionHeader -> {
@@ -757,7 +835,7 @@ fun PlaylistScreen(
                             if (item.isDualTablet) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     FavoritePlaylistItemCard(
                                         title = favTitle,
@@ -768,6 +846,7 @@ fun PlaylistScreen(
                                             val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_FAVORITES_PLAYLIST_ID, dislikedKeys)
                                             if (pl != null) onPlayLocalPlaylist(pl)
                                         },
+                                        isLargeScreen = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                     DislikedPlaylistItemCard(
@@ -779,6 +858,7 @@ fun PlaylistScreen(
                                             val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_DISLIKED_PLAYLIST_ID, dislikedKeys)
                                             if (pl != null) onPlayLocalPlaylist(pl)
                                         },
+                                        isLargeScreen = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -792,6 +872,7 @@ fun PlaylistScreen(
                                         val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_FAVORITES_PLAYLIST_ID, dislikedKeys)
                                         if (pl != null) onPlayLocalPlaylist(pl)
                                     },
+                                    isLargeScreen = useTabletLayout,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             } else if (item.showDisliked) {
@@ -804,15 +885,109 @@ fun PlaylistScreen(
                                         val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_DISLIKED_PLAYLIST_ID, dislikedKeys)
                                         if (pl != null) onPlayLocalPlaylist(pl)
                                     },
+                                    isLargeScreen = useTabletLayout,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+                        }
+                        is PlaylistVirtualItem.LocalGridRow -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                item.entries.forEach { entry ->
+                                    when (entry) {
+                                        LocalGridCardEntry.Favorites -> {
+                                            PlaylistPlayerStyleGridCard(
+                                                title = favTitle,
+                                                subtitle = stringResource(R.string.playlist_song_count, favoriteKeyCount),
+                                                coverKey = favFirstCover,
+                                                topTagText = null,
+                                                accentColor = Color(0xFFFF3366),
+                                                onClick = { onPlaylistClick(ATTITUDE_FAVORITES_PLAYLIST_ID, favTitle) },
+                                                onAddToQueue = if (favoriteKeyCount > 0) {
+                                                    {
+                                                        val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_FAVORITES_PLAYLIST_ID, dislikedKeys)
+                                                        if (pl != null) onPlayLocalPlaylist(pl)
+                                                    }
+                                                } else null,
+                                                onPlayAll = if (favoriteKeyCount > 0) {
+                                                    {
+                                                        val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_FAVORITES_PLAYLIST_ID, dislikedKeys)
+                                                        if (pl != null) onPlayLocalPlaylist(pl)
+                                                    }
+                                                } else null,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        LocalGridCardEntry.Disliked -> {
+                                            PlaylistPlayerStyleGridCard(
+                                                title = disTitle,
+                                                subtitle = stringResource(R.string.playlist_song_count, dislikedKeys.size),
+                                                coverKey = disFirstCover,
+                                                topTagText = null,
+                                                accentColor = Color(0xFFE57373),
+                                                onClick = { onPlaylistClick(ATTITUDE_DISLIKED_PLAYLIST_ID, disTitle) },
+                                                onAddToQueue = if (dislikedKeys.isNotEmpty()) {
+                                                    {
+                                                        val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_DISLIKED_PLAYLIST_ID, dislikedKeys)
+                                                        if (pl != null) onPlayLocalPlaylist(pl)
+                                                    }
+                                                } else null,
+                                                onPlayAll = if (dislikedKeys.isNotEmpty()) {
+                                                    {
+                                                        val pl = attitudePlaylistView(context, playlistStore, allLibrarySongs, ATTITUDE_DISLIKED_PLAYLIST_ID, dislikedKeys)
+                                                        if (pl != null) onPlayLocalPlaylist(pl)
+                                                    }
+                                                } else null,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        is LocalGridCardEntry.User -> {
+                                            val pl = entry.playlist
+                                            val firstCover = remember(pl.coverUrl, pl.songs.firstOrNull(), songCoverMap) {
+                                                pl.coverUrl?.takeIf { it.isNotBlank() }
+                                                    ?: pl.songs.firstOrNull()?.let { first ->
+                                                        songCoverMap[first.id]?.takeIf { it.isNotBlank() }
+                                                            ?: first.albumArtPath.takeIf { it.isNotBlank() }
+                                                    }
+                                            }
+                                            val sourceCounts = playlistSourceCountsMap[pl.id]
+                                            val totalCount = sourceCounts?.totalCount ?: pl.songs.size
+                                            val onlineCount = sourceCounts?.onlineCount ?: pl.songs.count { isOnlineSongKey(it.path) }
+                                            val localCount = sourceCounts?.localCount ?: (totalCount - onlineCount).coerceAtLeast(0)
+                                            val isHybrid = sourceCounts?.isHybrid ?: (onlineCount > 0 && localCount > 0)
+                                            val isPureOnline = sourceCounts?.isPureOnline ?: (onlineCount > 0 && onlineCount == totalCount)
+                                            val topTag = when {
+                                                isHybrid -> "混合"
+                                                isPureOnline -> "网络"
+                                                else -> null
+                                            }
+                                            PlaylistPlayerStyleGridCard(
+                                                title = pl.name,
+                                                subtitle = stringResource(R.string.playlist_song_count, totalCount),
+                                                coverKey = firstCover,
+                                                topTagText = topTag,
+                                                accentColor = colors.primary,
+                                                onClick = { onPlaylistClick(pl.id, pl.name) },
+                                                onLongClick = { groupChrome.playlistActionsTarget = pl },
+                                                onAddToQueue = if (totalCount > 0) { { onPlayLocalPlaylist(pl) } } else null,
+                                                onPlayAll = if (totalCount > 0) { { onPlayLocalPlaylist(pl) } } else null,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat((gridColumnCount - item.entries.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                         is PlaylistVirtualItem.LocalPlaylistRow -> {
                             if (useTabletLayout) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     val p1 = item.playlists[0]
                                     val g1 = playlistGroupMap[p1.id] ?: DEFAULT_PLAYLIST_GROUP
@@ -824,6 +999,7 @@ fun PlaylistScreen(
                                         onClick = { onPlaylistClick(p1.id, p1.name) },
                                         onPlay = { onPlayLocalPlaylist(p1) },
                                         onShowActions = { groupChrome.playlistActionsTarget = p1 },
+                                        isLargeScreen = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (item.playlists.size > 1) {
@@ -837,6 +1013,7 @@ fun PlaylistScreen(
                                             onClick = { onPlaylistClick(p2.id, p2.name) },
                                             onPlay = { onPlayLocalPlaylist(p2) },
                                             onShowActions = { groupChrome.playlistActionsTarget = p2 },
+                                            isLargeScreen = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -916,10 +1093,48 @@ fun PlaylistScreen(
                                     }
                                 }
                             }
-                            if (useTabletLayout) {
+                            if (useGridCardLayout) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    item.entities.forEach { op ->
+                                        val platformName = when (op.platform.uppercase()) {
+                                            "NETEASE" -> "网易云"
+                                            "QQ" -> "QQ音乐"
+                                            "KUGOU" -> "酷狗"
+                                            "KUWO" -> "酷我"
+                                            "MIGU" -> "咪咕"
+                                            else -> op.platform
+                                        }
+                                        val subtitle = buildString {
+                                            append(platformName)
+                                            if (op.trackCount > 0) {
+                                                append(" · ")
+                                                append(stringResource(R.string.playlist_song_count, op.trackCount))
+                                            }
+                                        }
+                                        PlaylistPlayerStyleGridCard(
+                                            title = op.title,
+                                            subtitle = subtitle,
+                                            coverKey = op.coverUrl,
+                                            topTagText = null,
+                                            accentColor = item.brandColor,
+                                            onClick = { onOnlinePlaylistClick(item.platform, op.remoteId) },
+                                            onLongClick = { groupChrome.onlinePlaylistActionsTarget = op },
+                                            onAddToQueue = { addOnlineToQueue(op) },
+                                            onPlayAll = { onPlayOnlinePlaylist(op) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    repeat((gridColumnCount - item.entities.size).coerceAtLeast(0)) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            } else if (useTabletLayout) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     val op1 = item.entities[0]
                                     OnlinePlaylistItemCard(
@@ -929,6 +1144,7 @@ fun PlaylistScreen(
                                         onAddToQueue = { addOnlineToQueue(op1) },
                                         onPlay = { onPlayOnlinePlaylist(op1) },
                                         onShowActions = { groupChrome.onlinePlaylistActionsTarget = op1 },
+                                        isLargeScreen = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (item.entities.size > 1) {
@@ -940,6 +1156,7 @@ fun PlaylistScreen(
                                             onAddToQueue = { addOnlineToQueue(op2) },
                                             onPlay = { onPlayOnlinePlaylist(op2) },
                                             onShowActions = { groupChrome.onlinePlaylistActionsTarget = op2 },
+                                            isLargeScreen = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -1039,10 +1256,37 @@ fun PlaylistScreen(
                                     }
                                 }
                             }
-                            if (useTabletLayout) {
+                            if (useGridCardLayout) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    item.playlists.forEach { pl ->
+                                        val subtitle = if (pl.trackCount > 0) {
+                                            stringResource(R.string.playlist_song_count, pl.trackCount)
+                                        } else {
+                                            stringResource(R.string.playlist_private_recommend_badge)
+                                        }
+                                        PlaylistPlayerStyleGridCard(
+                                            title = pl.title,
+                                            subtitle = subtitle,
+                                            coverKey = pl.coverUrl,
+                                            topTagText = stringResource(R.string.playlist_private_recommend_badge),
+                                            accentColor = Color(0xFF1ECF96),
+                                            onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl.id) },
+                                            onAddToQueue = { addPrivateToQueue(pl) },
+                                            onPlayAll = { playPrivate(pl) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    repeat((gridColumnCount - item.playlists.size).coerceAtLeast(0)) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            } else if (useTabletLayout) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     val pl1 = item.playlists[0]
                                     PrivateRecommendPlaylistItemCard(
@@ -1050,6 +1294,7 @@ fun PlaylistScreen(
                                         onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl1.id) },
                                         onAddToQueue = { addPrivateToQueue(pl1) },
                                         onPlay = { playPrivate(pl1) },
+                                        isLargeScreen = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (item.playlists.size > 1) {
@@ -1059,6 +1304,7 @@ fun PlaylistScreen(
                                             onClick = { onOnlinePlaylistClick(OnlinePlatform.QQ, pl2.id) },
                                             onAddToQueue = { addPrivateToQueue(pl2) },
                                             onPlay = { playPrivate(pl2) },
+                                            isLargeScreen = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -1948,23 +2194,31 @@ private fun FavoritePlaylistItemCard(
     coverKey: String? = null,
     onClick: () -> Unit,
     onPlayAll: () -> Unit,
+    isLargeScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = themeColors()
+    val cardCorner = if (isLargeScreen) 18.dp else 16.dp
+    val coverSize = if (isLargeScreen) 76.dp else 54.dp
+    val coverCorner = if (isLargeScreen) 12.dp else 10.dp
+    val coverDecodePx = if (isLargeScreen) 240 else 160
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(colors.onSurface.copy(alpha = 0.055f))
-            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(cardCorner))
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(
+                horizontal = if (isLargeScreen) 14.dp else 12.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(coverSize)
+                .clip(RoundedCornerShape(coverCorner))
                 .background(Color(0xFFFF3366).copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
@@ -1974,8 +2228,8 @@ private fun FavoritePlaylistItemCard(
                     contentDescription = title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    targetWidth = 160,
-                    targetHeight = 160,
+                    targetWidth = coverDecodePx,
+                    targetHeight = coverDecodePx,
                 )
                 Box(
                     modifier = Modifier
@@ -2008,23 +2262,23 @@ private fun FavoritePlaylistItemCard(
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (isLargeScreen) 16.dp else 14.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                fontSize = 15.sp,
+                fontSize = if (isLargeScreen) 16.sp else 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFontFamily()
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(if (isLargeScreen) 6.dp else 3.dp))
             Text(
                 text = stringResource(R.string.playlist_song_count, songCount),
                 color = colors.onSurface.copy(alpha = 0.6f),
-                fontSize = 12.sp,
+                fontSize = if (isLargeScreen) 12.5.sp else 12.sp,
                 fontFamily = appFontFamily()
             )
         }
@@ -2055,23 +2309,31 @@ private fun DislikedPlaylistItemCard(
     coverKey: String? = null,
     onClick: () -> Unit,
     onPlayAll: () -> Unit,
+    isLargeScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = themeColors()
+    val cardCorner = if (isLargeScreen) 18.dp else 16.dp
+    val coverSize = if (isLargeScreen) 76.dp else 54.dp
+    val coverCorner = if (isLargeScreen) 12.dp else 10.dp
+    val coverDecodePx = if (isLargeScreen) 240 else 160
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(colors.onSurface.copy(alpha = 0.055f))
-            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(cardCorner))
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(
+                horizontal = if (isLargeScreen) 14.dp else 12.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(coverSize)
+                .clip(RoundedCornerShape(coverCorner))
                 .background(Color(0xFFE57373).copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
@@ -2081,8 +2343,8 @@ private fun DislikedPlaylistItemCard(
                     contentDescription = title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    targetWidth = 160,
-                    targetHeight = 160,
+                    targetWidth = coverDecodePx,
+                    targetHeight = coverDecodePx,
                 )
                 Box(
                     modifier = Modifier
@@ -2115,23 +2377,23 @@ private fun DislikedPlaylistItemCard(
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (isLargeScreen) 16.dp else 14.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                fontSize = 15.sp,
+                fontSize = if (isLargeScreen) 16.sp else 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFontFamily()
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(if (isLargeScreen) 6.dp else 3.dp))
             Text(
                 text = stringResource(R.string.playlist_song_count, songCount),
                 color = colors.onSurface.copy(alpha = 0.6f),
-                fontSize = 12.sp,
+                fontSize = if (isLargeScreen) 12.5.sp else 12.sp,
                 fontFamily = appFontFamily()
             )
         }
@@ -2165,9 +2427,14 @@ private fun LocalPlaylistItemCard(
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onShowActions: () -> Unit,
+    isLargeScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = themeColors()
+    val cardCorner = if (isLargeScreen) 18.dp else 16.dp
+    val coverSize = if (isLargeScreen) 76.dp else 54.dp
+    val coverCorner = if (isLargeScreen) 12.dp else 10.dp
+    val coverDecodePx = if (isLargeScreen) 240 else 160
 
     val firstCover = remember(playlist.coverUrl, playlist.songs.firstOrNull(), songCoverMap) {
         val customCover = playlist.coverUrl?.takeIf { it.isNotBlank() }
@@ -2190,21 +2457,24 @@ private fun LocalPlaylistItemCard(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(colors.onSurface.copy(alpha = 0.055f))
-            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(cardCorner))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onShowActions
             )
-            .padding(12.dp),
+            .padding(
+                horizontal = if (isLargeScreen) 14.dp else 12.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 封面
         Box(
             modifier = Modifier
-                .size(54.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(coverSize)
+                .clip(RoundedCornerShape(coverCorner))
                 .background(colors.surface.copy(alpha = 0.5f)),
             contentAlignment = Alignment.Center
         ) {
@@ -2214,8 +2484,8 @@ private fun LocalPlaylistItemCard(
                     contentDescription = playlist.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    targetWidth = 160,
-                    targetHeight = 160,
+                    targetWidth = coverDecodePx,
+                    targetHeight = coverDecodePx,
                 )
             } else {
                 Box(
@@ -2228,13 +2498,13 @@ private fun LocalPlaylistItemCard(
                         painter = painterResource(R.drawable.ic_play_list_fill),
                         contentDescription = null,
                         tint = colors.primary,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(if (isLargeScreen) 34.dp else 28.dp)
                     )
                 }
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (isLargeScreen) 16.dp else 14.dp))
 
         // 文字
         Column(modifier = Modifier.weight(1f)) {
@@ -2242,12 +2512,12 @@ private fun LocalPlaylistItemCard(
                 text = playlist.name,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                fontSize = 15.sp,
+                fontSize = if (isLargeScreen) 16.sp else 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFontFamily()
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(if (isLargeScreen) 6.dp else 3.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2345,27 +2615,35 @@ private fun OnlinePlaylistItemCard(
     onAddToQueue: () -> Unit,
     onPlay: () -> Unit,
     onShowActions: () -> Unit,
+    isLargeScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = themeColors()
+    val cardCorner = if (isLargeScreen) 18.dp else 16.dp
+    val coverSize = if (isLargeScreen) 76.dp else 60.dp
+    val coverCorner = if (isLargeScreen) 12.dp else 10.dp
+    val coverDecodePx = if (isLargeScreen) 240 else 180
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(colors.onSurface.copy(alpha = 0.055f))
-            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(cardCorner))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onShowActions
             )
-            .padding(12.dp),
+            .padding(
+                horizontal = if (isLargeScreen) 14.dp else 12.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 封面
         Box(
             modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(coverSize)
+                .clip(RoundedCornerShape(coverCorner))
                 .background(colors.surface.copy(alpha = 0.5f)),
             contentAlignment = Alignment.Center
         ) {
@@ -2376,20 +2654,20 @@ private fun OnlinePlaylistItemCard(
                     contentDescription = entity.title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    targetWidth = 180,
-                    targetHeight = 180,
+                    targetWidth = coverDecodePx,
+                    targetHeight = coverDecodePx,
                 )
             } else {
                 Icon(
                     painter = painterResource(R.drawable.ic_music_2_fill),
                     contentDescription = null,
                     tint = brandColor.copy(alpha = 0.6f),
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(if (isLargeScreen) 34.dp else 28.dp)
                 )
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (isLargeScreen) 16.dp else 14.dp))
 
         // 文字
         Column(modifier = Modifier.weight(1f)) {
@@ -2397,12 +2675,12 @@ private fun OnlinePlaylistItemCard(
                 text = entity.title,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                fontSize = 14.5.sp,
+                fontSize = if (isLargeScreen) 16.sp else 14.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFontFamily()
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(if (isLargeScreen) 6.dp else 4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2625,25 +2903,33 @@ private fun PrivateRecommendPlaylistItemCard(
     onClick: () -> Unit,
     onAddToQueue: () -> Unit,
     onPlay: () -> Unit,
+    isLargeScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = themeColors()
     val brandColor = Color(0xFF1ECF96) // QQ绿
+    val cardCorner = if (isLargeScreen) 18.dp else 16.dp
+    val coverSize = if (isLargeScreen) 76.dp else 60.dp
+    val coverCorner = if (isLargeScreen) 12.dp else 10.dp
+    val coverDecodePx = if (isLargeScreen) 240 else 180
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(colors.onSurface.copy(alpha = 0.055f))
-            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(cardCorner))
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(
+                horizontal = if (isLargeScreen) 14.dp else 12.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 封面
         Box(
             modifier = Modifier
-                .size(60.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(coverSize)
+                .clip(RoundedCornerShape(coverCorner))
                 .background(colors.surface.copy(alpha = 0.5f)),
             contentAlignment = Alignment.Center
         ) {
@@ -2653,20 +2939,20 @@ private fun PrivateRecommendPlaylistItemCard(
                     contentDescription = playlist.title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    targetWidth = 180,
-                    targetHeight = 180,
+                    targetWidth = coverDecodePx,
+                    targetHeight = coverDecodePx,
                 )
             } else {
                 Icon(
                     painter = painterResource(R.drawable.ic_music_2_fill),
                     contentDescription = null,
                     tint = brandColor.copy(alpha = 0.6f),
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(if (isLargeScreen) 34.dp else 28.dp)
                 )
             }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (isLargeScreen) 16.dp else 14.dp))
 
         // 标题与副标题
         Column(modifier = Modifier.weight(1f)) {
@@ -2674,12 +2960,12 @@ private fun PrivateRecommendPlaylistItemCard(
                 text = playlist.title,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                fontSize = 14.5.sp,
+                fontSize = if (isLargeScreen) 16.sp else 14.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontFamily = appFontFamily()
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(if (isLargeScreen) 6.dp else 4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2955,6 +3241,12 @@ private fun PlaylistConfirmDialog(
 
 private const val PLAYLIST_VIRTUAL_ITEM_PREFIX = "raws_playlist_virtual:"
 
+private sealed interface LocalGridCardEntry {
+    data object Favorites : LocalGridCardEntry
+    data object Disliked : LocalGridCardEntry
+    data class User(val playlist: UserPlaylist) : LocalGridCardEntry
+}
+
 private sealed interface PlaylistVirtualItem {
     data class LocalSectionHeader(
         val count: Int,
@@ -2965,6 +3257,10 @@ private sealed interface PlaylistVirtualItem {
         val showFav: Boolean,
         val showDisliked: Boolean,
         val isDualTablet: Boolean,
+    ) : PlaylistVirtualItem
+
+    data class LocalGridRow(
+        val entries: List<LocalGridCardEntry>,
     ) : PlaylistVirtualItem
 
     data class LocalPlaylistRow(
@@ -3049,6 +3345,212 @@ internal fun PlaylistHeaderCoverToggleButton(
                     end = androidx.compose.ui.geometry.Offset(size.width * 0.82f, size.height * 0.82f),
                     strokeWidth = stroke,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 播放页同款大封面液态玻璃网格歌单卡片（大小屏通用，支持点击进入、长按更多与右下角悬浮播放/入队按钮）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlaylistPlayerStyleGridCard(
+    title: String,
+    subtitle: String,
+    coverKey: String?,
+    topTagText: String?,
+    accentColor: Color,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onPlayAll: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = themeColors()
+    val fontFamily = appFontFamily()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.6.dp, colors.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.onSurface.copy(alpha = 0.07f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_play_list_fill),
+                contentDescription = null,
+                tint = accentColor.copy(alpha = 0.55f),
+                modifier = Modifier.size(32.dp),
+            )
+            if (!coverKey.isNullOrBlank()) {
+                BitmapImage(
+                    key = coverKey,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    targetWidth = 320,
+                    targetHeight = 320,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (!topTagText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = topTagText,
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = fontFamily,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (onPlayAll != null || onAddToQueue != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onAddToQueue != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                                .clickable(onClick = onAddToQueue),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_play_list_add_fill),
+                                contentDescription = stringResource(R.string.playlist_action_add_to_queue),
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    if (onPlayAll != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                .clickable(onClick = onPlayAll),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_play),
+                                contentDescription = title,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = title,
+            color = colors.onSurface,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = fontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = colors.onSurface.copy(alpha = 0.62f),
+                fontSize = 11.sp,
+                fontFamily = fontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * 歌单页顶栏布局切换按钮：网格模式高亮显示 2×2 方格图标，列表模式显示横条图标。
+ */
+@Composable
+private fun PlaylistLayoutToggleButton(
+    isGridLayout: Boolean,
+    activeTint: Color,
+    inactiveTint: Color,
+    activeBg: Color,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (isGridLayout) activeTint else inactiveTint
+    val cd = stringResource(
+        if (isGridLayout) R.string.playlist_layout_switch_list else R.string.playlist_layout_switch_grid,
+    )
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (isGridLayout) activeBg else Color.Transparent)
+            .clickable(onClickLabel = cd, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val stroke = 1.4.dp.toPx()
+            val gap = 2.dp.toPx()
+            if (isGridLayout) {
+                val cell = (size.minDimension - gap) / 2f
+                val corner = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                for (row in 0..1) {
+                    for (col in 0..1) {
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = androidx.compose.ui.geometry.Offset(
+                                x = col * (cell + gap),
+                                y = row * (cell + gap),
+                            ),
+                            size = androidx.compose.ui.geometry.Size(cell, cell),
+                            cornerRadius = corner,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                        )
+                    }
+                }
+            } else {
+                val rowHeight = 2.4.dp.toPx()
+                val step = (size.height - rowHeight * 3f) / 2f
+                val corner = androidx.compose.ui.geometry.CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                for (row in 0..2) {
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = androidx.compose.ui.geometry.Offset(0f, row * (rowHeight + step)),
+                        size = androidx.compose.ui.geometry.Size(size.width, rowHeight),
+                        cornerRadius = corner,
+                    )
+                }
             }
         }
     }

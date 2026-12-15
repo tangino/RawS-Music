@@ -1189,6 +1189,26 @@ object AppPreferences {
             get() = kv.decodeBool("ui_playlist_header_cover_visible", true)
             set(value) { kv.encode("ui_playlist_header_cover_visible", value) }
 
+        /** 歌单页是否使用播放页同款大封面网格布局（默认 false，保留现有横条列表布局）。 */
+        var playlistGridCardLayout: Boolean
+            get() = kv.decodeBool("ui_playlist_grid_card_layout", false)
+            set(value) { kv.encode("ui_playlist_grid_card_layout", value) }
+
+        /** 大屏常驻侧栏被用户隐藏的菜单项 tag 集合（逗号分隔，空字符串表示全部显示）。 */
+        var persistentLibraryRailHiddenTags: Set<String>
+            get() = kv.decodeString("ui_persistent_library_rail_hidden_tags", "")
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
+            set(value) {
+                kv.encode(
+                    "ui_persistent_library_rail_hidden_tags",
+                    value.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
+                )
+            }
+
         /** 普通播放页专辑图切换动画：0=透视切换，1=内倾轮播，2=平移。 */
         var playerArtworkAnimationStyle: Int
             get() = kv.decodeInt("ui_player_artwork_animation_style", 0).coerceIn(0, 2)
@@ -1943,6 +1963,11 @@ object AppPreferences {
         var bandCount: Int
             get() = kv.decodeInt("peq_band_count", 10).coerceIn(10, 40)
             set(value) { kv.encode("peq_band_count", value.coerceIn(10, 40)) }
+
+        /** 用户保存的参量均衡器预设列表 JSON */
+        var userPresetsJson: String
+            get() = kv.decodeString("peq_user_presets_json", "") ?: ""
+            set(value) { kv.encode("peq_user_presets_json", value) }
     }
 
     object GraphicEQ {
@@ -1972,6 +1997,11 @@ object AppPreferences {
                 }.getOrDefault(emptyList())
             }
             set(value) { kv.encode("graphic_eq_gains", gson.toJson(value)) }
+
+        /** 用户保存的图形均衡器预设列表 JSON */
+        var userPresetsJson: String
+            get() = kv.decodeString("graphic_eq_user_presets_json", "") ?: ""
+            set(value) { kv.encode("graphic_eq_user_presets_json", value) }
     }
 
     object ExperimentalGain {
@@ -2109,9 +2139,9 @@ object AppPreferences {
             get() = kv.decodeFloat("bass_boost_gain", 0f)
             set(value) { kv.encode("bass_boost_gain", value.coerceIn(-12f, 12f)) }
 
-        /** 转折频率 (Hz)，范围 50 ~ 500 */
+        /** 转折频率 (Hz)，范围 50 ~ 500（默认 75Hz，避免低架裙边抬高 200~350Hz 浑浊区） */
         var frequency: Float
-            get() = kv.decodeFloat("bass_boost_freq", 100f)
+            get() = kv.decodeFloat("bass_boost_freq", 75f)
             set(value) { kv.encode("bass_boost_freq", value.coerceIn(50f, 500f)) }
     }
 

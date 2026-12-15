@@ -7,10 +7,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,16 +38,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
+import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.BottomBarMaterial
 import com.rawsmusic.module.data.prefs.PersonalizationPreferences
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
+import com.rawsmusic.core.ui.R
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.core.ui.widget.virtuallist.LocalReferenceLibraryBodyRender
 import com.rawsmusic.core.ui.widget.virtuallist.LocalReferenceLibraryProviderIdentity
@@ -62,7 +78,9 @@ import com.rawsmusic.core.ui.widget.virtuallist.VirtualListPersistentRuntime
 import com.rawsmusic.core.ui.systemui.rawStableStatusBarTopPadding
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** True only for the retained provider/layout population inside the single library owner. */
@@ -172,6 +190,7 @@ private fun NavScene.persistentLibraryRailRoot(): NavScene = when (this) {
     else -> this
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PersistentLibraryRail(
     selectedScene: NavScene,
@@ -183,54 +202,226 @@ internal fun PersistentLibraryRail(
     val railShape = RoundedCornerShape(28.dp)
     val bottomBarMaterial by PersonalizationPreferences.bottomBarMaterial.collectAsState()
     val isGlass = bottomBarMaterial == BottomBarMaterial.LIQUID_GLASS || bottomBarMaterial == BottomBarMaterial.ACRYLIC
+    var hiddenTags by remember { mutableStateOf(AppPreferences.UI.persistentLibraryRailHiddenTags) }
+    var showEditDialog by remember { mutableStateOf(false) }
+
+    val visibleScenes = remember(hiddenTags) {
+        PersistentLibraryRailScenes.filter { scene ->
+            scene == NavScene.HOME || scene.tag !in hiddenTags
+        }
+    }
 
     Column(
         modifier = modifier
             .sidebarGlassModifier(shape = railShape)
             .fillMaxHeight()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 14.dp),
     ) {
-        PersistentLibraryRailScenes.forEach { scene ->
-            val selected = scene == selectedRoot
-            val itemShape = RoundedCornerShape(18.dp)
-            val selectedBgColor = if (isGlass) {
-                colors.primary.copy(alpha = 0.20f)
-            } else {
-                colors.primary.copy(alpha = 0.14f)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            visibleScenes.forEach { scene ->
+                val selected = scene == selectedRoot
+                val itemShape = RoundedCornerShape(18.dp)
+                val selectedBgColor = if (isGlass) {
+                    colors.primary.copy(alpha = 0.20f)
+                } else {
+                    colors.primary.copy(alpha = 0.14f)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(itemShape)
+                        .then(
+                            if (selected && isGlass) {
+                                Modifier.border(0.5.dp, colors.primary.copy(alpha = 0.35f), itemShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .background(
+                            color = if (selected) selectedBgColor else Color.Transparent,
+                            shape = itemShape,
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (selectedScene != scene) onNavigate(scene)
+                            },
+                            onLongClick = { showEditDialog = true },
+                        )
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BottomNavigationEntryIcon(
+                        scene = scene,
+                        tint = if (selected) colors.primary else colors.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = scene.bottomNavigationLabel(),
+                        color = if (selected) colors.primary else colors.onSurface,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
             }
-            Row(
+        }
+
+        // 底部极简编辑入口：允许用户自由增删侧栏菜单项
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(colors.onSurface.copy(alpha = 0.10f)),
+        )
+        Spacer(Modifier.height(8.dp))
+        val editShape = RoundedCornerShape(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(editShape)
+                .background(colors.onSurface.copy(alpha = 0.06f))
+                .clickable { showEditDialog = true }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            val editTint = colors.onSurface.copy(alpha = 0.72f)
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = 1.5.dp.toPx()
+                // 极简滑块调节图标
+                val y1 = size.height * 0.30f
+                val y2 = size.height * 0.70f
+                drawLine(editTint, Offset(0f, y1), Offset(size.width, y1), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(editTint, Offset(0f, y2), Offset(size.width, y2), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawCircle(editTint, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.32f, y1))
+                drawCircle(editTint, radius = 2.4.dp.toPx(), center = Offset(size.width * 0.68f, y2))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.side_rail_edit_button),
+                color = editTint,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+
+    if (showEditDialog) {
+        PersistentLibraryRailEditDialog(
+            hiddenTags = hiddenTags,
+            onToggleScene = { scene, visible ->
+                if (scene == NavScene.HOME) return@PersistentLibraryRailEditDialog
+                val next = if (visible) hiddenTags - scene.tag else hiddenTags + scene.tag
+                hiddenTags = next
+                AppPreferences.UI.persistentLibraryRailHiddenTags = next
+            },
+            onReset = {
+                hiddenTags = emptySet()
+                AppPreferences.UI.persistentLibraryRailHiddenTags = emptySet()
+            },
+            onDismiss = { showEditDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun PersistentLibraryRailEditDialog(
+    hiddenTags: Set<String>,
+    onToggleScene: (NavScene, Boolean) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val dialogShape = RoundedCornerShape(22.dp)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 420.dp)
+                .clip(dialogShape)
+                .background(colors.surface)
+                .border(0.6.dp, colors.outline.copy(alpha = 0.22f), dialogShape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.side_rail_edit_dialog_title),
+                color = colors.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.side_rail_edit_dialog_hint),
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .then(
-                        if (selected && isGlass) {
-                            Modifier.border(0.5.dp, colors.primary.copy(alpha = 0.35f), itemShape)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .background(
-                        color = if (selected) selectedBgColor else Color.Transparent,
-                        shape = itemShape,
-                    )
-                    .clickable(enabled = selectedScene != scene) { onNavigate(scene) }
-                    .padding(horizontal = 14.dp),
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                PersistentLibraryRailScenes.forEach { scene ->
+                    val isHome = scene == NavScene.HOME
+                    val checked = isHome || scene.tag !in hiddenTags
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isHome) { onToggleScene(scene, !checked) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BottomNavigationEntryIcon(
+                            scene = scene,
+                            tint = if (checked) colors.primary else colors.onSurface.copy(alpha = 0.45f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = scene.bottomNavigationLabel(),
+                            color = if (checked) colors.onSurface else colors.onSurface.copy(alpha = 0.50f),
+                            fontSize = 14.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        Switch(
+                            checked = checked,
+                            enabled = !isHome,
+                            onCheckedChange = { onToggleScene(scene, it) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BottomNavigationEntryIcon(
-                    scene = scene,
-                    tint = if (selected) colors.primary else colors.onSurface,
-                    modifier = Modifier.size(22.dp),
+                TextButton(
+                    text = stringResource(R.string.side_rail_edit_reset),
+                    onClick = onReset,
                 )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = scene.bottomNavigationLabel(),
-                    color = if (selected) colors.primary else colors.onSurface,
-                    maxLines = 1,
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    text = stringResource(R.string.side_rail_edit_done),
+                    onClick = onDismiss,
                 )
             }
-            Spacer(Modifier.height(4.dp))
         }
     }
 }

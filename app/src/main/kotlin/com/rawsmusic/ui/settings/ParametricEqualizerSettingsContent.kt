@@ -135,12 +135,15 @@ internal fun ParametricEqualizerSettingsContent(
     val preamp by controller.preamp.collectAsState()
     val autoHeadroomReduction by controller.autoHeadroomReduction.collectAsState()
     val frequencyResponse by controller.frequencyResponse.collectAsState()
+    val userPresets by controller.userPresets.collectAsState()
 
     val cacheManager = remember(context) { AutoEqCacheManager(context.applicationContext) }
     var cachedPresets by remember { mutableStateOf(cacheManager.loadAll()) }
     var showAutoEqDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showSaveUserPresetDialog by remember { mutableStateOf(false) }
+    var showManageUserPresetsDialog by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<ParsedPeqImport?>(null) }
     var showBandChoice by remember { mutableStateOf(false) }
 
@@ -270,6 +273,40 @@ internal fun ParametricEqualizerSettingsContent(
                     entries = buildList {
                         add(
                             PeqDropdownEntry(
+                                key = "save_user_preset",
+                                title = context.getString(R.string.settings_eq_save_user_preset),
+                                summary = context.getString(R.string.settings_eq_save_user_preset_summary),
+                                onClick = { showSaveUserPresetDialog = true }
+                            )
+                        )
+                        if (userPresets.isNotEmpty()) {
+                            add(
+                                PeqDropdownEntry(
+                                    key = "manage_user_presets",
+                                    title = context.getString(R.string.settings_eq_manage_user_presets),
+                                    summary = context.getString(R.string.settings_eq_manage_user_presets_summary, userPresets.size),
+                                    onClick = { showManageUserPresetsDialog = true }
+                                )
+                            )
+                            userPresets.forEach { preset ->
+                                add(
+                                    PeqDropdownEntry(
+                                        key = "user_preset:${preset.name}",
+                                        title = preset.name,
+                                        summary = context.getString(R.string.settings_eq_user_preset_badge, preset.bandCount),
+                                        onClick = {
+                                            controller.applyUserPreset(preset)
+                                            AppNoticeBus.post(
+                                                message = context.getString(R.string.settings_eq_user_preset_applied, preset.name),
+                                                icon = AppNoticeIcon.EQUALIZER,
+                                            )
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                        add(
+                            PeqDropdownEntry(
                                 key = "autoeq",
                                 title = context.getString(R.string.settings_peq_autoeq),
                                 summary = context.getString(R.string.settings_peq_autoeq_card_summary),
@@ -381,6 +418,53 @@ internal fun ParametricEqualizerSettingsContent(
             controller = controller,
             onExportToFile = onExportToFile,
             onDismiss = { showExportDialog = false }
+        )
+    }
+
+    if (showSaveUserPresetDialog) {
+        SaveUserEqPresetDialog(
+            initialName = "",
+            onSave = { name ->
+                if (controller.saveUserPreset(name)) {
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_saved, name.trim()),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+                showSaveUserPresetDialog = false
+            },
+            onDismiss = { showSaveUserPresetDialog = false },
+        )
+    }
+
+    if (showManageUserPresetsDialog) {
+        ManageUserEqPresetsDialog(
+            items = userPresets.map { preset ->
+                UserEqPresetListItem(
+                    name = preset.name,
+                    summary = stringResource(R.string.settings_eq_user_preset_badge, preset.bandCount),
+                )
+            },
+            onApply = { name ->
+                val target = userPresets.firstOrNull { it.name == name }
+                if (target != null) {
+                    controller.applyUserPreset(target)
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_applied, target.name),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+                showManageUserPresetsDialog = false
+            },
+            onDelete = { name ->
+                if (controller.deleteUserPreset(name)) {
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_deleted, name),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+            },
+            onDismiss = { showManageUserPresetsDialog = false },
         )
     }
 

@@ -10,6 +10,7 @@
     <string name="settings_graphic_eq_frequency_khz_decimal">%1$.1f kHz</string>
     <string name="settings_graphic_eq_reset_flat">恢复平直</string>
     <string name="settings_graphic_eq_preset_normal">平直</string>
+    <string name="settings_graphic_eq_preset_deep_airy">深沉通透</string>
     <string name="settings_graphic_eq_preset_pop">流行</string>
     <string name="settings_graphic_eq_preset_rock">摇滚</string>
     <string name="settings_graphic_eq_preset_jazz">爵士</string>
@@ -20,4 +21,18 @@
     <string name="settings_graphic_eq_preset_electronic">电子</string>
     <string name="settings_graphic_eq_preset_acoustic">原声</string>
     <string name="settings_graphic_eq_preset_custom">自定义</string>
+    <string name="settings_eq_save_user_preset">保存为预设</string>
+    <string name="settings_eq_save_user_preset_summary">将当前均衡器参数保存为可随时切换的用户预设</string>
+    <string name="settings_eq_manage_user_presets">管理用户预设</string>
+    <string name="settings_eq_manage_user_presets_summary">已保存 %1$d 个用户预设</string>
+    <string name="settings_eq_preset_name_hint">输入预设名称</string>
+    <string name="settings_eq_user_preset_badge">用户预设 · %1$d 段</string>
+    <string name="settings_eq_user_preset_saved">已保存预设：%1$s</string>
+    <string name="settings_eq_user_preset_applied">已应用预设：%1$s</string>
+    <string name="settings_eq_user_preset_deleted">已删除预设：%1$s</string>
+    <string name="settings_eq_user_presets_empty">暂无保存的用户预设</string>
+    <string name="settings_eq_dialog_save">保存</string>
+    <string name="settings_eq_dialog_cancel">取消</string>
+    <string name="settings_eq_dialog_close">关闭</string>
+    <string name="settings_eq_dialog_delete">删除</string>
 </resources>

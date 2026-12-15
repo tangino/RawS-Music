@@ -101,6 +101,7 @@ internal fun HomeOrbitCoverFlow(
     reportedCenterIndex: Int = -1,
     isPlaying: Boolean,
     reflectionAlpha: Float = 0.85f,
+    cornerRadiusDp: Float = 10f,
     onSelectSong: (AudioFile, Int) -> Unit,
     onPlayPause: () -> Unit = {},
     onArtworkDoubleTap: () -> Unit = {},
@@ -280,6 +281,22 @@ internal fun HomeOrbitCoverFlow(
     val reflectionHeight: Dp = cardSize * 0.40f
     val cameraDistancePx = 20f * density.density
     val cardWidthPx = with(density) { cardSize.roundToPx().toFloat() }
+    val safeCornerRadiusDp = cornerRadiusDp.coerceIn(0f, 24f)
+    val sharedCardShape = remember(safeCornerRadiusDp) { RoundedCornerShape(safeCornerRadiusDp.dp) }
+    val reflectionMaskBrush = remember(reflectionAlpha) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = reflectionAlpha),
+                Color.White.copy(alpha = reflectionAlpha * 0.40f),
+                Color.Transparent
+            )
+        )
+    }
+    val latestCurrentSong by rememberUpdatedState(currentSong)
+    val latestOnSelectSong by rememberUpdatedState(onSelectSong)
+    val latestOnPlayPause by rememberUpdatedState(onPlayPause)
+    val latestOnArtworkLongPress by rememberUpdatedState(onArtworkLongPress)
+    val latestOnCurrentArtworkBoundsChanged by rememberUpdatedState(onCurrentArtworkBoundsChanged)
 
     BoxWithConstraints(
         modifier = modifier
@@ -290,8 +307,8 @@ internal fun HomeOrbitCoverFlow(
         val containerWidth = maxWidth
         val containerWidthPx = with(density) { containerWidth.roundToPx().toFloat() }
 
-        // 将视口向两侧大幅扩容各 1400dp，总宽扩充 2800dp
-        val extraViewportWidth = 2800.dp
+        // 按屏幕方向合理扩容视口（横屏 1600dp / 竖屏 1100dp），覆盖全部可视翼展同时大幅减少离屏测量与 GPU 合成负载
+        val extraViewportWidth = if (isLandscape) 1600.dp else 1100.dp
         val extraViewportWidthPx = with(density) { extraViewportWidth.roundToPx().toFloat() }
         val expandedWidthPx = containerWidthPx + extraViewportWidthPx
         val horizontalContentPadding = with(density) {
@@ -315,7 +332,7 @@ internal fun HomeOrbitCoverFlow(
                     pageSize = PageSize.Fixed(cardSize),
                     contentPadding = PaddingValues(horizontal = horizontalContentPadding),
                     pageSpacing = 0.dp,
-                    beyondViewportPageCount = 9,
+                    beyondViewportPageCount = 6,
                     flingBehavior = flingBehavior,
                     modifier = Modifier
                         .fillMaxHeight()
@@ -342,7 +359,7 @@ internal fun HomeOrbitCoverFlow(
                         else -> 1000f
                     }
 
-                    var centerBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+                    var centerBoundsInRoot by remember(page) { mutableStateOf<Rect?>(null) }
 
                     Box(
                         modifier = Modifier
@@ -356,16 +373,20 @@ internal fun HomeOrbitCoverFlow(
                                 cameraDistancePx = cameraDistancePx
                             )
                             .onGloballyPositioned { coordinates ->
-                                if (isCurrentPage) {
+                                // 仅在非滑动静止态的中心页上报全屏锚点，避免拖动期间每帧触发外部状态写入
+                                if (pagerState.currentPage == page && !pagerState.isScrollInProgress) {
                                     val bounds = coordinates.boundsInRoot()
-                                    centerBoundsInRoot = bounds
-                                    onCurrentArtworkBoundsChanged(song, bounds)
+                                    if (centerBoundsInRoot != bounds) {
+                                        centerBoundsInRoot = bounds
+                                        latestOnCurrentArtworkBoundsChanged(song, bounds)
+                                    }
                                 }
                             }
-                            .pointerInput(page, isCurrentPage, isPlayingThis, currentSong) {
+                            // 仅以 page 为 key，翻页不销毁重建手势协程，显著降低拖动卡顿
+                            .pointerInput(page) {
                                 detectTapGestures(
                                     onTap = {
-                                        if (!isCurrentPage) {
+                                        if (pagerState.currentPage != page) {
                                             coroutineScope.launch {
                                                 pagerState.animateScrollToPage(
                                                     page = page,
@@ -375,13 +396,14 @@ internal fun HomeOrbitCoverFlow(
                                         }
                                     },
                                     onDoubleTap = {
-                                        if (isCurrentPage) {
+                                        val activeSong = latestCurrentSong
+                                        if (pagerState.currentPage == page) {
                                             if (!song.isPlaceholderCover()) {
-                                                val isThisSongCurrent = currentSong != null && isSameAudioSong(currentSong, song)
+                                                val isThisSongCurrent = activeSong != null && isSameAudioSong(activeSong, song)
                                                 if (isThisSongCurrent) {
-                                                    onPlayPause()
+                                                    latestOnPlayPause()
                                                 } else {
-                                                    onSelectSong(song, page)
+                                                    latestOnSelectSong(song, page)
                                                 }
                                             }
                                         } else {
@@ -391,18 +413,18 @@ internal fun HomeOrbitCoverFlow(
                                                     animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing)
                                                 )
                                                 if (!song.isPlaceholderCover()) {
-                                                    onSelectSong(song, page)
+                                                    latestOnSelectSong(song, page)
                                                 }
                                             }
                                         }
                                     },
                                     onLongPress = {
-                                        if (isCurrentPage) {
+                                        if (pagerState.currentPage == page) {
                                             centerBoundsInRoot?.let { bounds ->
-                                                onArtworkLongPress(
+                                                latestOnArtworkLongPress(
                                                     HomeFullCoverSourceAnchor(
                                                         boundsInRoot = bounds,
-                                                        cornerRadiusDp = 10f
+                                                        cornerRadiusDp = safeCornerRadiusDp
                                                     )
                                                 )
                                             }
@@ -429,6 +451,8 @@ internal fun HomeOrbitCoverFlow(
                             ) {
                                 CoverArtworkCard(
                                     song = song,
+                                    shape = sharedCardShape,
+                                    decodePx = 360,
                                     isPlayingThis = isPlayingThis,
                                     isPlaying = isPlaying,
                                     isCurrentCenter = isCurrentPage,
@@ -437,7 +461,7 @@ internal fun HomeOrbitCoverFlow(
                                 )
                             }
 
-                            // 2. 真实拟物镜面倒影 (Reflection) - 直接反转封面，原封面底边像素绝对精准对齐倒影顶部接缝
+                            // 2. 真实拟物镜面倒影 (Reflection) - 复用缓存渐变与轻量 240px 解码，大幅减轻 GPU 离屏合成负担
                             if (reflectionAlpha > 0.01f) {
                                 Box(
                                     modifier = Modifier
@@ -453,85 +477,56 @@ internal fun HomeOrbitCoverFlow(
                                         }
                                         .drawWithContent {
                                             drawContent()
-                                            // 倒影透明度：从顶部平滑过渡到底部完全透明消隐，随 reflectionAlpha 联动
                                             drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        Color.White.copy(alpha = reflectionAlpha),
-                                                        Color.White.copy(alpha = reflectionAlpha * 0.40f),
-                                                        Color.Transparent
-                                                    )
-                                                ),
+                                                brush = reflectionMaskBrush,
                                                 blendMode = BlendMode.DstIn
                                             )
                                         },
                                     contentAlignment = Alignment.TopCenter
                                 ) {
-                                Box(
-                                    modifier = Modifier
-                                        .layout { measurable, constraints ->
-                                            val sizePx = cardSize.roundToPx()
-                                            val placeable = measurable.measure(
-                                                Constraints.fixed(sizePx, sizePx)
-                                            )
-                                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                                placeable.place(0, 0)
+                                    Box(
+                                        modifier = Modifier
+                                            .layout { measurable, constraints ->
+                                                val sizePx = cardSize.roundToPx()
+                                                val placeable = measurable.measure(
+                                                    Constraints.fixed(sizePx, sizePx)
+                                                )
+                                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                                    placeable.place(0, 0)
+                                                }
                                             }
-                                        }
-                                        .graphicsLayer {
-                                            transformOrigin = TransformOrigin(0.5f, 0f)
-                                            scaleY = -1f
-                                            translationY = size.height
-                                        }
-                                ) {
-                                    CoverArtworkCard(
-                                        song = song,
-                                        isPlayingThis = false,
-                                        isPlaying = false,
-                                        isCurrentCenter = false,
-                                        showSongInfo = false,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                            .graphicsLayer {
+                                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                                scaleY = -1f
+                                                translationY = size.height
+                                            }
+                                    ) {
+                                        CoverArtworkCard(
+                                            song = song,
+                                            shape = sharedCardShape,
+                                            decodePx = 240,
+                                            isPlayingThis = false,
+                                            isPlaying = false,
+                                            isCurrentCenter = false,
+                                            showSongInfo = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 居中展示当前选中项的标题与副标题信息 (参考 orbitplayer CoverFlowLayout)
-            val currentSelectedSong = displaySongs.getOrNull(pagerState.currentPage)
-            if (currentSelectedSong != null && (!showLyrics || lyricRenderClock == null)) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Text(
-                        text = currentSelectedSong.displayName,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                    if (currentSelectedSong.artist.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = currentSelectedSong.artist,
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.75f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
+            // 独立子组件读取 pagerState.currentPage，隔离重组范围避免带动整个 HorizontalPager 重组
+            if (!showLyrics || lyricRenderClock == null) {
+                CoverFlowSelectedSongCaption(
+                    displaySongs = displaySongs,
+                    pagerState = pagerState,
+                )
             }
 
             // 当开启歌词时在倒影下方展示歌词
@@ -608,17 +603,53 @@ private fun Modifier.coverFlowPageTransform(
     alpha = edgeAlpha
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CoverFlowSelectedSongCaption(
+    displaySongs: List<AudioFile>,
+    pagerState: PagerState,
+) {
+    val currentSelectedSong = displaySongs.getOrNull(pagerState.currentPage) ?: return
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+    ) {
+        Text(
+            text = currentSelectedSong.displayName,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        if (currentSelectedSong.artist.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = currentSelectedSong.artist,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
 @Composable
 private fun CoverArtworkCard(
     song: AudioFile,
+    shape: RoundedCornerShape,
+    decodePx: Int = 360,
     isPlayingThis: Boolean,
     isPlaying: Boolean,
     isCurrentCenter: Boolean,
     showSongInfo: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    // 顶部微圆角、底部平直直角，与镜面倒影顶边缘零距离贴合
-    val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 1.dp, bottomEnd = 1.dp)
     val artworkKey = remember(song) {
         song.resolvePlaybackArtworkKey(null)?.takeIf { it.isNotBlank() } ?: song.coverKey
     }
@@ -640,8 +671,8 @@ private fun CoverArtworkCard(
                 contentDescription = song.displayName,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                targetWidth = 480,
-                targetHeight = 480
+                targetWidth = decodePx,
+                targetHeight = decodePx
             )
         } else {
             // 极简拟物黑胶唱片质感占位图

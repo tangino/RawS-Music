@@ -12,13 +12,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RawRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,7 +77,8 @@ private data class HomeWeatherPresentation(
 
 @Composable
 internal fun HomeWeatherHeader(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactCentered: Boolean = false,
 ) {
     val context = LocalContext.current.applicationContext
     var hasLocationPermission by remember {
@@ -139,44 +145,95 @@ internal fun HomeWeatherHeader(
         iconAnimationPlaying = true
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable {
-                val grantedNow = context.hasCoarseLocationPermission()
-                hasLocationPermission = grantedNow
-                if (grantedNow) {
-                    refreshToken += 1
-                } else {
-                    permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-            },
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(60.dp),
-            contentAlignment = Alignment.Center
+    if (compactCentered) {
+        // 大屏顶栏居中模式：替换 Home 标题位置，左右避让菜单与快捷按钮，省出首屏垂直空间
+        Row(
+            modifier = modifier
+                .wrapContentWidth()
+                .padding(horizontal = 64.dp)
+                .clickable {
+                    val grantedNow = context.hasCoarseLocationPermission()
+                    hasLocationPermission = grantedNow
+                    if (grantedNow) {
+                        refreshToken += 1
+                    } else {
+                        permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            LottieAnimation(
-                composition = composition,
-                iterations = 1,
-                isPlaying = iconAnimationPlaying,
-                restartOnPlay = false,
-                modifier = Modifier.size(58.dp)
-            )
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LottieAnimation(
+                    composition = composition,
+                    iterations = 1,
+                    isPlaying = iconAnimationPlaying,
+                    restartOnPlay = false,
+                    modifier = Modifier.size(38.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.Start) {
+                Text(
+                    text = presentation.title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = referenceStaticForeground(MiuixTheme.colorScheme.onBackground),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = presentation.message,
+                    fontSize = 11.5.sp,
+                    color = referenceStaticForeground(MiuixTheme.colorScheme.onSurfaceVariantSummary, 0.76f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = presentation.title,
-                fontSize = 20.sp,
-                color = referenceStaticForeground(MiuixTheme.colorScheme.onBackground)
-            )
-            Text(
-                text = presentation.message,
-                fontSize = 13.sp,
-                color = referenceStaticForeground(MiuixTheme.colorScheme.onSurfaceVariantSummary, 0.72f)
-            )
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clickable {
+                    val grantedNow = context.hasCoarseLocationPermission()
+                    hasLocationPermission = grantedNow
+                    if (grantedNow) {
+                        refreshToken += 1
+                    } else {
+                        permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(60.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LottieAnimation(
+                    composition = composition,
+                    iterations = 1,
+                    isPlaying = iconAnimationPlaying,
+                    restartOnPlay = false,
+                    modifier = Modifier.size(58.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = presentation.title,
+                    fontSize = 20.sp,
+                    color = referenceStaticForeground(MiuixTheme.colorScheme.onBackground)
+                )
+                Text(
+                    text = presentation.message,
+                    fontSize = 13.sp,
+                    color = referenceStaticForeground(MiuixTheme.colorScheme.onSurfaceVariantSummary, 0.72f)
+                )
+            }
         }
     }
 }

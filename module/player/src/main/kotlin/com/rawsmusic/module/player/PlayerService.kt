@@ -875,39 +875,57 @@ class PlayerService : LifecycleService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i("PlayerService", "onTaskRemoved: stopping playback and clearing notifications")
         val controller = playerController
-        if (controller.isUsbExclusiveActive() || AppPreferences.Player.usbExclusiveRequested) {
-            val activelyPlaying = currentPlayState == PlayState.PLAYING ||
+        // 1. 停止当前播放（若正在播放或缓冲）并关闭后台更新任务，防止任务结束后异步回调再次弹出通知
+        isRunning = false
+        mediaPublicationHandler?.removeCallbacksAndMessages(null)
+        playerServiceHandler?.removeCallbacksAndMessages(null)
+        positionUpdateJob?.cancel()
+        positionUpdateJob = null
+        colorOsLyricRetryJob?.cancel()
+        colorOsLyricRetryJob = null
+
+        runCatching {
+            if (currentPlayState == PlayState.PLAYING ||
                 controller.playState.value == PlayState.PLAYING ||
-                controller.playState.value == PlayState.PREPARING ||
-                controller.shouldSustainUsbBackgroundPlayback() ||
-                AppPreferences.Player.lastPlayStateOrdinal == PlayState.PLAYING.ordinal
-            if (!activelyPlaying) {
-                Log.i("PlayerService", "onTaskRemoved: USB exclusive explicitly idle, stopping service without restart")
-                clearUsbMediaIdentity("task_removed_idle_usb", releaseFocus = true)
-                releaseUsbWakeLock()
-                stopForegroundCompat(removeNotification = true)
-                stopSelf()
-            } else {
-                Log.i("PlayerService", "onTaskRemoved: USB exclusive requested/playing, retaining manager owner service")
-                ensureUsbForegroundThrottled("task_removed_usb_playing", force = true)
-                syncUsbBackgroundGuardian("task_removed_usb_playing")
+                controller.playState.value == PlayState.PREPARING
+            ) {
+                controller.pause()
             }
-            super.onTaskRemoved(rootIntent)
-            return
         }
-        if (currentPlayState != PlayState.PLAYING) {
-            Log.i("PlayerService", "onTaskRemoved: idle, stop without restart")
-            stopForegroundCompat(removeNotification = true)
-            stopSelf()
-            super.onTaskRemoved(rootIntent)
-            return
+        currentPlayState = PlayState.PAUSED
+
+        // 2. 清理 USB 独占/守护/唤醒锁与音频焦点
+        if (controller.isUsbExclusiveActive() || AppPreferences.Player.usbExclusiveRequested) {
+            clearUsbMediaIdentity("task_removed", releaseFocus = true)
         }
-        // A running foreground playback service survives removal from Recents.
-        // Scheduling another foreground-service start here is rejected by Android
-        // 12+ because the app is already backgrounded. START_STICKY remains the
-        // system-owned recovery path if the process itself is later reclaimed.
-        Log.i("PlayerService", "onTaskRemoved: playing, keep existing foreground service")
+        stopUsbBackgroundGuardian("task_removed")
+        abandonServiceAudioFocus("task_removed")
+        releaseWakeLock()
+        releaseUsbWakeLock()
+        releaseWifiLock("task_removed")
+
+        // 3. 清理状态栏实时歌词、流体云/超级岛歌词、MediaSession 与全部播放通知
+        clearSuperIslandLyricIfPublished(force = true)
+        liveLyricNotificationBridge.clear()
+        runCatching {
+            mediaSessionCompat?.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_NONE, 0L, 0f)
+                    .build()
+            )
+            mediaSessionCompat?.isActive = false
+        }
+        stopForegroundCompat(removeNotification = true)
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.cancel(NOTIFICATION_ID)
+            nm?.cancelAll()
+        }
+
+        // 4. 停止服务，不再残留后台与通知栏
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -3484,6 +3502,10 @@ class PlayerService : LifecycleService() {
         mediaSessionCompat?.isActive = false
         mediaSessionCompat?.release()
         mediaSessionCompat = null
+        stopForegroundCompat(removeNotification = true)
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         lastCommittedMediaArtworkBitmap = null
         lastCommittedMediaArtworkIdentity = null
     }

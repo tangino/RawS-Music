@@ -79,12 +79,11 @@ data class RawWindowLayoutProfile(
     val homeCardColumns: Int
         get() = when (widthClass) {
             RawWindowWidthClass.Compact -> 2
-            // Keep category cards spacious on small tablets. Add columns only as the current
-            // window grows, rather than changing the holder structure at the 600dp breakpoint.
-            RawWindowWidthClass.Medium -> 2
-            RawWindowWidthClass.Expanded -> 3
+            // 大屏设备增加主页卡片列数以缩小单卡尺寸，确保横屏/平板首屏至少完整显示一栏下方卡片
+            RawWindowWidthClass.Medium -> 4
+            RawWindowWidthClass.Expanded -> 5
             RawWindowWidthClass.Large,
-            RawWindowWidthClass.ExtraLarge -> 4
+            RawWindowWidthClass.ExtraLarge -> 6
         }
 }
 

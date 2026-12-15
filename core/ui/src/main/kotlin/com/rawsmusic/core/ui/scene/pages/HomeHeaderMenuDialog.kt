@@ -125,6 +125,25 @@ internal fun HomeHeaderSettingsSection(
                 hapticEffect = SliderDefaults.SliderHapticEffect.Step,
             )
         }
+        Spacer(Modifier.height(7.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(scheme.surfaceContainer.copy(alpha = 0.82f))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            SliderPreference(
+                title = stringResource(R.string.home_header_carousel_corner_radius_title),
+                summary = stringResource(R.string.home_header_carousel_corner_radius_summary),
+                valueText = "${options.carouselCornerRadiusDp.roundToInt()} dp",
+                value = options.carouselCornerRadiusDp,
+                onValueChange = options::updateCarouselCornerRadiusDp,
+                valueRange = 0f..24f,
+                steps = 23,
+                hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+            )
+        }
     }
 
     Spacer(Modifier.height(7.dp))
@@ -322,6 +341,8 @@ internal fun HomeHeaderMenuDialog(
     onCarouselStyleChange: (HomeArtworkCarouselStyle) -> Unit,
     carouselReflectionAlpha: Float = 0.85f,
     onCarouselReflectionAlphaChange: (Float) -> Unit = {},
+    carouselCornerRadiusDp: Float = 10f,
+    onCarouselCornerRadiusDpChange: (Float) -> Unit = {},
     cardCoversVisible: Boolean = true,
     onCardCoversVisibleChange: (Boolean) -> Unit = {},
     onDismissRequest: () -> Unit
@@ -450,6 +471,17 @@ internal fun HomeHeaderMenuDialog(
                     onValueChange = onCarouselReflectionAlphaChange,
                     valueRange = 0f..1.0f,
                     steps = 19,
+                    hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                )
+                Spacer(Modifier.height(6.dp))
+                SliderPreference(
+                    title = stringResource(R.string.home_header_carousel_corner_radius_title),
+                    summary = stringResource(R.string.home_header_carousel_corner_radius_summary),
+                    valueText = "${carouselCornerRadiusDp.roundToInt()} dp",
+                    value = carouselCornerRadiusDp,
+                    onValueChange = onCarouselCornerRadiusDpChange,
+                    valueRange = 0f..24f,
+                    steps = 23,
                     hapticEffect = SliderDefaults.SliderHapticEffect.Step,
                 )
             }

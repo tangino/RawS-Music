@@ -7,6 +7,8 @@ import com.rawsmusic.module.data.prefs.AppPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -62,6 +64,10 @@ class ParametricEQController(private var nativeEngine: NativeDSPEngine) {
     // 频率响应曲线数据
     private val _frequencyResponse = MutableStateFlow(FloatArray(0))
     val frequencyResponse: StateFlow<FloatArray> = _frequencyResponse.asStateFlow()
+
+    // 用户保存的 PEQ 自定义预设列表
+    private val _userPresets = MutableStateFlow<List<UserPeqPreset>>(loadUserPresets())
+    val userPresets: StateFlow<List<UserPeqPreset>> = _userPresets.asStateFlow()
 
     // 频率点数组 (用于曲线绘制)
     private var frequencyPoints = FloatArray(CURVE_POINTS)
@@ -694,4 +700,108 @@ class ParametricEQController(private var nativeEngine: NativeDSPEngine) {
             preferOriginalOrder = false,
         )
     }
+
+    /**
+     * 将当前参量均衡器配置保存为用户预设（同名覆盖更新）。
+     */
+    fun saveUserPreset(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+        val count = _bandCount.value.coerceIn(PEQFilter.MIN_FILTERS, PEQFilter.MAX_FILTERS)
+        val snapshot = UserPeqPreset(
+            name = trimmed,
+            bandCount = count,
+            preamp = sanitizePeqPreamp(_preamp.value),
+            filters = _filters.value.take(count).map { it.sanitized() },
+        )
+        val updated = buildList {
+            add(snapshot)
+            addAll(_userPresets.value.filterNot { it.name.equals(trimmed, ignoreCase = true) })
+        }
+        _userPresets.value = updated
+        AppPreferences.PEQ.presetName = trimmed
+        AppPreferences.PEQ.userPresetsJson = encodeUserPresets(updated)
+        Log.d(TAG, "Saved user PEQ preset: $trimmed (bands=$count)")
+        return true
+    }
+
+    /**
+     * 应用指定的用户 PEQ 预设（同步恢复段数、Preamp 与各段滤波器）。
+     */
+    fun applyUserPreset(preset: UserPeqPreset) {
+        val target = preset.bandCount.coerceIn(PEQFilter.MIN_FILTERS, PEQFilter.MAX_FILTERS)
+        if (_bandCount.value != target) {
+            _bandCount.value = target
+        }
+        importPreset(
+            preampDb = preset.preamp,
+            filters = preset.filters,
+            presetName = preset.name,
+            preferOriginalOrder = true,
+        )
+    }
+
+    /**
+     * 删除指定名称的用户 PEQ 预设。
+     */
+    fun deleteUserPreset(name: String): Boolean {
+        val updated = _userPresets.value.filterNot { it.name == name }
+        if (updated.size == _userPresets.value.size) return false
+        _userPresets.value = updated
+        AppPreferences.PEQ.userPresetsJson = encodeUserPresets(updated)
+        Log.d(TAG, "Deleted user PEQ preset: $name")
+        return true
+    }
+
+    private fun loadUserPresets(): List<UserPeqPreset> {
+        val json = AppPreferences.PEQ.userPresetsJson
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isEmpty()) continue
+                    val filtersJson = obj.optString("filtersJson", "")
+                    val filters = PeqFilterJsonCodec.decode(filtersJson)
+                    if (filters.isEmpty()) continue
+                    val bandCount = obj.optInt("bandCount", filters.size)
+                        .coerceIn(PEQFilter.MIN_FILTERS, PEQFilter.MAX_FILTERS)
+                    val preamp = sanitizePeqPreamp(obj.optDouble("preamp", 0.0).toFloat())
+                    add(
+                        UserPeqPreset(
+                            name = name,
+                            bandCount = bandCount,
+                            preamp = preamp,
+                            filters = filters,
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeUserPresets(presets: List<UserPeqPreset>): String {
+        val array = JSONArray()
+        presets.forEach { preset ->
+            val obj = JSONObject()
+            obj.put("name", preset.name)
+            obj.put("bandCount", preset.bandCount)
+            obj.put("preamp", preset.preamp.toDouble())
+            obj.put("filtersJson", PeqFilterJsonCodec.encode(preset.filters))
+            array.put(obj)
+        }
+        return array.toString()
+    }
 }
+
+/**
+ * 用户保存的参量均衡器自定义预设。
+ */
+data class UserPeqPreset(
+    val name: String,
+    val bandCount: Int,
+    val preamp: Float,
+    val filters: List<PEQFilter>,
+)

@@ -1,33 +1,49 @@
 package com.rawsmusic.ui.settings
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.rawsmusic.R
+import com.rawsmusic.core.common.ui.AppNoticeBus
+import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.module.player.dsp.GraphicEQController
 import com.rawsmusic.module.player.dsp.PEQFilter
 import top.yukonga.miuix.kmp.basic.DropdownEntry
@@ -75,13 +91,18 @@ internal fun GraphicEqualizerSettingsContent(
         return
     }
 
+    val context = LocalContext.current
     val enabled by controller.isEnabled.collectAsState()
     val bandCount by controller.bandCount.collectAsState()
     val preampDb by controller.preamp.collectAsState()
+    val autoHeadroomReduction by controller.autoHeadroomReduction.collectAsState()
     val gains by controller.gains.collectAsState()
     val presetName by controller.presetName.collectAsState()
     val presets by controller.presets.collectAsState()
+    val userPresets by controller.userPresets.collectAsState()
     val frequencies = PEQFilter.defaultFreqsForCount(bandCount).toList()
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showManagePresetsDialog by remember { mutableStateOf(false) }
 
     SettingsCard {
         SwitchPreference(
@@ -103,7 +124,11 @@ internal fun GraphicEqualizerSettingsContent(
             ) {
                 SliderPreference(
                     title = stringResource(R.string.settings_peq_preamp),
-                    summary = stringResource(R.string.settings_graphic_eq_preamp_desc),
+                    summary = if (autoHeadroomReduction > 0.05f) {
+                        stringResource(R.string.settings_peq_auto_headroom_active, autoHeadroomReduction)
+                    } else {
+                        stringResource(R.string.settings_graphic_eq_preamp_desc)
+                    },
                     valueText = stringResource(
                         R.string.settings_db_value_signed_one_decimal,
                         preampDb
@@ -136,12 +161,19 @@ internal fun GraphicEqualizerSettingsContent(
                     ),
                     entries = presets.map { preset ->
                         GraphicEqDropdownEntry(
-                            key = "preset-${preset.name}",
-                            title = localizedGraphicPresetName(preset.name),
-                            summary = stringResource(
-                                R.string.settings_peq_band_count_value,
-                                preset.bandCount
-                            ),
+                            key = "preset-${if (preset.isBuiltIn) "builtin" else "user"}-${preset.name}",
+                            title = if (preset.isBuiltIn) localizedGraphicPresetName(preset.name) else preset.name,
+                            summary = if (preset.isBuiltIn) {
+                                stringResource(
+                                    R.string.settings_peq_band_count_value,
+                                    preset.bandCount
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.settings_eq_user_preset_badge,
+                                    preset.bandCount
+                                )
+                            },
                             selected = presetName == preset.name,
                             onClick = { controller.applyPreset(preset) }
                         )
@@ -160,14 +192,232 @@ internal fun GraphicEqualizerSettingsContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (userPresets.isNotEmpty()) {
+                        TextButton(
+                            text = stringResource(R.string.settings_eq_manage_user_presets),
+                            onClick = { showManagePresetsDialog = true }
+                        )
+                    }
+                    TextButton(
+                        text = stringResource(R.string.settings_eq_save_user_preset),
+                        onClick = { showSavePresetDialog = true }
+                    )
                     TextButton(
                         text = stringResource(R.string.settings_graphic_eq_reset_flat),
                         onClick = controller::resetToFlat
                     )
                 }
+            }
+        }
+    }
+
+    if (showSavePresetDialog) {
+        SaveUserEqPresetDialog(
+            initialName = if (presetName != "Custom" && presetName != "Normal") presetName else "",
+            onSave = { name ->
+                if (controller.saveUserPreset(name)) {
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_saved, name.trim()),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+                showSavePresetDialog = false
+            },
+            onDismiss = { showSavePresetDialog = false },
+        )
+    }
+
+    if (showManagePresetsDialog) {
+        ManageUserEqPresetsDialog(
+            items = userPresets.map { preset ->
+                UserEqPresetListItem(
+                    name = preset.name,
+                    summary = stringResource(R.string.settings_eq_user_preset_badge, preset.bandCount),
+                )
+            },
+            onApply = { name ->
+                val target = userPresets.firstOrNull { it.name == name }
+                if (target != null) {
+                    controller.applyPreset(target)
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_applied, target.name),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+                showManagePresetsDialog = false
+            },
+            onDelete = { name ->
+                if (controller.deleteUserPreset(name)) {
+                    AppNoticeBus.post(
+                        message = context.getString(R.string.settings_eq_user_preset_deleted, name),
+                        icon = AppNoticeIcon.EQUALIZER,
+                    )
+                }
+            },
+            onDismiss = { showManagePresetsDialog = false },
+        )
+    }
+}
+
+internal data class UserEqPresetListItem(
+    val name: String,
+    val summary: String,
+)
+
+@Composable
+internal fun SaveUserEqPresetDialog(
+    initialName: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val dialogShape = RoundedCornerShape(22.dp)
+    var text by remember(initialName) { mutableStateOf(initialName) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 300.dp, max = 420.dp)
+                .clip(dialogShape)
+                .background(colors.surface)
+                .border(0.6.dp, colors.outline.copy(alpha = 0.22f), dialogShape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_eq_save_user_preset),
+                color = colors.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.settings_eq_save_user_preset_summary),
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.settings_eq_preset_name_hint),
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 14.sp,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    text = stringResource(R.string.settings_eq_dialog_cancel),
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    text = stringResource(R.string.settings_eq_dialog_save),
+                    enabled = text.trim().isNotEmpty(),
+                    onClick = { onSave(text.trim()) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ManageUserEqPresetsDialog(
+    items: List<UserEqPresetListItem>,
+    onApply: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val dialogShape = RoundedCornerShape(22.dp)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 310.dp, max = 440.dp)
+                .clip(dialogShape)
+                .background(colors.surface)
+                .border(0.6.dp, colors.outline.copy(alpha = 0.22f), dialogShape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_eq_manage_user_presets),
+                color = colors.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(12.dp))
+            if (items.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_eq_user_presets_empty),
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.onSurface.copy(alpha = 0.045f))
+                                .clickable { onApply(item.name) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    color = colors.onSurface,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = item.summary,
+                                    color = colors.onSurfaceVariantSummary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(
+                                text = stringResource(R.string.settings_eq_dialog_delete),
+                                onClick = { onDelete(item.name) },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    text = stringResource(R.string.settings_eq_dialog_close),
+                    onClick = onDismiss,
+                )
             }
         }
     }
@@ -351,6 +601,7 @@ private fun GraphicEqVerticalBand(
 @Composable
 private fun localizedGraphicPresetName(name: String): String = when (name) {
     "Normal" -> stringResource(R.string.settings_graphic_eq_preset_normal)
+    "Deep & Airy" -> stringResource(R.string.settings_graphic_eq_preset_deep_airy)
     "Pop" -> stringResource(R.string.settings_graphic_eq_preset_pop)
     "Rock" -> stringResource(R.string.settings_graphic_eq_preset_rock)
     "Jazz" -> stringResource(R.string.settings_graphic_eq_preset_jazz)

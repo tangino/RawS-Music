@@ -10,6 +10,7 @@
     <string name="settings_graphic_eq_frequency_khz_decimal">%1$.1f kHz</string>
     <string name="settings_graphic_eq_reset_flat">Reset to flat</string>
     <string name="settings_graphic_eq_preset_normal">Normal</string>
+    <string name="settings_graphic_eq_preset_deep_airy">Deep &amp; Airy</string>
     <string name="settings_graphic_eq_preset_pop">Pop</string>
     <string name="settings_graphic_eq_preset_rock">Rock</string>
     <string name="settings_graphic_eq_preset_jazz">Jazz</string>
@@ -20,4 +21,18 @@
     <string name="settings_graphic_eq_preset_electronic">Electronic</string>
     <string name="settings_graphic_eq_preset_acoustic">Acoustic</string>
     <string name="settings_graphic_eq_preset_custom">Custom</string>
+    <string name="settings_eq_save_user_preset">Save as preset</string>
+    <string name="settings_eq_save_user_preset_summary">Save current equalizer settings as a reusable user preset</string>
+    <string name="settings_eq_manage_user_presets">Manage presets</string>
+    <string name="settings_eq_manage_user_presets_summary">%1$d saved user presets</string>
+    <string name="settings_eq_preset_name_hint">Preset name</string>
+    <string name="settings_eq_user_preset_badge">User preset · %1$d bands</string>
+    <string name="settings_eq_user_preset_saved">Saved preset: %1$s</string>
+    <string name="settings_eq_user_preset_applied">Applied preset: %1$s</string>
+    <string name="settings_eq_user_preset_deleted">Deleted preset: %1$s</string>
+    <string name="settings_eq_user_presets_empty">No saved user presets yet</string>
+    <string name="settings_eq_dialog_save">Save</string>
+    <string name="settings_eq_dialog_cancel">Cancel</string>
+    <string name="settings_eq_dialog_close">Close</string>
+    <string name="settings_eq_dialog_delete">Delete</string>
 </resources>

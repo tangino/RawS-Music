@@ -1061,6 +1061,8 @@ When disabled, the system tries to output at the original sample rate; some devi
     <string name="playlist_toolbar_hide">Hide playlist tools</string>
     <string name="playlist_header_cover_show">Show header cover</string>
     <string name="playlist_header_cover_hide">Hide header cover</string>
+    <string name="playlist_layout_switch_grid">Switch to grid layout</string>
+    <string name="playlist_layout_switch_list">Switch to list layout</string>
     <string name="playlist_group_action_rename">Rename group</string>
     <string name="playlist_group_action_delete">Delete group</string>
     <string name="playlist_group_action_move_up">Move up</string>

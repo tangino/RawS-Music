@@ -58,4 +58,9 @@
     <string name="no_played_playlist_notice">No playlist history available</string>
     <string name="no_current_playlist_notice">No playlist currently playing</string>
     <string name="no_previous_playlist_notice">No previous playlist record</string>
+    <string name="side_rail_edit_button">Edit menu</string>
+    <string name="side_rail_edit_dialog_title">Customize sidebar menu</string>
+    <string name="side_rail_edit_dialog_hint">Choose which items appear in the sidebar. Home is always kept.</string>
+    <string name="side_rail_edit_reset">Reset</string>
+    <string name="side_rail_edit_done">Done</string>
 </resources>

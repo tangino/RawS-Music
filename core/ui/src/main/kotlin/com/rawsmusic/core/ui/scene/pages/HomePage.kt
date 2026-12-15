@@ -407,6 +407,7 @@ fun HomePage(
                 carouselLyricVisible = headerOptions.carouselLyricVisible,
                 carouselGestureLocked = headerOptions.carouselGestureLocked,
                 carouselReflectionAlpha = headerOptions.carouselReflectionAlpha,
+                carouselCornerRadiusDp = headerOptions.carouselCornerRadiusDp,
                 currentLyric = effectiveLyric,
                 currentLyricTranslation = effectiveTranslation,
                 lyricSong = effectiveLyricSong,
@@ -482,6 +483,8 @@ fun HomePage(
             onCarouselStyleChange = headerOptions::updateCarouselStyle,
             carouselReflectionAlpha = headerOptions.carouselReflectionAlpha,
             onCarouselReflectionAlphaChange = headerOptions::updateCarouselReflectionAlpha,
+            carouselCornerRadiusDp = headerOptions.carouselCornerRadiusDp,
+            onCarouselCornerRadiusDpChange = headerOptions::updateCarouselCornerRadiusDp,
             cardCoversVisible = headerOptions.cardCoversVisible,
             onCardCoversVisibleChange = headerOptions::updateCardCoversVisible,
             onDismissRequest = { showHeaderMenuDialog = false }
@@ -518,6 +521,7 @@ private fun HomePageContent(
     carouselLyricVisible: Boolean,
     carouselGestureLocked: Boolean,
     carouselReflectionAlpha: Float = 0.85f,
+    carouselCornerRadiusDp: Float = 10f,
     currentLyric: String,
     currentLyricTranslation: String,
     lyricSong: Song?,
@@ -611,6 +615,7 @@ private fun HomePageContent(
         ) {
             HomeTopHeader(
                 weatherVisible = weatherVisible,
+                isLargeScreen = isLargeScreenHome,
             )
             if (searchBarVisible) {
                 Spacer(Modifier.height(14.dp))
@@ -644,6 +649,7 @@ private fun HomePageContent(
                     state = carouselState,
                     style = carouselStyle,
                     reflectionAlpha = carouselReflectionAlpha,
+                    cornerRadiusDp = carouselCornerRadiusDp,
                     showLyrics = carouselLyricVisible,
                     gestureLocked = carouselGestureLocked,
                     currentLyric = currentLyric,
@@ -1807,6 +1813,7 @@ private fun PillAction(
 @Composable
 private fun HomeTopHeader(
     weatherVisible: Boolean,
+    isLargeScreen: Boolean = false,
 ) {
     val fontDensity = LocalDensity.current
     val fontSizePreference = AppPreferences.UI.fontSizeScale
@@ -1822,27 +1829,34 @@ private fun HomeTopHeader(
                 .height(48.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = stringResource(R.string.bottom_nav_home),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = referenceStaticForeground(MiuixTheme.colorScheme.onBackground),
-                modifier = Modifier.align(Alignment.Center),
-                onTextLayout = { layout ->
-                    titleLayoutReporter.report(
-                        fontSizePreference,
-                        selectedFontName,
-                        fontDensity.fontScale,
-                        with(fontDensity) { 22.sp.toPx() },
-                        layout.size.width,
-                        layout.size.height,
-                    )
-                },
-            )
-
+            if (isLargeScreen && weatherVisible) {
+                // 大屏且开启天气显示时，直接将天气居中显示在 Home 标题位置，不再下方另起一行
+                HomeWeatherHeader(
+                    compactCentered = true,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.bottom_nav_home),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = referenceStaticForeground(MiuixTheme.colorScheme.onBackground),
+                    modifier = Modifier.align(Alignment.Center),
+                    onTextLayout = { layout ->
+                        titleLayoutReporter.report(
+                            fontSizePreference,
+                            selectedFontName,
+                            fontDensity.fontScale,
+                            with(fontDensity) { 22.sp.toPx() },
+                            layout.size.width,
+                            layout.size.height,
+                        )
+                    },
+                )
+            }
         }
 
-        if (weatherVisible) {
+        if (weatherVisible && !isLargeScreen) {
             Spacer(Modifier.height(4.dp))
             HomeWeatherHeader(modifier = Modifier.fillMaxWidth())
         }
@@ -2109,10 +2123,11 @@ internal fun rememberHomeVirtualListProviderSpec(
     // holders, so their children were forced to overlap/squeeze. Give every physical row its own
     // holder and derive the row height from the same two-column geometry used by LibraryTile, plus
     // a font-scale-aware text envelope so larger global/accessibility fonts are never clipped.
-    val cardRowHeight = remember(homeCardRowMaxWidth, homeCardColumns, fontScale) {
+    val cardRowHeight = remember(homeCardRowMaxWidth, homeCardColumns, isLargeScreenHome, fontScale) {
         val totalGap = 14f * (homeCardColumns - 1).coerceAtLeast(0)
+        val minTileSide = if (isLargeScreenHome) 108f else 120f
         val tileSide = ((homeCardRowMaxWidth.value - totalGap)
-            .coerceAtLeast(120f * homeCardColumns) / homeCardColumns)
+            .coerceAtLeast(minTileSide * homeCardColumns) / homeCardColumns)
         (tileSide + homeCardRowExtraHeightDp(fontScale)).dp
     }
     val sectionHeaderHeight = remember(fontScale) {
@@ -2138,9 +2153,10 @@ internal fun rememberHomeVirtualListProviderSpec(
         // its real runtime height only while enabled, so hiding it removes the blank 360dp reserve.
         // 大屏幕布局下收紧顶部与封面墙下方冗余留白，使每日推荐卡片上移、避免与底部播放/导航栏重叠。
         val searchBarHeight = if (headerOptions.searchBarVisible) 70.dp else 0.dp
-        val baseHeaderHeight = if (isLargeScreenHome) 64.dp else 112.dp
-        val carouselTopGap = if (isLargeScreenHome) 6.dp else 20.dp
-        val headerHeight = baseHeaderHeight + searchBarHeight + if (headerOptions.weatherVisible) 64.dp else 0.dp
+        val baseHeaderHeight = if (isLargeScreenHome) 56.dp else 112.dp
+        val carouselTopGap = if (isLargeScreenHome) 4.dp else 20.dp
+        val weatherExtraHeight = if (!isLargeScreenHome && headerOptions.weatherVisible) 64.dp else 0.dp
+        val headerHeight = baseHeaderHeight + searchBarHeight + weatherExtraHeight
         if (!headerOptions.carouselVisible) {
             headerHeight
         } else {
@@ -2151,7 +2167,7 @@ internal fun rememberHomeVirtualListProviderSpec(
             )
         }
     }
-    val dailyRecommendHolderHeight = if (isLargeScreenHome) 160.dp else 164.dp
+    val dailyRecommendHolderHeight = if (isLargeScreenHome) 146.dp else 164.dp
 
     val isDailyRecommendVisible = homeCardLayoutState.isVisible(NavScene.DAILY_RECOMMEND)
     val items = remember(mostPlayed, libraryRows.size, toolRows.size, headerOptions.mostPlayedVisible, isDailyRecommendVisible) {
@@ -2236,6 +2252,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                         ) {
                             HomeTopHeader(
                                 weatherVisible = headerOptions.weatherVisible,
+                                isLargeScreen = isLargeScreenHome,
                             )
                             if (headerOptions.searchBarVisible) {
                                 Spacer(Modifier.height(14.dp))
@@ -2267,6 +2284,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                                     state = carouselState,
                                     style = headerOptions.carouselStyle,
                                     reflectionAlpha = headerOptions.carouselReflectionAlpha,
+                                    cornerRadiusDp = headerOptions.carouselCornerRadiusDp,
                                     showLyrics = headerOptions.carouselLyricVisible,
                                     gestureLocked = headerOptions.carouselGestureLocked,
                                     currentLyric = latestLyric,
