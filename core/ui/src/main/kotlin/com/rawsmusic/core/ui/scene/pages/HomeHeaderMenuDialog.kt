@@ -473,7 +473,17 @@ internal fun HomeHeaderMenuDialog(
                     steps = 19,
                     hapticEffect = SliderDefaults.SliderHapticEffect.Step,
                 )
-                Spacer(Modifier.height(6.dp))
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.45f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
                 SliderPreference(
                     title = stringResource(R.string.home_header_carousel_corner_radius_title),
                     summary = stringResource(R.string.home_header_carousel_corner_radius_summary),

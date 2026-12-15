@@ -146,11 +146,11 @@ internal fun HomeWeatherHeader(
     }
 
     if (compactCentered) {
-        // 大屏顶栏居中模式：替换 Home 标题位置，左右避让菜单与快捷按钮，省出首屏垂直空间
+        // 顶栏居中模式（大小屏通用）：替换 Home / 主界面标题位置，左右避让菜单与快捷按钮
         Row(
             modifier = modifier
                 .wrapContentWidth()
-                .padding(horizontal = 64.dp)
+                .padding(horizontal = 56.dp)
                 .clickable {
                     val grantedNow = context.hasCoarseLocationPermission()
                     hasLocationPermission = grantedNow

@@ -1829,8 +1829,8 @@ private fun HomeTopHeader(
                 .height(48.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (isLargeScreen && weatherVisible) {
-                // 大屏且开启天气显示时，直接将天气居中显示在 Home 标题位置，不再下方另起一行
+            if (weatherVisible) {
+                // 开启天气显示时（大小屏统一），直接将天气居中显示在 Home / 主界面标题位置，不再下方另起一行
                 HomeWeatherHeader(
                     compactCentered = true,
                     modifier = Modifier.align(Alignment.Center),
@@ -1854,11 +1854,6 @@ private fun HomeTopHeader(
                     },
                 )
             }
-        }
-
-        if (weatherVisible && !isLargeScreen) {
-            Spacer(Modifier.height(4.dp))
-            HomeWeatherHeader(modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -2155,8 +2150,7 @@ internal fun rememberHomeVirtualListProviderSpec(
         val searchBarHeight = if (headerOptions.searchBarVisible) 70.dp else 0.dp
         val baseHeaderHeight = if (isLargeScreenHome) 56.dp else 112.dp
         val carouselTopGap = if (isLargeScreenHome) 4.dp else 20.dp
-        val weatherExtraHeight = if (!isLargeScreenHome && headerOptions.weatherVisible) 64.dp else 0.dp
-        val headerHeight = baseHeaderHeight + searchBarHeight + weatherExtraHeight
+        val headerHeight = baseHeaderHeight + searchBarHeight
         if (!headerOptions.carouselVisible) {
             headerHeight
         } else {
