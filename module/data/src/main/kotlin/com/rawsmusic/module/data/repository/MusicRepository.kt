@@ -103,7 +103,13 @@ object MusicRepository {
     private val _folders = MutableStateFlow<List<Folder>>(emptyList())
     val folders: StateFlow<List<Folder>> = _folders.asStateFlow()
 
+    fun ensureInitialized(context: Context) {
+        if (db != null) return
+        init(context)
+    }
+
     fun init(context: Context) {
+        if (db != null) return
         val appContext = context.applicationContext
         val generation = _startupState.value.generation + 1L
         _startupState.value = LibraryStartupState(

@@ -902,7 +902,7 @@ fun LyricPage(
                     vinylProgress = vinylProgress,
                     spectrumMode = showBarSpectrum,
                     coverAlpha = if (showBarSpectrum) vinylCoverAlpha else 1f,
-                    coverScale = if (showBarSpectrum) vinylCoverScale else 0.73f,
+                    coverScale = vinylCoverScale,
                     containerSizePx = containerSizePx,
                     containerRootOrigin = containerRootOrigin,
                     sourceCoverRectInRoot = measuredSourceRect,
@@ -1364,6 +1364,7 @@ fun LyricMoreOverlayDialog(
                 onLyricVideo = onLyricVideo,
                 onLyricPoster = onLyricPoster,
             ),
+            onDismissRequest = onDismissRequest,
         )
     }
 }
@@ -1373,6 +1374,7 @@ fun LyricMoreSheetContent(
     artwork: LyricMoreArtworkState,
     display: LyricMoreDisplayConfig,
     tools: LyricMoreToolsConfig,
+    onDismissRequest: () -> Unit = {},
 ) {
     val currentSong = artwork.currentSong
     val onAddSongToPlaylist = artwork.onAddSongToPlaylist
@@ -1567,6 +1569,8 @@ fun LyricMoreSheetContent(
         )
     )
 
+    val manualLyricActions = LocalManualLyricMatchActions.current
+
     if (twoColumnAcrylicLayout) {
         val acrylicShape = RoundedCornerShape(6.dp)
         val acrylicColor = if (isDark) {
@@ -1654,7 +1658,44 @@ fun LyricMoreSheetContent(
                         .height(56.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val landscapeLockChange = onLandscapeLockEnabledChange
+                    manualLyricActions?.let { actions ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardColor)
+                        .clickable(enabled = currentSong != null) {
+                            val target = currentSong ?: return@clickable
+                            onDismissRequest()
+                            actions.onOpen(target)
+                        }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(scheme.primary),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.manual_lyric_menu_title),
+                            color = scheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stringResource(R.string.manual_lyric_menu_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            val landscapeLockChange = onLandscapeLockEnabledChange
                     if (landscapeLockEnabled != null && landscapeLockChange != null) {
                         Row(
                             modifier = Modifier
@@ -1801,22 +1842,26 @@ fun LyricMoreSheetContent(
                     }
                 }
 
+                manualLyricActions?.let { actions ->
+                    LyricMoreCompactAction(
+                        iconRes = R.drawable.ic_search,
+                        title = stringResource(R.string.manual_lyric_menu_title),
+                        summary = stringResource(R.string.manual_lyric_menu_summary),
+                        color = acrylicColor,
+                        enabled = currentSong != null,
+                        onClick = {
+                            val target = currentSong ?: return@LyricMoreCompactAction
+                            onDismissRequest()
+                            actions.onOpen(target)
+                        },
+                    )
+                }
                 onModifyAlbumArt?.let { action ->
                     LyricMoreCompactAction(
                         iconRes = R.drawable.ic_edit,
                         title = stringResource(R.string.player_modify_artwork),
                         summary = stringResource(R.string.player_modify_artwork_summary),
                         color = acrylicColor,
-                        onClick = action,
-                    )
-                }
-                onSearchLyrico?.let { action ->
-                    LyricMoreCompactAction(
-                        iconRes = R.drawable.ic_search,
-                        title = stringResource(R.string.lyric_more_lyrico_search_title),
-                        summary = stringResource(R.string.lyric_more_lyrico_search_summary),
-                        color = acrylicColor,
-                        enabled = currentSong != null,
                         onClick = action,
                     )
                 }
@@ -1930,6 +1975,43 @@ fun LyricMoreSheetContent(
                     .popupFrostedScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+            manualLyricActions?.let { actions ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardColor)
+                        .clickable(enabled = currentSong != null) {
+                            val target = currentSong ?: return@clickable
+                            onDismissRequest()
+                            actions.onOpen(target)
+                        }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(scheme.primary),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            text = stringResource(R.string.manual_lyric_menu_title),
+                            color = scheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stringResource(R.string.manual_lyric_menu_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
             val landscapeLockChange = onLandscapeLockEnabledChange
             if (landscapeLockEnabled != null && landscapeLockChange != null) {
                 Row(
@@ -2038,39 +2120,6 @@ fun LyricMoreSheetContent(
                     Column {
                         Text(stringResource(R.string.player_modify_artwork), color = scheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text(stringResource(R.string.player_modify_artwork_summary), color = scheme.onSurfaceVariantSummary, fontSize = 13.sp)
-                    }
-                }
-            }
-
-            onSearchLyrico?.let { action ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(cardColor)
-                        .clickable(enabled = currentSong != null, onClick = action)
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(scheme.primary),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text(
-                            text = stringResource(R.string.lyric_more_lyrico_search_title),
-                            color = scheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = stringResource(R.string.lyric_more_lyrico_search_summary),
-                            color = scheme.onSurfaceVariantSummary,
-                            fontSize = 13.sp
-                        )
                     }
                 }
             }

@@ -35,6 +35,19 @@ object LyricOverrideStore {
         return target
     }
 
+    fun hasOverride(song: AudioFile): Boolean =
+        filesFor(song).any { it.isFile && it.length() > 0L }
+
+    fun clear(song: AudioFile): Boolean {
+        var deletedAny = false
+        filesFor(song).forEach { file ->
+            if (file.isFile && file.delete()) {
+                deletedAny = true
+            }
+        }
+        return deletedAny
+    }
+
     fun filesFor(song: AudioFile): List<File> {
         val root = rootDirectory ?: return emptyList()
         val base = pathHash(song.path)

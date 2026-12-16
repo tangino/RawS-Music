@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -402,22 +403,50 @@ fun ComposeLyricView(
                 )
             }
         }
+        val manualLyricActions = LocalManualLyricMatchActions.current
         Box(modifier = modifier.fillMaxSize()) {
             if (scrollingHeader != null) {
                 Column(modifier = Modifier.fillMaxWidth().padding(top = topPadding)) {
                     scrollingHeader()
                 }
             }
-            Text(
-                text = song?.name?.takeIf { it.isNotBlank() }
-                    ?: stringResource(R.string.player_no_lyric),
-                color = secondaryColor,
-                fontSize = 18.sp,
-                fontFamily = resolvedFontFamily,
-                fontWeight = adjustedLyricFontWeight(FontWeight.Medium, configuredFontWeight),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center)
-            )
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = song?.name?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.player_no_lyric),
+                    color = secondaryColor,
+                    fontSize = 18.sp,
+                    fontFamily = resolvedFontFamily,
+                    fontWeight = adjustedLyricFontWeight(FontWeight.Medium, configuredFontWeight),
+                    textAlign = TextAlign.Center,
+                )
+                val targetSong = manualLyricActions?.getCurrentSong?.invoke()
+                if (manualLyricActions != null && targetSong != null && interactionEnabled) {
+                    androidx.compose.foundation.layout.Spacer(Modifier.height(14.dp))
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+                                clip = true
+                            }
+                            .background(secondaryColor.copy(alpha = 0.14f))
+                            .clickable { manualLyricActions.onOpen(targetSong) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.manual_lyric_empty_button),
+                            color = textColor.copy(alpha = 0.90f),
+                            fontSize = 13.sp,
+                            fontFamily = resolvedFontFamily,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
         }
         return
     }

@@ -63,6 +63,108 @@ object OnlineLyricFetcher {
     private val lyricMissCache = LruCache<String, Long>(80)
 
     /**
+     * 手动匹配网络歌词时的单条候选结果。
+     */
+    data class ManualLyricCandidate(
+        val platform: String,
+        val platformLabel: String,
+        val songId: String,
+        val title: String,
+        val artist: String,
+        val album: String = "",
+        val accessKey: String = "",
+    )
+
+    /**
+     * 清除指定曲目的在线歌词缓存与未命中缓存（用于恢复自动匹配后立即重抓）。
+     */
+    fun clearCacheForSong(title: String, artist: String) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val suffix = "|$cleanTitle|$cleanArtist"
+        lyricCache.snapshot().keys.filter { it.endsWith(suffix) }.forEach { lyricCache.remove(it) }
+        lyricMissCache.snapshot().keys.filter { it.endsWith(suffix) }.forEach { lyricMissCache.remove(it) }
+    }
+
+    /**
+     * 手动搜索多平台候选歌词列表（不强行过滤歌手不一致项，方便用户自由选择翻唱/合唱/别名版本）。
+     * @param platformFilter null 或 "all" 表示并发搜索 QQ / 网易云 / 酷我 / 酷狗；否则仅搜指定平台。
+     */
+    suspend fun searchManualCandidates(
+        title: String,
+        artist: String,
+        platformFilter: String? = null,
+    ): List<ManualLyricCandidate> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val query = "$cleanTitle $cleanArtist".trim()
+        if (query.isEmpty()) return@withContext emptyList()
+
+        val filter = platformFilter?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() && it != "all" }
+        val collected = withTimeoutOrNull(8_000L) {
+            coroutineScope {
+                val qqJob = if (filter == null || filter == "qq") {
+                    async { searchQQManualCandidates(query) }
+                } else null
+                val neJob = if (filter == null || filter == "netease") {
+                    async { searchNeteaseManualCandidates(query) }
+                } else null
+                val kwJob = if (filter == null || filter == "kuwo") {
+                    async { searchKuwoManualCandidates(query) }
+                } else null
+                val kgJob = if (filter == null || filter == "kugou") {
+                    async { searchKugouManualCandidates(query) }
+                } else null
+
+                buildList {
+                    qqJob?.await()?.let(::addAll)
+                    neJob?.await()?.let(::addAll)
+                    kwJob?.await()?.let(::addAll)
+                    kgJob?.await()?.let(::addAll)
+                }
+            }
+        }.orEmpty()
+
+        // 将与输入歌名/歌手更接近的候选项排在前面，同时保留各平台丰富结果供用户挑选
+        collected.sortedByDescending { cand ->
+            var score = 0
+            if (cleanTitle.isNotEmpty() && OnlinePlaybackMatcher.isTitleMatched(cleanTitle, cand.title)) {
+                score += 100
+            } else if (cleanTitle.isNotEmpty() && cand.title.contains(cleanTitle, ignoreCase = true)) {
+                score += 40
+            }
+            if (cleanArtist.isNotEmpty() && OnlinePlaybackMatcher.isArtistMatched(cleanArtist, cand.artist)) {
+                score += 60
+            } else if (cleanArtist.isNotEmpty() && cand.artist.contains(cleanArtist, ignoreCase = true)) {
+                score += 25
+            }
+            // 同分时优先 QQ > 网易云 > 酷我 > 酷狗
+            score += when (cand.platform) {
+                "qq" -> 4
+                "netease" -> 3
+                "kuwo" -> 2
+                else -> 1
+            }
+            score
+        }
+    }
+
+    /**
+     * 拉取用户选中的单个候选曲目的完整 LRC 歌词文本（用于预览与应用）。
+     */
+    suspend fun fetchCandidateLyric(candidate: ManualLyricCandidate): String? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(6_000L) {
+            when (candidate.platform.lowercase(Locale.ROOT)) {
+                "qq" -> fetchQQLyric(candidate.songId)
+                "netease" -> fetchNeteaseLyric(candidate.songId)
+                "kuwo" -> fetchKuwoLyric(candidate.songId)
+                "kugou" -> fetchKugouLyricByKey(candidate.songId, candidate.accessKey)
+                else -> null
+            }
+        }?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * 获取在线歌曲的 LRC 歌词文本（包含翻译，格式为标准 LRC）
      */
     suspend fun fetchLyric(
@@ -495,11 +597,7 @@ object OnlineLyricFetcher {
                 }
             }
             for ((id, accessKey) in matchedCandidates.take(3)) {
-                val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$accessKey&fmt=lrc&charset=utf8"
-                val dlRaw = httpGet(dlUrl, referer = "https://www.kugou.com/") ?: continue
-                val encodedContent = parseJsonObjectSafe(dlRaw)?.optString("content").orEmpty().trim()
-                if (encodedContent.isEmpty()) continue
-                val decoded = String(Base64.decode(encodedContent, Base64.DEFAULT), Charsets.UTF_8).trim()
+                val decoded = fetchKugouLyricByKey(id, accessKey) ?: continue
                 if (isUsableTimedLyric(decoded)) return decoded
             }
             null
@@ -508,6 +606,163 @@ object OnlineLyricFetcher {
             null
         }
     }
+
+    private suspend fun fetchKugouLyricByKey(id: String, accessKey: String): String? {
+        if (id.isBlank() || accessKey.isBlank()) return null
+        return runCatching {
+            val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$accessKey&fmt=lrc&charset=utf8"
+            val dlRaw = httpGet(dlUrl, referer = "https://www.kugou.com/") ?: return null
+            val encodedContent = parseJsonObjectSafe(dlRaw)?.optString("content").orEmpty().trim()
+            if (encodedContent.isEmpty()) return null
+            String(Base64.decode(encodedContent, Base64.DEFAULT), Charsets.UTF_8).trim()
+        }.getOrNull()
+    }
+
+    private suspend fun searchQQManualCandidates(query: String): List<ManualLyricCandidate> = runCatching {
+        val payload = JSONObject().apply {
+            put("comm", JSONObject().apply {
+                put("ct", "19")
+                put("cv", "1873")
+                put("uin", "0")
+            })
+            put("search", JSONObject().apply {
+                put("module", "music.search.SearchCgiService")
+                put("method", "DoSearchForQQMusicDesktop")
+                put("param", JSONObject().apply {
+                    put("query", query)
+                    put("search_type", 0)
+                    put("num_per_page", 12)
+                    put("page_num", 1)
+                    put("highlight", 0)
+                })
+            })
+        }
+        val raw = httpPost(
+            urlString = "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            body = payload.toString().toRequestBody(JSON_MEDIA_TYPE),
+            referer = "https://y.qq.com/",
+            extraHeaders = mapOf("Origin" to "https://y.qq.com"),
+        ) ?: return emptyList()
+        val root = parseJsonObjectSafe(raw) ?: return emptyList()
+        val listArr = root.optJSONObject("search")
+            ?.optJSONObject("data")
+            ?.optJSONObject("body")
+            ?.optJSONObject("song")
+            ?.optJSONArray("list")
+            ?: root.optJSONObject("req")
+                ?.optJSONObject("data")
+                ?.optJSONObject("body")
+                ?.optJSONObject("song")
+                ?.optJSONArray("list")
+            ?: return emptyList()
+        buildList {
+            for (i in 0 until listArr.length()) {
+                val item = listArr.optJSONObject(i) ?: continue
+                val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
+                if (mid.isEmpty()) continue
+                val title = item.optString("name").ifBlank { item.optString("songname") }.trim()
+                if (title.isEmpty()) continue
+                val singers = item.optJSONArray("singer")
+                val artist = buildString {
+                    if (singers != null) {
+                        for (j in 0 until singers.length()) {
+                            val n = singers.optJSONObject(j)?.optString("name").orEmpty().trim()
+                            if (n.isNotEmpty()) {
+                                if (isNotEmpty()) append(" / ")
+                                append(n)
+                            }
+                        }
+                    }
+                }
+                val album = item.optJSONObject("album")?.optString("name").orEmpty()
+                    .ifBlank { item.optString("albumname") }
+                    .trim()
+                add(ManualLyricCandidate("qq", "QQ音乐", mid, title, artist, album))
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun searchNeteaseManualCandidates(query: String): List<ManualLyricCandidate> = runCatching {
+        val formBody = FormBody.Builder()
+            .add("s", query)
+            .add("type", "1")
+            .add("offset", "0")
+            .add("limit", "12")
+            .add("total", "true")
+            .build()
+        val raw = httpPost(
+            urlString = "https://music.163.com/api/cloudsearch/pc",
+            body = formBody,
+            referer = "https://music.163.com/",
+            extraHeaders = mapOf("Cookie" to NETEASE_DEFAULT_COOKIE),
+        ) ?: return emptyList()
+        val songs = parseJsonObjectSafe(raw)
+            ?.optJSONObject("result")
+            ?.optJSONArray("songs")
+            ?: return emptyList()
+        buildList {
+            for (i in 0 until songs.length()) {
+                val item = songs.optJSONObject(i) ?: continue
+                val id = item.optLong("id", 0L)
+                if (id <= 0L) continue
+                val title = item.optString("name").trim()
+                if (title.isEmpty()) continue
+                val artistsArr = item.optJSONArray("ar") ?: item.optJSONArray("artists")
+                val artist = buildString {
+                    if (artistsArr != null) {
+                        for (j in 0 until artistsArr.length()) {
+                            val n = artistsArr.optJSONObject(j)?.optString("name").orEmpty().trim()
+                            if (n.isNotEmpty()) {
+                                if (isNotEmpty()) append(" / ")
+                                append(n)
+                            }
+                        }
+                    }
+                }
+                val album = (item.optJSONObject("al") ?: item.optJSONObject("album"))
+                    ?.optString("name").orEmpty().trim()
+                add(ManualLyricCandidate("netease", "网易云", id.toString(), title, artist, album))
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun searchKuwoManualCandidates(query: String): List<ManualLyricCandidate> = runCatching {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "http://search.kuwo.cn/r.s?client=kt&all=$encoded&ft=music&encoding=utf8&rformat=json&pcjson=1&itemset=web_2013&vipver=1&newver=1&mobi=1&pn=0&rn=12"
+        val raw = httpGet(url, referer = "https://www.kuwo.cn/") ?: return emptyList()
+        val abslist = parseJsonObjectSafe(raw)?.optJSONArray("abslist") ?: return emptyList()
+        buildList {
+            for (i in 0 until abslist.length()) {
+                val item = abslist.optJSONObject(i) ?: continue
+                val musicId = item.optString("MUSICRID").trim()
+                if (musicId.isEmpty()) continue
+                val title = item.optString("SONGNAME").ifBlank { item.optString("NAME") }.trim()
+                if (title.isEmpty()) continue
+                val artist = item.optString("ARTIST").trim()
+                val album = item.optString("ALBUM").trim()
+                add(ManualLyricCandidate("kuwo", "酷我", musicId, title, artist, album))
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun searchKugouManualCandidates(query: String): List<ManualLyricCandidate> = runCatching {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val searchUrl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=$encoded&duration=&hash="
+        val searchRaw = httpGet(searchUrl, referer = "https://www.kugou.com/") ?: return emptyList()
+        val candidates = parseJsonObjectSafe(searchRaw)?.optJSONArray("candidates") ?: return emptyList()
+        buildList {
+            for (i in 0 until candidates.length()) {
+                val cand = candidates.optJSONObject(i) ?: continue
+                val id = cand.optString("id").trim()
+                val accessKey = cand.optString("accesskey").trim()
+                if (id.isEmpty() || accessKey.isEmpty()) continue
+                val title = cand.optString("song").trim()
+                if (title.isEmpty()) continue
+                val artist = cand.optString("singer").trim()
+                add(ManualLyricCandidate("kugou", "酷狗", id, title, artist, "", accessKey))
+            }
+        }
+    }.getOrDefault(emptyList())
 
     private val LRC_TIMESTAMP_REGEX = Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?]")
     private val INVALID_LYRIC_PLACEHOLDERS = listOf(

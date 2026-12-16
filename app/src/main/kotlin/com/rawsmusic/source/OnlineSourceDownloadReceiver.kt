@@ -56,7 +56,7 @@ class OnlineSourceDownloadReceiver : BroadcastReceiver() {
                             MusicSourceDownloadController.recordInternalMediaWrite(path)
                             // 直接将单曲完整标签（歌名、歌手、专辑、采样率、位深等）精扫入库，
                             // 避免全目录两阶段扫描的第一阶段用“文件名占位”覆盖真实标签
-                            MusicRepository.init(appContext)
+                            MusicRepository.ensureInitialized(appContext)
                             MusicRepository.upsertSongsSuspend(
                                 songs = listOf(parsed),
                                 refreshLibrary = true,

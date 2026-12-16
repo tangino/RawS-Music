@@ -1558,6 +1558,13 @@ class MainActivity : ComponentActivity() {
                 updatePredictiveBackRegistration()
             }
         }
+        var manualLyricMatchSong by remember { mutableStateOf<AudioFile?>(null) }
+        val manualLyricActions = remember {
+            com.rawsmusic.core.ui.widget.player.ManualLyricMatchActions(
+                onOpen = { target -> manualLyricMatchSong = target },
+                getCurrentSong = { playerController?.currentSong?.value },
+            )
+        }
         RawSMusicTheme(key = themeKey) {
             com.rawsmusic.core.ui.widget.bitmaps.MainSceneHdrWindow(
                 navigation = mainNavState,
@@ -1575,6 +1582,7 @@ class MainActivity : ComponentActivity() {
             // providing this only inside AppMainLayout leaves the player on the compact fallback.
             androidx.compose.runtime.CompositionLocalProvider(
                 com.rawsmusic.core.ui.scene.LocalRawWindowLayoutProfile provides windowLayoutProfile,
+                com.rawsmusic.core.ui.widget.player.LocalManualLyricMatchActions provides manualLyricActions,
             ) {
             val rootColor = MiuixTheme.colorScheme.background
             top.yukonga.miuix.kmp.basic.Scaffold(
@@ -1679,6 +1687,65 @@ class MainActivity : ComponentActivity() {
                             AppPreferences.UI.lastUpdateNotesVersionName = installedVersionName
                             showUpdateNotes = false
                         }
+                    }
+                    manualLyricMatchSong?.let { targetSong ->
+                        val hasOverride = remember(targetSong.path, targetSong.cueTrackIndex) {
+                            com.rawsmusic.module.scanner.LyricOverrideStore.hasOverride(targetSong)
+                        }
+                        com.rawsmusic.core.ui.widget.player.ManualOnlineLyricMatchDialog(
+                            song = targetSong,
+                            hasManualOverride = hasOverride,
+                            onApplyLyric = { song, lrcContent ->
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        com.rawsmusic.module.scanner.LyricOverrideStore.write(
+                                            song = song,
+                                            content = lrcContent,
+                                            suffix = ".raws.lrc",
+                                        )
+                                        com.rawsmusic.module.online.lyric.OnlineLyricFetcher.clearCacheForSong(
+                                            title = song.title,
+                                            artist = song.artist,
+                                        )
+                                    }.onSuccess {
+                                        withContext(Dispatchers.Main) {
+                                            lyricsCoordinator.loadLyricsForSong(song)
+                                            AppNoticeBus.post(
+                                                message = getString(
+                                                    com.rawsmusic.core.ui.R.string.manual_lyric_applied_notice,
+                                                    song.displayName,
+                                                ),
+                                                icon = AppNoticeIcon.LYRICS,
+                                            )
+                                        }
+                                    }.onFailure { error ->
+                                        AppLogger.e("ManualLyric", "apply failed", error)
+                                        AppNoticeBus.error(
+                                            getString(com.rawsmusic.core.ui.R.string.manual_lyric_apply_failed)
+                                        )
+                                    }
+                                }
+                            },
+                            onResetOverride = { song ->
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    com.rawsmusic.module.scanner.LyricOverrideStore.clear(song)
+                                    com.rawsmusic.module.online.lyric.OnlineLyricFetcher.clearCacheForSong(
+                                        title = song.title,
+                                        artist = song.artist,
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        lyricsCoordinator.loadLyricsForSong(song)
+                                        AppNoticeBus.post(
+                                            message = getString(
+                                                com.rawsmusic.core.ui.R.string.manual_lyric_reset_notice
+                                            ),
+                                            icon = AppNoticeIcon.LYRICS,
+                                        )
+                                    }
+                                }
+                            },
+                            onDismiss = { manualLyricMatchSong = null },
+                        )
                     }
                 }
             }
@@ -4816,9 +4883,13 @@ class MainActivity : ComponentActivity() {
         applySystemBarsVisibility()
     }
 
+    private fun supportsFullscreenToggle(): Boolean =
+        resources.configuration.screenWidthDp >= 600
+
     private fun applySystemBarsVisibility() {
+        val effectiveFullscreen = supportsFullscreenToggle() && isFullscreenMode
         systemBarsHelper.setFullscreenMode(
-            fullscreen = isFullscreenMode,
+            fullscreen = effectiveFullscreen,
             statusBarHidden = com.rawsmusic.module.data.prefs.AppPreferences.UI.isStatusBarHidden,
         )
     }
