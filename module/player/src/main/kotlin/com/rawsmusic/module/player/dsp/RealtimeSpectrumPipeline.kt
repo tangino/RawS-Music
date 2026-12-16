@@ -205,11 +205,16 @@ class RealtimeSpectrumPipeline(
     }
 
     fun setPlaying(value: Boolean) {
+        val changed = playing != value
         playing = value
         if (!value) {
             frameLock.withLock {
                 clearRingLocked()
             }
+            lastTickNs = 0L
+        } else if (changed) {
+            // 暂停恢复播放时重置帧间隔基准，避免首帧时间差跳变导致频谱卡顿或冻结
+            lastTickNs = 0L
         }
     }
 

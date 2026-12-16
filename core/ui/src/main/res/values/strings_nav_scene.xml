@@ -62,7 +62,7 @@
     <string name="play_history_empty">暂无历史播放记录</string>
     <string name="side_rail_edit_button">编辑菜单</string>
     <string name="side_rail_edit_dialog_title">自定义侧栏菜单</string>
-    <string name="side_rail_edit_dialog_hint">勾选需要在左侧导航栏显示的菜单项，主页固定保留</string>
+    <string name="side_rail_edit_dialog_hint">勾选显示项，按住右侧手柄可上下拖动排序，主页固定保留</string>
     <string name="side_rail_edit_reset">恢复默认</string>
     <string name="side_rail_edit_done">完成</string>
 </resources>

@@ -208,10 +208,19 @@ fun LyricPage(
     var audioMotionShowScaleY by remember { mutableStateOf(AppPreferences.UI.AudioMotion.showScaleY) }
     var audioMotionSolidBgEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgEnabled) }
     var audioMotionSolidBgColorArgb by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgColorArgb) }
-    var audioMotionRenderEngine by remember { mutableStateOf(AppPreferences.UI.AudioMotion.renderEngine.coerceIn(0, 1)) }
     var spectrumTargetFps by remember { mutableStateOf(AppPreferences.UI.AudioMotion.targetFps) }
     var vinylCoverAlpha by remember { mutableStateOf(AppPreferences.UI.lyricVinylCoverAlpha) }
+    var vinylCoverScale by remember { mutableStateOf(AppPreferences.UI.lyricVinylCoverScale) }
     var spectrumShowLyrics by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowLyrics) }
+    var spectrumCleanScreen by remember { mutableStateOf(false) }
+    var cleanHideSongInfo by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideSongInfo) }
+    var cleanHideLyrics by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideLyrics) }
+    var cleanHideControls by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideControls) }
+    LaunchedEffect(showBarSpectrum) {
+        if (!showBarSpectrum && spectrumCleanScreen) {
+            spectrumCleanScreen = false
+        }
+    }
     var vinylMode by remember { mutableStateOf(false) }
     var containerSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var containerRootOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -374,7 +383,7 @@ fun LyricPage(
     val latestSwipeDownEnd by rememberUpdatedState(onCoverSwipeDownEnd)
     val headerSwipeModifier = Modifier
         .onSizeChanged { headerHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-        .then(if (interactionEnabled) Modifier.pointerInput(Unit) {
+        .then(if (interactionEnabled && !parentOwnsHorizontalSwipe) Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                 val pointerId = down.id
@@ -610,9 +619,10 @@ fun LyricPage(
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                            onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else if (audioMotionRenderEngine == 1) {
+                    } else {
                         FullScreenAudioMotionSpectrumView(
                             audioSpectrum = audioSpectrum,
                             audioSpectrumState = audioSpectrumState,
@@ -642,36 +652,7 @@ fun LyricPage(
                             vinylProgress = 0f,
                             resetTrigger = currentSong?.path,
                             onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        FullScreenAudioMotionWebView(
-                            isPlaying = isPlaying,
-                            brightColor = brightestColor,
-                            accentColor = accent,
-                            topPadding = spectrumTopPadding,
-                            drawMode = audioMotionMode,
-                            barColorMode = audioMotionBarColorMode,
-                            sensitivity = audioMotionSensitivity,
-                            gradient = audioMotionGradient,
-                            minFreqHz = audioMotionMinFreq,
-                            maxFreqHz = audioMotionMaxFreq,
-                            frequencyScale = audioMotionFrequencyScale,
-                            linearAmplitude = audioMotionLinearAmplitude,
-                            fftSize = audioMotionFftSize,
-                            ledBars = audioMotionLedBars,
-                            roundBars = audioMotionRoundBars,
-                            barWidthDp = spectrumBarWidthDp,
-                            showPeakCaps = spectrumShowPeakCaps,
-                            showReflection = spectrumShowReflection,
-                            showScaleX = audioMotionShowScaleX,
-                            showScaleY = audioMotionShowScaleY,
-                            mirrorMode = audioMotionMirrorMode,
-                            smoothing = audioMotionSmoothing,
-                            targetFps = spectrumTargetFps,
-                            vinylProgress = 0f,
-                            resetTrigger = currentSong?.path,
-                            onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                            onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -754,8 +735,12 @@ fun LyricPage(
                     )
                 }
             }
-            val showHeaderInlineLyric = showBarSpectrum && spectrumShowLyrics && containerSizePx.width >= with(LocalDensity.current) { 520.dp.toPx() }
-            val showPortraitSubHeaderLyric = showBarSpectrum && spectrumShowLyrics && containerSizePx.width > 0 && !showHeaderInlineLyric
+            val cleanActive = showBarSpectrum && spectrumCleanScreen
+            val hideSongInfo = cleanActive && cleanHideSongInfo
+            val hideLyrics = cleanActive && cleanHideLyrics
+            val hideControls = cleanActive && cleanHideControls
+            val showHeaderInlineLyric = showBarSpectrum && spectrumShowLyrics && !hideLyrics && containerSizePx.width >= with(LocalDensity.current) { 520.dp.toPx() }
+            val showPortraitSubHeaderLyric = showBarSpectrum && spectrumShowLyrics && !hideLyrics && containerSizePx.width > 0 && !showHeaderInlineLyric
 
             when (lyricTopLayoutStyle) {
                 LyricTopLayoutStyle.Current -> {
@@ -787,10 +772,12 @@ fun LyricPage(
                             },
                             headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
                             showHeaderInlineLyricSlot = showHeaderInlineLyric,
+                            hideSongInfo = hideSongInfo,
+                            hideControls = hideControls,
                             vinylProgress = vinylProgress,
-                            showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
+                            showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f && !hideSongInfo,
                             onCoverClick = {
-                                if (interactionEnabled) {
+                                if (interactionEnabled && !hideSongInfo) {
                                     vinylMode = !vinylMode
                                 }
                             },
@@ -824,6 +811,8 @@ fun LyricPage(
                             },
                             headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
                             showHeaderInlineLyricSlot = showHeaderInlineLyric,
+                            hideSongInfo = hideSongInfo,
+                            hideControls = hideControls,
                             modifier = headerSwipeModifier
                                 .padding(start = 18.dp, top = 4.dp, end = 18.dp)
                         )
@@ -859,10 +848,12 @@ fun LyricPage(
                                 },
                                 headerInlineLyric = if (showHeaderInlineLyric) activeSpectrumLyric else null,
                                 showHeaderInlineLyricSlot = showHeaderInlineLyric,
+                                hideSongInfo = hideSongInfo,
+                                hideControls = hideControls,
                                 vinylProgress = vinylProgress,
-                                showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f,
+                                showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f && !hideSongInfo,
                                 onCoverClick = {
-                                    if (interactionEnabled) {
+                                    if (interactionEnabled && !hideSongInfo) {
                                         vinylMode = !vinylMode
                                     }
                                 },
@@ -911,6 +902,7 @@ fun LyricPage(
                     vinylProgress = vinylProgress,
                     spectrumMode = showBarSpectrum,
                     coverAlpha = if (showBarSpectrum) vinylCoverAlpha else 1f,
+                    coverScale = if (showBarSpectrum) vinylCoverScale else 0.73f,
                     containerSizePx = containerSizePx,
                     containerRootOrigin = containerRootOrigin,
                     sourceCoverRectInRoot = measuredSourceRect,
@@ -1050,13 +1042,16 @@ fun LyricPage(
             audioMotionShowScaleY = audioMotionShowScaleY,
             audioMotionSolidBgEnabled = audioMotionSolidBgEnabled,
             audioMotionSolidBgColorArgb = audioMotionSolidBgColorArgb,
-            audioMotionRenderEngine = audioMotionRenderEngine,
             targetFps = spectrumTargetFps,
             barWidthDp = spectrumBarWidthDp,
             showPeakCaps = spectrumShowPeakCaps,
             showReflection = spectrumShowReflection,
             vinylCoverAlpha = vinylCoverAlpha,
+            vinylCoverScale = vinylCoverScale,
             showLyrics = spectrumShowLyrics,
+            cleanHideSongInfo = cleanHideSongInfo,
+            cleanHideLyrics = cleanHideLyrics,
+            cleanHideControls = cleanHideControls,
             onSpectrumStyleChange = { style ->
                 val clamped = style.coerceIn(0, 1)
                 spectrumStyle = clamped
@@ -1161,11 +1156,6 @@ fun LyricPage(
                 audioMotionSolidBgColorArgb = opaque
                 AppPreferences.UI.AudioMotion.solidBgColorArgb = opaque
             },
-            onAudioMotionRenderEngineChange = { engine ->
-                val clamped = engine.coerceIn(0, 1)
-                audioMotionRenderEngine = clamped
-                AppPreferences.UI.AudioMotion.renderEngine = clamped
-            },
             onBarWidthChange = { newWidth ->
                 val clamped = newWidth.coerceIn(3f, 16f)
                 spectrumBarWidthDp = clamped
@@ -1186,6 +1176,11 @@ fun LyricPage(
                 vinylCoverAlpha = clamped
                 AppPreferences.UI.lyricVinylCoverAlpha = clamped
             },
+            onVinylCoverScaleChange = { scale ->
+                val clamped = scale.coerceIn(0.73f, 1.0f)
+                vinylCoverScale = clamped
+                AppPreferences.UI.lyricVinylCoverScale = clamped
+            },
             onShowLyricsChange = { enabled ->
                 spectrumShowLyrics = enabled
                 AppPreferences.UI.lyricSpectrumShowLyrics = enabled
@@ -1194,6 +1189,18 @@ fun LyricPage(
                 val sanitized = if (fps in setOf(0, 30, 60, 120)) fps else 0
                 spectrumTargetFps = sanitized
                 AppPreferences.UI.AudioMotion.targetFps = sanitized
+            },
+            onCleanHideSongInfoChange = { enabled ->
+                cleanHideSongInfo = enabled
+                AppPreferences.UI.AudioMotion.cleanHideSongInfo = enabled
+            },
+            onCleanHideLyricsChange = { enabled ->
+                cleanHideLyrics = enabled
+                AppPreferences.UI.AudioMotion.cleanHideLyrics = enabled
+            },
+            onCleanHideControlsChange = { enabled ->
+                cleanHideControls = enabled
+                AppPreferences.UI.AudioMotion.cleanHideControls = enabled
             },
             onResetDefaults = {
                 spectrumStyle = 0
@@ -1216,13 +1223,16 @@ fun LyricPage(
                 audioMotionShowScaleY = true
                 audioMotionSolidBgEnabled = false
                 audioMotionSolidBgColorArgb = 0xFF000000L
-                audioMotionRenderEngine = 0
                 spectrumTargetFps = 0
                 spectrumBarWidthDp = 7.5f
                 spectrumShowPeakCaps = true
                 spectrumShowReflection = true
                 vinylCoverAlpha = 1.0f
+                vinylCoverScale = 0.73f
                 spectrumShowLyrics = true
+                cleanHideSongInfo = true
+                cleanHideLyrics = true
+                cleanHideControls = true
                 AppPreferences.UI.lyricSpectrumStyle = 0
                 AppPreferences.UI.lyricSpectrumWaveColorMode = 0
                 AppPreferences.UI.AudioMotion.mode = AudioMotionDrawMode.Bars.value
@@ -1243,7 +1253,6 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.showScaleY = true
                 AppPreferences.UI.AudioMotion.solidBgEnabled = false
                 AppPreferences.UI.AudioMotion.solidBgColorArgb = 0xFF000000L
-                AppPreferences.UI.AudioMotion.renderEngine = 0
                 AppPreferences.UI.AudioMotion.targetFps = 0
                 AppPreferences.UI.AudioMotion.showPeaks = true
                 AppPreferences.UI.AudioMotion.reflexEnabled = true
@@ -1251,7 +1260,11 @@ fun LyricPage(
                 AppPreferences.UI.lyricSpectrumShowPeakCaps = true
                 AppPreferences.UI.lyricSpectrumShowReflection = true
                 AppPreferences.UI.lyricVinylCoverAlpha = 1.0f
+                AppPreferences.UI.lyricVinylCoverScale = 0.73f
                 AppPreferences.UI.lyricSpectrumShowLyrics = true
+                AppPreferences.UI.AudioMotion.cleanHideSongInfo = true
+                AppPreferences.UI.AudioMotion.cleanHideLyrics = true
+                AppPreferences.UI.AudioMotion.cleanHideControls = true
             },
             onDismiss = { showSpectrumSettings = false },
         )
@@ -2255,6 +2268,8 @@ private fun LyricHeader(
     onOpenSpectrumSettings: () -> Unit = {},
     headerInlineLyric: SpectrumHeaderLyricLine? = null,
     showHeaderInlineLyricSlot: Boolean = false,
+    hideSongInfo: Boolean = false,
+    hideControls: Boolean = false,
     vinylProgress: Float = 0f,
     showCover: Boolean,
     onCoverClick: () -> Unit = {},
@@ -2262,11 +2277,164 @@ private fun LyricHeader(
     onCoverBoundsChanged: (PlayerLyricsRect?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val animateLongText = LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere
+    val animateLongText = showHeaderInlineLyricSlot || (LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere)
     val latestOnCoverBoundsChanged by rememberUpdatedState(onCoverBoundsChanged)
-    val coverShiftPx = with(LocalDensity.current) { (73.dp + 18.dp).toPx() }
+    val coverGap = if (showHeaderInlineLyricSlot) 14.dp else 18.dp
+    val coverShiftPx = with(LocalDensity.current) { (73.dp + coverGap).toPx() }
+    val songInfoAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (hideSongInfo) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(220),
+        label = "lyric-header-song-info-alpha",
+    )
+    val controlsAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (hideControls) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(220),
+        label = "lyric-header-controls-alpha",
+    )
     DisposableEffect(Unit) {
         onDispose { latestOnCoverBoundsChanged(null) }
+    }
+    if (showHeaderInlineLyricSlot) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            // 左右对称预留宽度，确保中间歌词始终绝对水平居中于屏幕正中央
+            val sideReserve = if (maxWidth >= 720.dp) 232.dp else 198.dp
+            val songInfoMaxWidth = (sideReserve - 73.dp - coverGap - 8.dp).coerceIn(104.dp, 144.dp)
+
+            Row(
+                modifier = Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverThumb(
+                    coverPath = coverPath,
+                    title = currentSong?.displayName.orEmpty(),
+                    modifier = coverGestureModifier
+                        .size(73.dp)
+                        .clickable(
+                            enabled = !hideSongInfo,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onCoverClick,
+                        )
+                        .onGloballyPositioned { coordinates ->
+                            val bounds = coordinates.boundsInRoot()
+                            latestOnCoverBoundsChanged(
+                                PlayerLyricsRect(
+                                    left = bounds.left,
+                                    top = bounds.top,
+                                    right = bounds.right,
+                                    bottom = bounds.bottom
+                                )
+                            )
+                        }
+                        .graphicsLayer { alpha = if (showCover) songInfoAlpha else 0f }
+                )
+                Spacer(Modifier.width(coverGap))
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = songInfoMaxWidth)
+                        .graphicsLayer {
+                            // 黑胶展开封面飞走后，标题与歌手平滑左移补齐左边缘，消除左上角空洞
+                            translationX = -coverShiftPx * vinylProgress.coerceIn(0f, 1f)
+                            alpha = songInfoAlpha
+                        }
+                ) {
+                    SharedMarqueeText(
+                        text = currentSong?.displayName ?: stringResource(R.string.player_no_song),
+                        explicitBadge = com.rawsmusic.core.common.model.LocalLyricExplicit.isExplicit(currentSong),
+                        color = primaryColor,
+                        fontSizeSp = 23f,
+                        fontWeight = FontWeight.Bold,
+                        edgeFeather = 0.dp,
+                        forceMarquee = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(32.dp),
+                        visible = animateLongText
+                    )
+                    SharedMarqueeText(
+                        text = artistLine(currentSong),
+                        color = secondaryColor,
+                        fontSizeSp = 15f,
+                        fontWeight = FontWeight.SemiBold,
+                        edgeFeather = 0.dp,
+                        forceMarquee = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(23.dp),
+                        visible = animateLongText
+                    )
+                    OnlinePlaybackBusyBadge(
+                        song = currentSong,
+                        color = secondaryColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = sideReserve),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (headerInlineLyric != null) {
+                    SpectrumHeaderHorizontalLyricBar(
+                        lyric = headerInlineLyric,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .graphicsLayer { alpha = controlsAlpha },
+            ) {
+                AnimatedVisibility(
+                    visible = showBarSpectrum,
+                    enter = fadeIn(androidx.compose.animation.core.tween(180)),
+                    exit = fadeOut(androidx.compose.animation.core.tween(140)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LyricSpectrumSettingsButton(
+                            primaryColor = primaryColor,
+                            onClick = { if (!hideControls) onOpenSpectrumSettings() },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                }
+                LyricSpectrumToggleChip(
+                    showBarSpectrum = showBarSpectrum,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    onClick = { if (!hideControls) onToggleBarSpectrum() },
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .onGloballyPositioned { coordinates ->
+                            onMoreBoundsChanged(coordinates.boundsInRoot())
+                        }
+                        .clickable(enabled = !hideControls, onClick = onMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(moreIconRes),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+        return
     }
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -2278,6 +2446,7 @@ private fun LyricHeader(
             modifier = coverGestureModifier
                 .size(73.dp)
                 .clickable(
+                    enabled = !hideSongInfo,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onCoverClick,
@@ -2293,7 +2462,7 @@ private fun LyricHeader(
                         )
                     )
                 }
-                .graphicsLayer { alpha = if (showCover) 1f else 0f }
+                .graphicsLayer { alpha = if (showCover) songInfoAlpha else 0f }
         )
         Spacer(Modifier.width(18.dp))
         Column(
@@ -2308,6 +2477,7 @@ private fun LyricHeader(
                 .graphicsLayer {
                     // 黑胶展开封面飞走后，标题与歌手平滑左移补齐左边缘，消除左上角空洞
                     translationX = -coverShiftPx * vinylProgress.coerceIn(0f, 1f)
+                    alpha = songInfoAlpha
                 }
         ) {
             SharedMarqueeText(
@@ -2316,22 +2486,24 @@ private fun LyricHeader(
                 color = primaryColor,
                 fontSizeSp = 25f,
                 fontWeight = FontWeight.Bold,
-                edgeFeather = 10.dp,
+                edgeFeather = 0.dp,
+                forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(34.dp),
-                visible = animateLongText
+                visible = true
             )
             SharedMarqueeText(
                 text = artistLine(currentSong),
                 color = secondaryColor,
                 fontSizeSp = 17f,
                 fontWeight = FontWeight.SemiBold,
-                edgeFeather = 8.dp,
+                edgeFeather = 0.dp,
+                forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(25.dp),
-                visible = animateLongText
+                visible = true
             )
             // 歌词页没有时间轴，在线曲的「正在寻源/缓冲」放在标题下方，
             // 让用户在音频就绪前知道这是准备中而不是卡住。
@@ -2359,41 +2531,46 @@ private fun LyricHeader(
             }
         }
         Spacer(Modifier.width(12.dp))
-        AnimatedVisibility(
-            visible = showBarSpectrum,
-            enter = fadeIn(androidx.compose.animation.core.tween(180)),
-            exit = fadeOut(androidx.compose.animation.core.tween(140)),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LyricSpectrumSettingsButton(
-                    primaryColor = primaryColor,
-                    onClick = onOpenSpectrumSettings,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-        }
-        LyricSpectrumToggleChip(
-            showBarSpectrum = showBarSpectrum,
-            primaryColor = primaryColor,
-            secondaryColor = secondaryColor,
-            onClick = onToggleBarSpectrum,
-        )
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .onGloballyPositioned { coordinates ->
-                    onMoreBoundsChanged(coordinates.boundsInRoot())
+            AnimatedVisibility(
+                visible = showBarSpectrum,
+                enter = fadeIn(androidx.compose.animation.core.tween(180)),
+                exit = fadeOut(androidx.compose.animation.core.tween(140)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LyricSpectrumSettingsButton(
+                        primaryColor = primaryColor,
+                        onClick = { if (!hideControls) onOpenSpectrumSettings() },
+                    )
+                    Spacer(Modifier.width(8.dp))
                 }
-                .clickable(onClick = onMore),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(moreIconRes),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(secondaryColor),
-                modifier = Modifier.size(28.dp)
+            }
+            LyricSpectrumToggleChip(
+                showBarSpectrum = showBarSpectrum,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                onClick = { if (!hideControls) onToggleBarSpectrum() },
             )
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .onGloballyPositioned { coordinates ->
+                        onMoreBoundsChanged(coordinates.boundsInRoot())
+                    }
+                    .clickable(enabled = !hideControls, onClick = onMore),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(moreIconRes),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(secondaryColor),
+                    modifier = Modifier.size(28.dp)
+                )
+            }
         }
     }
 }
@@ -2411,9 +2588,133 @@ private fun LyricTitleOnlyHeader(
     onOpenSpectrumSettings: () -> Unit = {},
     headerInlineLyric: SpectrumHeaderLyricLine? = null,
     showHeaderInlineLyricSlot: Boolean = false,
+    hideSongInfo: Boolean = false,
+    hideControls: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val animateLongText = LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere
+    val animateLongText = showHeaderInlineLyricSlot || (LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere)
+    val songInfoAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (hideSongInfo) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(220),
+        label = "lyric-title-only-song-info-alpha",
+    )
+    val controlsAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (hideControls) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(220),
+        label = "lyric-title-only-controls-alpha",
+    )
+    if (showHeaderInlineLyricSlot) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(60.dp),
+        ) {
+            val sideReserve = if (maxWidth >= 680.dp) 196.dp else 172.dp
+            val songInfoMaxWidth = (sideReserve - 16.dp).coerceIn(110.dp, 156.dp)
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .widthIn(max = songInfoMaxWidth)
+                    .graphicsLayer { alpha = songInfoAlpha }
+            ) {
+                SharedMarqueeText(
+                    text = currentSong?.displayName ?: stringResource(R.string.player_no_song),
+                    explicitBadge = com.rawsmusic.core.common.model.LocalLyricExplicit.isExplicit(currentSong),
+                    color = primaryColor,
+                    fontSizeSp = 20f,
+                    fontWeight = FontWeight.Bold,
+                    edgeFeather = 0.dp,
+                    forceMarquee = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp),
+                    visible = animateLongText
+                )
+                SharedMarqueeText(
+                    text = artistLine(currentSong),
+                    color = secondaryColor,
+                    fontSizeSp = 14f,
+                    fontWeight = FontWeight.SemiBold,
+                    edgeFeather = 0.dp,
+                    forceMarquee = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp),
+                    visible = animateLongText
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = sideReserve),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (headerInlineLyric != null) {
+                    SpectrumHeaderHorizontalLyricBar(
+                        lyric = headerInlineLyric,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .graphicsLayer { alpha = controlsAlpha },
+            ) {
+                OnlinePlaybackBusyBadge(
+                    song = currentSong,
+                    color = secondaryColor,
+                    fontSizeSp = 10f,
+                    spinnerSize = 10.dp,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+                AnimatedVisibility(
+                    visible = showBarSpectrum,
+                    enter = fadeIn(androidx.compose.animation.core.tween(180)),
+                    exit = fadeOut(androidx.compose.animation.core.tween(140)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LyricSpectrumSettingsButton(
+                            primaryColor = primaryColor,
+                            onClick = { if (!hideControls) onOpenSpectrumSettings() },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                }
+                LyricSpectrumToggleChip(
+                    showBarSpectrum = showBarSpectrum,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    onClick = { if (!hideControls) onToggleBarSpectrum() },
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .onGloballyPositioned { coordinates ->
+                            onMoreBoundsChanged(coordinates.boundsInRoot())
+                        }
+                        .clickable(enabled = !hideControls, onClick = onMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(moreIconRes),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -2421,11 +2722,11 @@ private fun LyricTitleOnlyHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
-            modifier = if (showHeaderInlineLyricSlot) {
+            modifier = (if (showHeaderInlineLyricSlot) {
                 Modifier.widthIn(min = 120.dp, max = 230.dp)
             } else {
                 Modifier.weight(1f)
-            }
+            }).graphicsLayer { alpha = songInfoAlpha }
         ) {
             SharedMarqueeText(
                 text = currentSong?.displayName ?: stringResource(R.string.player_no_song),
@@ -2433,22 +2734,24 @@ private fun LyricTitleOnlyHeader(
                 color = primaryColor,
                 fontSizeSp = 21f,
                 fontWeight = FontWeight.Bold,
-                edgeFeather = 10.dp,
+                edgeFeather = 0.dp,
+                forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(29.dp),
-                visible = animateLongText
+                visible = true
             )
             SharedMarqueeText(
                 text = artistLine(currentSong),
                 color = secondaryColor,
                 fontSizeSp = 15f,
                 fontWeight = FontWeight.SemiBold,
-                edgeFeather = 8.dp,
+                edgeFeather = 0.dp,
+                forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(23.dp),
-                visible = animateLongText
+                visible = true
             )
         }
         if (showHeaderInlineLyricSlot) {
@@ -2476,41 +2779,46 @@ private fun LyricTitleOnlyHeader(
             modifier = Modifier.padding(end = 8.dp),
         )
         Spacer(Modifier.width(12.dp))
-        AnimatedVisibility(
-            visible = showBarSpectrum,
-            enter = fadeIn(androidx.compose.animation.core.tween(180)),
-            exit = fadeOut(androidx.compose.animation.core.tween(140)),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LyricSpectrumSettingsButton(
-                    primaryColor = primaryColor,
-                    onClick = onOpenSpectrumSettings,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-        }
-        LyricSpectrumToggleChip(
-            showBarSpectrum = showBarSpectrum,
-            primaryColor = primaryColor,
-            secondaryColor = secondaryColor,
-            onClick = onToggleBarSpectrum,
-        )
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .onGloballyPositioned { coordinates ->
-                    onMoreBoundsChanged(coordinates.boundsInRoot())
+            AnimatedVisibility(
+                visible = showBarSpectrum,
+                enter = fadeIn(androidx.compose.animation.core.tween(180)),
+                exit = fadeOut(androidx.compose.animation.core.tween(140)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LyricSpectrumSettingsButton(
+                        primaryColor = primaryColor,
+                        onClick = { if (!hideControls) onOpenSpectrumSettings() },
+                    )
+                    Spacer(Modifier.width(8.dp))
                 }
-                .clickable(onClick = onMore),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(moreIconRes),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(secondaryColor),
-                modifier = Modifier.size(25.dp)
+            }
+            LyricSpectrumToggleChip(
+                showBarSpectrum = showBarSpectrum,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                onClick = { if (!hideControls) onToggleBarSpectrum() },
             )
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .onGloballyPositioned { coordinates ->
+                        onMoreBoundsChanged(coordinates.boundsInRoot())
+                    }
+                    .clickable(enabled = !hideControls, onClick = onMore),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(moreIconRes),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(secondaryColor),
+                    modifier = Modifier.size(25.dp)
+                )
+            }
         }
     }
 }
@@ -2828,13 +3136,16 @@ private fun LyricSpectrumSettingsDialog(
     audioMotionShowScaleY: Boolean,
     audioMotionSolidBgEnabled: Boolean,
     audioMotionSolidBgColorArgb: Long,
-    audioMotionRenderEngine: Int,
     targetFps: Int,
     barWidthDp: Float,
     showPeakCaps: Boolean,
     showReflection: Boolean,
     vinylCoverAlpha: Float,
+    vinylCoverScale: Float,
     showLyrics: Boolean,
+    cleanHideSongInfo: Boolean,
+    cleanHideLyrics: Boolean,
+    cleanHideControls: Boolean,
     onSpectrumStyleChange: (Int) -> Unit,
     onWaveColorModeChange: (Int) -> Unit,
     onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
@@ -2855,18 +3166,22 @@ private fun LyricSpectrumSettingsDialog(
     onAudioMotionShowScaleYChange: (Boolean) -> Unit,
     onAudioMotionSolidBgEnabledChange: (Boolean) -> Unit,
     onAudioMotionSolidBgColorChange: (Long) -> Unit,
-    onAudioMotionRenderEngineChange: (Int) -> Unit,
     onBarWidthChange: (Float) -> Unit,
     onShowPeakCapsChange: (Boolean) -> Unit,
     onShowReflectionChange: (Boolean) -> Unit,
     onVinylCoverAlphaChange: (Float) -> Unit,
+    onVinylCoverScaleChange: (Float) -> Unit,
     onShowLyricsChange: (Boolean) -> Unit,
     onTargetFpsChange: (Int) -> Unit,
+    onCleanHideSongInfoChange: (Boolean) -> Unit,
+    onCleanHideLyricsChange: (Boolean) -> Unit,
+    onCleanHideControlsChange: (Boolean) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!show) return
     val scheme = MiuixTheme.colorScheme
+    var selectedTab by remember { mutableStateOf(0) }
     RawMiuixOverlayDialog(
         show = true,
         title = stringResource(R.string.lyric_spectrum_settings),
@@ -2874,6 +3189,16 @@ private fun LyricSpectrumSettingsDialog(
         onDismissRequest = onDismiss,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // 顶部 Tab：频谱参数 / 清屏选项
+            SpectrumOptionSegmentRow(
+                options = listOf(
+                    stringResource(R.string.lyric_spectrum_tab_params),
+                    stringResource(R.string.lyric_spectrum_tab_clean_screen),
+                ),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+            )
+            Spacer(Modifier.height(12.dp))
             // 配置项区域支持垂直滚动，防止横屏等矮视口下挤压底部操作按钮
             Column(
                 modifier = Modifier
@@ -2882,6 +3207,82 @@ private fun LyricSpectrumSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+            if (selectedTab == 1) {
+                Text(
+                    text = stringResource(R.string.lyric_spectrum_clean_hint),
+                    color = scheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_song_info),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_song_info_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = cleanHideSongInfo,
+                        onCheckedChange = onCleanHideSongInfoChange,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_lyrics),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_lyrics_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = cleanHideLyrics,
+                        onCheckedChange = onCleanHideLyricsChange,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_controls),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_clean_hide_controls_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = cleanHideControls,
+                        onCheckedChange = onCleanHideControlsChange,
+                    )
+                }
+            } else {
                 // 0. 频谱样式切换：audioMotion / 极光波浪
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -2919,24 +3320,6 @@ private fun LyricSpectrumSettingsDialog(
                     )
                 }
             } else {
-                // 0.5 渲染方式切换：audioMotion.js（官方 WebView）/ 安卓原生（Canvas）
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.audiomotion_render_engine_title),
-                        color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                    SpectrumOptionSegmentRow(
-                        options = listOf(
-                            stringResource(R.string.audiomotion_render_engine_webview),
-                            stringResource(R.string.audiomotion_render_engine_native),
-                        ),
-                        selectedIndex = audioMotionRenderEngine.coerceIn(0, 1),
-                        onSelect = onAudioMotionRenderEngineChange,
-                    )
-                }
-
                 // 1. 显示样式：Bars / FFT / Graph
                 val drawModes = AudioMotionDrawMode.entries
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3613,6 +3996,37 @@ private fun LyricSpectrumSettingsDialog(
                 )
             }
 
+            // 通用：黑胶转盘封面大小（底座不变，最小为默认 73%，最大 100% 覆盖底座）
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_vinyl_size),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    Text(
+                        text = "${kotlin.math.round(vinylCoverScale.coerceIn(0.73f, 1f) * 100f).toInt()}%",
+                        color = scheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = vinylCoverScale.coerceIn(0.73f, 1.0f),
+                    onValueChange = { raw ->
+                        val snapped = (kotlin.math.round(raw * 100f) / 100f).coerceIn(0.73f, 1.0f)
+                        onVinylCoverScaleChange(snapped)
+                    },
+                    valueRange = 0.73f..1.0f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             // 通用：频谱页顶部横向歌词显示开关
             Row(
                 modifier = Modifier
@@ -3660,6 +4074,7 @@ private fun LyricSpectrumSettingsDialog(
                     selectedIndex = fpsOptions.indexOf(targetFps).coerceAtLeast(0),
                     onSelect = { idx -> onTargetFpsChange(fpsOptions.getOrElse(idx) { 0 }) },
                 )
+            }
             }
             }
 
@@ -4105,17 +4520,23 @@ private fun FullScreenAuroraWaveSpectrumView(
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val subBandCount = 32
     val bandCount = 5
     val samplePoints = 96
+    val waveHistorySize = 48
     LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
 
     val smoothedBins = remember { FloatArray(subBandCount) }
     val binBaselines = remember { FloatArray(subBandCount) }
     val bandEnergies = remember { FloatArray(bandCount) }
     val bandPhases = remember { FloatArray(bandCount) { it * 1.35f } }
+    // 每个频段维护一段向外传播的波前历史环形缓冲：声音在中心起伏后，能量波包向左右两侧连续流动扩散
+    val bandWaveHistory = remember { Array(bandCount) { FloatArray(waveHistorySize) } }
+    val waveHeadIndex = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val waveStepFraction = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val animationTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
 
     val fillPath = remember { androidx.compose.ui.graphics.Path() }
@@ -4156,6 +4577,9 @@ private fun FullScreenAuroraWaveSpectrumView(
             smoothedBins.fill(0f)
             binBaselines.fill(0f)
             bandEnergies.fill(0f)
+            for (b in 0 until bandCount) bandWaveHistory[b].fill(0f)
+            waveHeadIndex.intValue = 0
+            waveStepFraction.floatValue = 0f
             lastResetTrigger = resetTrigger
         }
     }
@@ -4201,6 +4625,9 @@ private fun FullScreenAuroraWaveSpectrumView(
 
     LaunchedEffect(Unit) {
         var lastTime = androidx.compose.runtime.withFrameNanos { it }
+        var flowAccumSec = 0f
+        // 固定传播步长（约 45 步/秒），保证 30/60/120fps 下波峰向两侧流动的速度完全一致
+        val flowStepSec = 0.022f
         while (true) {
             val now = androidx.compose.runtime.withFrameNanos { it }
             val fpsCap = latestTargetFps
@@ -4291,8 +4718,21 @@ private fun FullScreenAuroraWaveSpectrumView(
                 val prevE = bandEnergies[b]
                 val nextE = prevE + (combinedBand - prevE) * if (combinedBand >= prevE) bandAttack else bandDecay
                 bandEnergies[b] = if (nextE < 0.003f) 0f else nextE
-                bandPhases[b] += dt * (spec.phaseSpeed * (0.45f + bandEnergies[b] * 1.65f))
+                bandPhases[b] += dt * (spec.phaseSpeed * (0.65f + bandEnergies[b] * 2.15f))
             }
+
+            // 按固定时间步推进波前环形缓冲，让每个频段的起伏能量波包从中心持续向左右两侧流动
+            flowAccumSec += dt
+            var head = waveHeadIndex.intValue
+            while (flowAccumSec >= flowStepSec) {
+                flowAccumSec -= flowStepSec
+                head = (head + 1) % waveHistorySize
+                for (b in 0 until bandCount) {
+                    bandWaveHistory[b][head] = bandEnergies[b]
+                }
+            }
+            waveHeadIndex.intValue = head
+            waveStepFraction.floatValue = (flowAccumSec / flowStepSec).coerceIn(0f, 1f)
 
             animationTickState.longValue = now
         }
@@ -4304,11 +4744,14 @@ private fun FullScreenAuroraWaveSpectrumView(
     val topPad = topPadding + (8f + 18f * vp).dp
     val bottomPad = (20f + 22f * vp).dp
 
+    val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
     Box(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onDoubleTap = { onDoubleTap() },
+                    onDoubleTap = { latestOnDoubleTap() },
+                    onLongPress = { latestOnLongPress() },
                 )
             }
             .padding(
@@ -4336,9 +4779,17 @@ private fun FullScreenAuroraWaveSpectrumView(
 
             // 1. 静音/基础水平发光细线（两端渐隐至透明）
             var totalEnergy = 0f
-            for (b in 0 until bandCount) totalEnergy += bandEnergies[b]
+            var maxWaveEnergy = 0f
+            for (b in 0 until bandCount) {
+                totalEnergy += bandEnergies[b]
+                if (bandEnergies[b] > maxWaveEnergy) maxWaveEnergy = bandEnergies[b]
+                val hist = bandWaveHistory[b]
+                for (h in 0 until waveHistorySize step 4) {
+                    if (hist[h] > maxWaveEnergy) maxWaveEnergy = hist[h]
+                }
+            }
             val avgEnergy = (totalEnergy / bandCount).coerceIn(0f, 1f)
-            val baseLineAlpha = (0.42f + avgEnergy * 0.45f).coerceIn(0.38f, 0.88f)
+            val baseLineAlpha = (0.42f + maxOf(avgEnergy, maxWaveEnergy * 0.6f) * 0.45f).coerceIn(0.38f, 0.88f)
             drawCache.baseLineBrush?.let { baseBrush ->
                 drawLine(
                     brush = baseBrush,
@@ -4350,43 +4801,76 @@ private fun FullScreenAuroraWaveSpectrumView(
                 )
             }
 
-            if (avgEnergy <= 0.003f) return@Canvas
+            if (maxWaveEnergy <= 0.003f) return@Canvas
 
             val invSamplePoints = 1f / samplePoints.toFloat()
             val stepX = width * invSamplePoints
+            val headIdx = waveHeadIndex.intValue
+            val subStepFrac = waveStepFraction.floatValue
+            // 从频段中心到最远边缘对应的传播延迟步数，让波峰起伏后清晰流向左右两侧并柔顺消散
+            val flowSpanSteps = (waveHistorySize - 3).toFloat()
 
-            // 2. 绘制 5 个独立频段的丝绸极光波浪（不同颜色对应不同频段起伏）
+            // 2. 绘制 5 个独立频段的丝绸极光波浪（声音起伏后沿左右双向流动扩散）
             for (b in 0 until bandCount) {
                 val energy = bandEnergies[b]
-                if (energy <= 0.004f) continue
+                val history = bandWaveHistory[b]
+                var bandHasSignal = energy > 0.004f
+                if (!bandHasSignal) {
+                    for (h in 0 until waveHistorySize step 3) {
+                        if (history[h] > 0.004f) {
+                            bandHasSignal = true
+                            break
+                        }
+                    }
+                }
+                if (!bandHasSignal) continue
                 val spec = bandSpecs[b]
                 val phase = bandPhases[b]
                 val bandSpatialWeights = spatialWeights[b]
-                val piFreqPrimary = (Math.PI * spec.freqCycles).toFloat()
-                val piFreqHarmonic = (Math.PI * (spec.freqCycles * 1.75f)).toFloat()
-                val harmonicPhase = phase * 1.32f
+                val piFreqPrimary = (Math.PI * (spec.freqCycles * 1.45f)).toFloat()
+                val piFreqHarmonic = (Math.PI * (spec.freqCycles * 2.35f)).toFloat()
+                val harmonicPhase = phase * 1.38f
                 val spanNorm = spec.endNorm - spec.startNorm
                 val ampScale = spec.direction * spec.amplitudeWeight * maxHalfAmp
-                val energyBase = energy * 0.62f
 
-                // 在 96 个采样点上计算当前频段的连续起伏波形
+                // 在 96 个采样点上计算当前频段的连续起伏与向两侧扩散的流动波形
                 for (s in 0..samplePoints) {
                     val u = s * invSamplePoints
+                    val distFromCenter = kotlin.math.abs(u - spec.centerPos)
 
-                    // 从该频段区间内插值取局部真实 FFT 细节，增强每一处峰谷的真实音频响应
+                    // 采样向外传播的延迟能量波包：中心处实时响应，越靠两侧越呈现刚刚起伏向外流动的波峰
+                    val delaySteps = (distFromCenter * 1.55f * flowSpanSteps + subStepFrac)
+                        .coerceIn(0f, flowSpanSteps)
+                    val step0 = delaySteps.toInt()
+                    val step1 = (step0 + 1).coerceAtMost(waveHistorySize - 1)
+                    val frac = delaySteps - step0
+                    val idx0 = (headIdx - step0 + waveHistorySize) % waveHistorySize
+                    val idx1 = (headIdx - step1 + waveHistorySize) % waveHistorySize
+                    val propagatedEnergy = history[idx0] * (1f - frac) + history[idx1] * frac
+
+                    // 从该频段区间内插值取局部真实 FFT 细节，增强每一处峰谷的瞬态响应
                     val binPos = (spec.startNorm + u * spanNorm) * (subBandCount - 1)
                     val b0 = binPos.toInt().coerceIn(0, subBandCount - 1)
                     val b1 = (b0 + 1).coerceIn(0, subBandCount - 1)
                     val bf = binPos - b0
                     val localBin = smoothedBins[b0] * (1f - bf) + smoothedBins[b1] * bf
 
-                    // 叠加主流动波与次级谐波，形成自然交织的丝绸波峰（上下双向均有柔和起伏）
-                    val wavePrimary = kotlin.math.sin((u * piFreqPrimary + phase).toDouble()).toFloat()
-                    val waveHarmonic = kotlin.math.sin((u * piFreqHarmonic - harmonicPhase).toDouble()).toFloat()
-                    val shapedWave = 0.52f + 0.34f * wavePrimary + 0.14f * waveHarmonic
+                    // 双向外行波（distFromCenter * k - phase）：波纹严格从频段中心同时向左右两边滑行流动
+                    val wavePrimary = kotlin.math.sin((distFromCenter * piFreqPrimary - phase).toDouble()).toFloat()
+                    val waveHarmonic = kotlin.math.sin((distFromCenter * piFreqHarmonic - harmonicPhase).toDouble()).toFloat()
+                    val shapedWave = 0.56f + 0.30f * wavePrimary + 0.14f * waveHarmonic
 
-                    val signedDisplacement = edgeWindows[s] * bandSpatialWeights[s] * shapedWave *
-                        (energyBase + localBin * 0.38f) * ampScale
+                    // 融合「向外流动的传播波包」与「中心瞬态起伏」
+                    val centerBlend = (1f - (distFromCenter * 2.2f).coerceIn(0f, 1f))
+                    val combinedEnergy = propagatedEnergy * 0.72f +
+                        energy * (0.14f + 0.14f * centerBlend) +
+                        localBin * 0.18f * (0.45f + 0.55f * centerBlend)
+
+                    val signedDisplacement = edgeWindows[s] *
+                        (0.45f + 0.55f * bandSpatialWeights[s]) *
+                        shapedWave *
+                        combinedEnergy *
+                        ampScale
                     ysBuffer[s] = centerY + signedDisplacement
                 }
 
@@ -4482,6 +4966,7 @@ private fun FullScreenBarSpectrumView(
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val maxBars = 160
@@ -4752,6 +5237,7 @@ private fun LyricVinylDiscOverlay(
     vinylProgress: Float,
     spectrumMode: Boolean = false,
     coverAlpha: Float = 1f,
+    coverScale: Float = 0.73f,
     containerSizePx: androidx.compose.ui.unit.IntSize,
     containerRootOrigin: Offset,
     sourceCoverRectInRoot: PlayerLyricsRect?,
@@ -4845,8 +5331,8 @@ private fun LyricVinylDiscOverlay(
             minOf(widthPx * 0.72f, heightPx * 0.42f)
         }
     }).coerceIn(minDiscPx, maxDiscPx)
-    // 圆形封面直径占黑胶外径 73%（参考红圈比例），完整覆盖中心标签并保留精致黑胶外环
-    val targetCoverDiameterPx = targetDiscDiameterPx * 0.73f
+    // 圆形封面直径相对黑胶底座外径的比例（默认 73%，最大 100% 完全覆盖底座，底座本身尺寸不变）
+    val targetCoverDiameterPx = targetDiscDiameterPx * coverScale.coerceIn(0.73f, 1.0f)
 
     // 细腻弧线位移 + 尺寸插值 + 方形圆角(10dp)平滑变形为正圆(50%)
     val arcOffsetY = kotlin.math.sin(vinylProgress * Math.PI).toFloat() * with(density) { 18.dp.toPx() }

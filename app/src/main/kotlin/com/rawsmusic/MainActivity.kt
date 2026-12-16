@@ -3634,6 +3634,13 @@ class MainActivity : ComponentActivity() {
                     }
                     aiPerformanceController.bindSong(currentSong)
                 }
+                val effectivePlayerIsPlaying = !displayingRequestedSong && playState == PlayState.PLAYING
+                LaunchedEffect(effectivePlayerIsPlaying) {
+                    realtimeSpectrumPipeline.setPlaying(effectivePlayerIsPlaying)
+                    if (effectivePlayerIsPlaying && visualizerUiRequested) {
+                        updateAudioVisualizerRuntimeState("playback_resumed")
+                    }
+                }
                 com.rawsmusic.core.ui.widget.ComposePlayerContainer(
                     sceneState = playerSceneState,
                     currentSong = currentSong,
@@ -3645,7 +3652,7 @@ class MainActivity : ComponentActivity() {
                     nextGestureArtworkKey = playerController?.previewNextSong(queue)?.let { song ->
                         song.resolvePlaybackArtworkKey(resolveSongCoverForCompose(song))
                     },
-                    isPlaying = !displayingRequestedSong && playState == PlayState.PLAYING,
+                    isPlaying = effectivePlayerIsPlaying,
                     currentPositionMs = displayPositionMs,
                     currentPositionState = localStandardPositionState,
                     totalDurationMs = effectiveDurationMs,

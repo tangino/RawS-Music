@@ -203,6 +203,15 @@
     <string name="lyric_mode_switch_to_lyrics">歌词</string>
     <string name="lyric_spectrum_settings">频谱设置</string>
     <string name="lyric_spectrum_settings_summary">实时调整全屏柱状频谱的外观参数</string>
+    <string name="lyric_spectrum_tab_params">频谱参数</string>
+    <string name="lyric_spectrum_tab_clean_screen">清屏选项</string>
+    <string name="lyric_spectrum_clean_hint">在全屏频谱页面长按屏幕可随时切换清屏模式，下方可自定义清屏时要隐藏的元素。</string>
+    <string name="lyric_spectrum_clean_hide_song_info">隐藏歌曲信息</string>
+    <string name="lyric_spectrum_clean_hide_song_info_summary">清屏时隐藏左上角封面、歌曲名与歌手</string>
+    <string name="lyric_spectrum_clean_hide_lyrics">隐藏歌词</string>
+    <string name="lyric_spectrum_clean_hide_lyrics_summary">如果当前已开启显示歌词，清屏时一并隐藏</string>
+    <string name="lyric_spectrum_clean_hide_controls">隐藏按钮</string>
+    <string name="lyric_spectrum_clean_hide_controls_summary">清屏时隐藏右上角设置、切换与更多按钮</string>
     <string name="lyric_spectrum_bar_width">频谱单条宽度</string>
     <string name="lyric_spectrum_show_peak_caps">显示顶端跳跃小块</string>
     <string name="lyric_spectrum_show_peak_caps_summary">在每根频谱柱顶端显示缓降峰值方块</string>
@@ -214,6 +223,7 @@
     <string name="lyric_spectrum_wave_color_neon">霓虹多色</string>
     <string name="lyric_spectrum_wave_color_cover">跟随封面</string>
     <string name="lyric_spectrum_vinyl_alpha">转盘封面透明度</string>
+    <string name="lyric_spectrum_vinyl_size">转盘封面大小</string>
     <string name="lyric_spectrum_show_lyrics">频谱页显示歌词</string>
     <string name="lyric_spectrum_show_lyrics_summary">在频谱页面顶部横向切换显示当前歌词</string>
     <string name="lyric_spectrum_target_fps">绘制帧率</string>
@@ -426,9 +436,6 @@
     <string name="player_more_visualizer_ripple">涟漪</string>
     <string name="player_more_visualizer_aurora_mountain">极光山脉</string>
     <string name="player_more_visualizer_audiomotion">audioMotion</string>
-    <string name="audiomotion_render_engine_title">渲染方式</string>
-    <string name="audiomotion_render_engine_webview">audioMotion.js</string>
-    <string name="audiomotion_render_engine_native">安卓原生</string>
     <string name="audiomotion_draw_mode_title">显示样式</string>
     <string name="audiomotion_mode_bars">Bars（柱状）</string>
     <string name="audiomotion_mode_fft">FFT（离散）</string>

@@ -430,14 +430,16 @@ fun PlaylistScreen(
             else -> 5
         }
     }
-    // 估算单张 1:1 封面网格卡片高度 + 外层上下间距，供虚拟列表精确排版不裁切
-    val gridRowHeightDp = remember(screenWidthDp, useTabletLayout, gridColumnCount) {
+    // 估算单张 1:1 封面网格卡片高度 + 外层上下间距，纳入系统字体缩放与中文行高余量，确保小屏下底部歌曲数量绝不被裁切
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val gridRowHeightDp = remember(screenWidthDp, useTabletLayout, gridColumnCount, fontScale) {
         val sideRailWidth = if (useTabletLayout) 184f else 0f
-        val contentWidth = (screenWidthDp - sideRailWidth - 32f).coerceAtLeast(240f)
+        val horizontalPadding = if (useTabletLayout) 32f else 24f
+        val contentWidth = (screenWidthDp - sideRailWidth - horizontalPadding).coerceAtLeast(240f)
         val totalGap = 10f * (gridColumnCount - 1)
         val cardWidth = (contentWidth - totalGap) / gridColumnCount.toFloat()
-        // 卡片内边距 8dp*2 + 正方形封面 (cardWidth - 16dp) + 文字区 42dp + 外层 vertical 10dp
-        (cardWidth + 54f).dp
+        // 封面 (cardWidth - 16dp) + 卡片上下内边距 16dp + 间距 9dp + 标题/数量双行 (40dp * fontScale) + 行间距与安全余量 22dp
+        (cardWidth + 31f + 40f * fontScale).dp
     }
     val headerCoverVisibilityAlpha by animateFloatAsState(
         targetValue = if (showHeaderCover) 1f else 0f,

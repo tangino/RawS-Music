@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
@@ -204,14 +206,16 @@ private fun NormalMiniArtwork(
     modifier: Modifier = Modifier,
     artworkSize: Dp = 44.dp
 ) {
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestOnLongPress by rememberUpdatedState(onDoubleTapToggleMode)
     Box(
         modifier = modifier.pointerInput(Unit) {
             detectTapGestures(
-                onTap = { onSingleTap() },
+                onTap = { latestOnSingleTap() },
                 // Supplying onDoubleTap makes Compose defer onTap until the platform double-tap
-                // timeout expires. Keep opening the player immediate and retain the artwork-mode
-                // shortcut on long press instead.
-                onLongPress = { onDoubleTapToggleMode() }
+                // timeout expires. Keep opening the player immediate and retain the shortcut on
+                // long press instead.
+                onLongPress = { latestOnLongPress() }
             )
         },
         contentAlignment = Alignment.Center
@@ -246,11 +250,13 @@ private fun OriginalMiniArtwork(
 ) {
     val visualSize = originalMiniPlayerArtworkVisualSizeDp(artworkSize.value).dp
     val safeCorner = minOf(cornerRadius, visualSize / 2f).coerceAtLeast(0.dp)
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestOnLongPress by rememberUpdatedState(onDoubleTapToggleMode)
     Box(
         modifier = modifier.pointerInput(Unit) {
             detectTapGestures(
-                onTap = { onSingleTap() },
-                onLongPress = { onDoubleTapToggleMode() },
+                onTap = { latestOnSingleTap() },
+                onLongPress = { latestOnLongPress() },
             )
         },
         contentAlignment = Alignment.Center,
@@ -282,11 +288,13 @@ private fun VinylMiniArtwork(
     modifier: Modifier = Modifier,
     artworkScale: Float = 1f,
 ) {
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestOnLongPress by rememberUpdatedState(onDoubleTapToggleMode)
     Box(
         modifier = modifier.pointerInput(Unit) {
             detectTapGestures(
-                onTap = { onSingleTap() },
-                onLongPress = { onDoubleTapToggleMode() }
+                onTap = { latestOnSingleTap() },
+                onLongPress = { latestOnLongPress() }
             )
         },
         contentAlignment = Alignment.CenterStart
@@ -417,5 +425,136 @@ private fun MiniCoverPlaceholder(modifier: Modifier = Modifier) {
             radius = radius * 0.12f,
             center = center
         )
+    }
+}
+
+/**
+ * 迷你播放栏收起态：旋转唱片圆盘 + 外围圆形进度条。
+ * 单击打开播放页，再次长按展开回完整进度条。
+ */
+@Composable
+internal fun CollapsedMiniPlayerDisc(
+    coverPath: String?,
+    contentDescription: String?,
+    isPlaying: Boolean,
+    progress: Float,
+    progressColor: Color,
+    isLight: Boolean,
+    artworkVisible: Boolean,
+    onSingleTap: () -> Unit,
+    onLongPressExpand: () -> Unit,
+    onCoverBoundsChanged: (RectF?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestOnLongPressExpand by rememberUpdatedState(onLongPressExpand)
+    val latestOnCoverBoundsChanged by rememberUpdatedState(onCoverBoundsChanged)
+    var rotationDeg by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastFrameMs = withFrameMillis { it }
+        while (isActive) {
+            val nowMs = withFrameMillis { it }
+            val deltaMs = (nowMs - lastFrameMs).coerceIn(0L, 100L)
+            lastFrameMs = nowMs
+            // 16 秒匀速旋转一圈，暂停时保留当前角度，恢复播放无缝衔接
+            rotationDeg = (rotationDeg + deltaMs * 360f / 16_000f) % 360f
+        }
+    }
+
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val trackColor = if (isLight) {
+        Color.Black.copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.20f)
+    }
+
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { latestOnSingleTap() },
+                    onLongPress = { latestOnLongPressExpand() },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // 外围圆形进度条环
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 3.dp.toPx()
+            val inset = strokePx / 2f + 1.5.dp.toPx()
+            val diameter = (size.minDimension - inset * 2f).coerceAtLeast(1f)
+            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+            val arcSize = androidx.compose.ui.geometry.Size(diameter, diameter)
+            drawArc(
+                color = trackColor,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = strokePx,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                ),
+            )
+            if (clampedProgress > 0.001f) {
+                drawArc(
+                    color = progressColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * clampedProgress,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = strokePx,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    ),
+                )
+            }
+        }
+
+        // 内部旋转圆形专辑封面
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(6.dp)
+                .rotate(rotationDeg)
+                .clip(CircleShape)
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInRoot()
+                    latestOnCoverBoundsChanged(
+                        RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (artworkVisible) {
+                CoverVisual(
+                    coverPath = coverPath?.takeIf { it.isNotBlank() },
+                    contentDescription = contentDescription,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    targetSize = 256,
+                )
+            }
+            // 唱片中心小圆孔高光点缀
+            Canvas(modifier = Modifier.size(10.dp)) {
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    radius = size.minDimension * 0.48f,
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f),
+                    radius = size.minDimension * 0.48f,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.25f),
+                    radius = size.minDimension * 0.20f,
+                )
+            }
+        }
     }
 }

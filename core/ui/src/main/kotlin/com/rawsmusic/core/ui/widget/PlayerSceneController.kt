@@ -314,7 +314,8 @@ class PlayerSceneController {
     }
 
     fun updateCoverSwipeUpDrag(ratio: Float) {
-        if (!standaloneLyricsEnabled && !mainPlayerSheetDragActive) return
+        val isLyricDrag = fromScene == Scene.LYRIC || toScene == Scene.LYRIC
+        if (!standaloneLyricsEnabled && !mainPlayerSheetDragActive && !isLyricDrag) return
         if (mainPlayerSheetDragActive) {
             updateMainPlayerSheetExpansion(mainPlayerSheetDragStartExpansion + ratio)
             return
@@ -323,7 +324,8 @@ class PlayerSceneController {
     }
 
     fun endCoverSwipeUpDrag(shouldOpen: Boolean, duration: Long = SCENE_ANIM_DURATION, velocity: Float = 0f) {
-        if (!standaloneLyricsEnabled && !mainPlayerSheetDragActive) return
+        val isLyricDrag = fromScene == Scene.LYRIC || toScene == Scene.LYRIC
+        if (!standaloneLyricsEnabled && !mainPlayerSheetDragActive && !isLyricDrag) return
         if (mainPlayerSheetDragActive) {
             settleMainPlayerSheet(expanded = shouldOpen, velocity = velocity)
             return

@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,9 +94,11 @@ import com.rawsmusic.core.ui.scene.CoverTransitionTarget
 import com.rawsmusic.core.ui.scene.NavScene
 import com.rawsmusic.core.ui.scene.bottomNavigationLabel
 import com.rawsmusic.core.ui.widget.flow.usesReferenceStaticForeground
+import com.rawsmusic.core.ui.widget.CollapsedMiniPlayerDisc
 import com.rawsmusic.core.ui.widget.ComposeMiniPlayer
 import com.rawsmusic.core.ui.widget.utils.InteractiveHighlight
 import com.rawsmusic.core.ui.widget.flow.darkAlbumGradient
+import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.BottomBarMaterial
 import com.rawsmusic.module.data.prefs.BottomBarStyle
 import com.rawsmusic.module.data.prefs.BottomNavigationCompactStyle
@@ -195,6 +198,12 @@ fun GlassBottomChrome(
     val latestExpandEnd by rememberUpdatedState(onExpandDragEnd)
     val gestureGeometry = remember { BottomChromeGestureGeometry() }
     var dragProgress by remember { mutableFloatStateOf(0f) }
+    var collapsedToDisc by remember { mutableStateOf(AppPreferences.UI.miniPlayerCollapsedToDisc) }
+    val collapseProgress by animateFloatAsState(
+        targetValue = if (collapsedToDisc) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+        label = "mini-player-disc-collapse",
+    )
 
     val geometry = environment.geometry
     val compact = environment.layoutClass == BottomChromeLayoutClass.Compact
@@ -533,13 +542,28 @@ fun GlassBottomChrome(
                 )
             }
 
+            val discSize = miniHeight.coerceAtLeast(56.dp)
+            // 收起时停靠在原迷你播放栏左侧封面位置，让进度条从右向左自然收缩成圆盘，再次长按向右展开
+            val collapsedShiftX = miniOpticalShiftX - (miniWidth - discSize) / 2f
+            val actualMiniWidth = lerpDp(miniWidth, discSize, collapseProgress)
+            val actualMiniHeight = lerpDp(miniHeight, discSize, collapseProgress)
+            val actualMiniShiftX = lerpDp(miniOpticalShiftX, collapsedShiftX, collapseProgress)
+            val actualMiniCorner = lerpDp(miniCorner, discSize / 2f, collapseProgress)
+            val actualMiniShape = if (collapseProgress >= 0.92f) {
+                androidx.compose.foundation.shape.CircleShape
+            } else {
+                miniPlayerSurfaceShape(actualMiniCorner, miniPlayerStyle.cornerCurve)
+            }
+            val barContentAlpha = (1f - collapseProgress * 1.6f).coerceIn(0f, 1f)
+            val discContentAlpha = ((collapseProgress - 0.2f) / 0.8f).coerceIn(0f, 1f)
+
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .offset(x = miniOpticalShiftX)
+                    .offset(x = actualMiniShiftX)
                     .padding(bottom = miniBottomInset)
-                    .width(miniWidth)
-                    .height(miniHeight)
+                    .width(actualMiniWidth)
+                    .height(actualMiniHeight)
                     .graphicsLayer {
                         // PLAYER and bottom chrome share the controller's single transition clock.
                         val playerProgress = playerProgressProvider()
@@ -550,7 +574,7 @@ fun GlassBottomChrome(
                         // alone leaves those effects outside the new accessory edge (a rectangular
                         // color block above and a colored trail below the rounded corner).
                         // Clip the *whole* physical MiniPlayer RenderNode to the same live shape.
-                        shape = miniShape
+                        shape = actualMiniShape
                         clip = true
                         // This holder is the shared artwork's collapsed endpoint. Do not move
                         // or scale it underneath the actor and publish those animated bounds
@@ -566,104 +590,133 @@ fun GlassBottomChrome(
                         Modifier.glassSurfaceModifier(
                             material = bottomBarMaterial,
                             backdrop = backdrop,
-                            shape = miniShape,
+                            shape = actualMiniShape,
                             accentColor = accentColor,
                             isLight = isLight,
                             performanceMode = performanceMode,
                         )
                     ),
             ) {
-                ComposeMiniPlayer(
-                    title = title,
-                    artist = artist,
-                    lyricText = lyricText,
-                    lyricTranslation = lyricTranslation,
-                    lyricSong = lyricSong,
-                    isPlaying = isPlaying,
-                    progress = progress,
-                    playbackPositionMs = playbackPositionMs,
-                    playbackDurationMs = playbackDurationMs,
-                    coverPath = coverPath,
-                    currentSong = currentSong,
-                    automaticCrossfadeTargetPath = automaticCrossfadeTargetPath,
-                    previousSong = previousSong,
-                    nextSong = nextSong,
-                    queueCurrentIndex = queueCurrentIndex,
-                    queueSize = queueSize,
-                    artworkVisible = artworkVisible,
-                    animateArtwork = false,
-                    backdrop = backdrop,
-                    drawBackground = false,
-                    drawOuterProgress = progressEffects.showOuterProgress,
-                    drawInlineProgress = true,
-                    inlineProgressColor = foregroundAccentColor,
-                    inlineProgressBubbles = !performanceMode && progressEffects.bubbleCount > 0,
-                    inlineProgressDirection = progressEffects.direction,
-                    inlineProgressBubbleCount = if (performanceMode) 0 else progressEffects.bubbleCount,
-                    inlineProgressBubbleMotion = progressEffects.bubbleMotion,
-                    inlineProgressBubbleSpeed = progressEffects.bubbleSpeed,
-                    inlineProgressHighEnergyHighlight = !performanceMode && progressEffects.highEnergyHighlight,
-                    inlineProgressBubbleOrigin = progressEffects.bubbleOrigin,
-                    containerHeight = miniHeight,
-                    containerShape = miniShape,
-                    clipContent = true,
-                    contentPaddingStart = if (compact) {
-                        lerpDp(environment.compactLeading, 8.dp, morphProgress)
-                    } else {
-                        environment.regularHorizontal
-                    },
-                    contentPaddingEnd = if (compact) {
-                        lerpDp(environment.compactTrailing, 10.dp, morphProgress)
-                    } else {
-                        environment.regularHorizontal
-                    },
-                    contentPaddingVertical = if (compact) {
-                        lerpDp(environment.compactVertical, 5.dp, morphProgress)
-                    } else {
-                        environment.regularVertical
-                    },
-                    playPauseVisualSize = 32.dp,
-                    playPauseTouchSize = 44.dp,
-                    showPreviousControl = miniPlayerControls.showPrevious,
-                    previousIconRes = R.drawable.ic_rewind_fill,
-                    playPausePosition = miniPlayerControls.playPausePosition,
-                    showSkipNextControl = miniPlayerControls.secondaryAction != MiniPlayerSecondaryAction.HIDDEN,
-                    skipNextIconRes = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
-                        R.drawable.ic_queue_music
-                    } else {
-                        R.drawable.ic_speed_fill
-                    },
-                    skipNextImageVector = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
-                        MiuixIcons.Regular.ListView
-                    } else {
-                        null
-                    },
-                    secondaryControlVisualSize = 28.dp,
-                    secondaryControlTouchSize = 44.dp,
-                    secondaryControlVisibility = mediaControlVisibility,
-                    artworkSize = miniPlayerStyle.artworkSizeDp.dp,
-                    artworkConstraintHeight = minOf(
-                        miniPlayerStyle.expandedHeightDp,
-                        miniPlayerStyle.compactHeightDp,
-                    ).dp,
-                    originalArtworkCornerRadius = miniPlayerStyle.originalArtworkCornerRadiusDp.dp,
-                    artworkTextGap = miniPlayerStyle.artworkTextGapDp.dp,
-                    controlGap = miniPlayerStyle.controlGapDp.dp,
-                    onPlayPause = onPlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    // Horizontal pager transport is always the real queue next action.  The visible
-                    // secondary button may be remapped to Queue without changing swipe semantics.
-                    onSkipNext = onSkipNext,
-                    onSecondaryAction = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
-                        onOpenQueue
-                    } else {
-                        onSkipNext
-                    },
-                    onClick = onOpenPlayer,
-                    onCoverBoundsChanged = onCoverBoundsChanged,
-                    onCoverTargetChanged = onCoverTargetChanged,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (collapseProgress < 0.99f) {
+                    ComposeMiniPlayer(
+                        title = title,
+                        artist = artist,
+                        lyricText = lyricText,
+                        lyricTranslation = lyricTranslation,
+                        lyricSong = lyricSong,
+                        isPlaying = isPlaying,
+                        progress = progress,
+                        playbackPositionMs = playbackPositionMs,
+                        playbackDurationMs = playbackDurationMs,
+                        coverPath = coverPath,
+                        currentSong = currentSong,
+                        automaticCrossfadeTargetPath = automaticCrossfadeTargetPath,
+                        previousSong = previousSong,
+                        nextSong = nextSong,
+                        queueCurrentIndex = queueCurrentIndex,
+                        queueSize = queueSize,
+                        artworkVisible = artworkVisible,
+                        animateArtwork = false,
+                        backdrop = backdrop,
+                        drawBackground = false,
+                        drawOuterProgress = progressEffects.showOuterProgress,
+                        drawInlineProgress = true,
+                        inlineProgressColor = foregroundAccentColor,
+                        inlineProgressBubbles = !performanceMode && progressEffects.bubbleCount > 0,
+                        inlineProgressDirection = progressEffects.direction,
+                        inlineProgressBubbleCount = if (performanceMode) 0 else progressEffects.bubbleCount,
+                        inlineProgressBubbleMotion = progressEffects.bubbleMotion,
+                        inlineProgressBubbleSpeed = progressEffects.bubbleSpeed,
+                        inlineProgressHighEnergyHighlight = !performanceMode && progressEffects.highEnergyHighlight,
+                        inlineProgressBubbleOrigin = progressEffects.bubbleOrigin,
+                        containerHeight = actualMiniHeight,
+                        containerShape = actualMiniShape,
+                        clipContent = true,
+                        contentPaddingStart = if (compact) {
+                            lerpDp(environment.compactLeading, 8.dp, morphProgress)
+                        } else {
+                            environment.regularHorizontal
+                        },
+                        contentPaddingEnd = if (compact) {
+                            lerpDp(environment.compactTrailing, 10.dp, morphProgress)
+                        } else {
+                            environment.regularHorizontal
+                        },
+                        contentPaddingVertical = if (compact) {
+                            lerpDp(environment.compactVertical, 5.dp, morphProgress)
+                        } else {
+                            environment.regularVertical
+                        },
+                        playPauseVisualSize = 32.dp,
+                        playPauseTouchSize = 44.dp,
+                        showPreviousControl = miniPlayerControls.showPrevious,
+                        previousIconRes = R.drawable.ic_rewind_fill,
+                        playPausePosition = miniPlayerControls.playPausePosition,
+                        showSkipNextControl = miniPlayerControls.secondaryAction != MiniPlayerSecondaryAction.HIDDEN,
+                        skipNextIconRes = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
+                            R.drawable.ic_queue_music
+                        } else {
+                            R.drawable.ic_speed_fill
+                        },
+                        skipNextImageVector = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
+                            MiuixIcons.Regular.ListView
+                        } else {
+                            null
+                        },
+                        secondaryControlVisualSize = 28.dp,
+                        secondaryControlTouchSize = 44.dp,
+                        secondaryControlVisibility = mediaControlVisibility,
+                        artworkSize = miniPlayerStyle.artworkSizeDp.dp,
+                        artworkConstraintHeight = minOf(
+                            miniPlayerStyle.expandedHeightDp,
+                            miniPlayerStyle.compactHeightDp,
+                        ).dp,
+                        originalArtworkCornerRadius = miniPlayerStyle.originalArtworkCornerRadiusDp.dp,
+                        artworkTextGap = miniPlayerStyle.artworkTextGapDp.dp,
+                        controlGap = miniPlayerStyle.controlGapDp.dp,
+                        onPlayPause = onPlayPause,
+                        onSkipPrevious = onSkipPrevious,
+                        // Horizontal pager transport is always the real queue next action.  The visible
+                        // secondary button may be remapped to Queue without changing swipe semantics.
+                        onSkipNext = onSkipNext,
+                        onSecondaryAction = if (miniPlayerControls.secondaryAction == MiniPlayerSecondaryAction.QUEUE) {
+                            onOpenQueue
+                        } else {
+                            onSkipNext
+                        },
+                        onClick = onOpenPlayer,
+                        onArtworkLongPress = {
+                            collapsedToDisc = true
+                            AppPreferences.UI.miniPlayerCollapsedToDisc = true
+                        },
+                        onCoverBoundsChanged = if (!collapsedToDisc) onCoverBoundsChanged else ({}),
+                        onCoverTargetChanged = onCoverTargetChanged,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = barContentAlpha },
+                    )
+                }
+
+                if (collapseProgress > 0.01f) {
+                    CollapsedMiniPlayerDisc(
+                        coverPath = coverPath,
+                        contentDescription = title,
+                        isPlaying = isPlaying,
+                        progress = progress,
+                        progressColor = foregroundAccentColor,
+                        isLight = isLight,
+                        artworkVisible = artworkVisible,
+                        onSingleTap = onOpenPlayer,
+                        onLongPressExpand = {
+                            collapsedToDisc = false
+                            AppPreferences.UI.miniPlayerCollapsedToDisc = false
+                        },
+                        onCoverBoundsChanged = if (collapsedToDisc) onCoverBoundsChanged else ({}),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = discContentAlpha },
+                    )
+                }
             }
         }
     }

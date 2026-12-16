@@ -854,6 +854,23 @@ class PlayerService : LifecycleService() {
             return START_NOT_STICKY
         }
         val action = intent?.action
+        // 若刚触发上滑退出程序（onTaskRemoved），拦截系统 1 秒后重建的空 Intent 或残留的状态更新回调，
+        // 仅允许用户主动重新发起播放/切歌操作时恢复服务。
+        if (taskRemovedShutdown) {
+            val isExplicitUserResume = action == ACTION_PLAY ||
+                action == ACTION_TOGGLE_PLAYBACK ||
+                action == ACTION_NEXT ||
+                action == ACTION_PREVIOUS
+            if (!isExplicitUserResume) {
+                Log.i("PlayerService", "onStartCommand ignored after task removal: action=$action")
+                stopForegroundCompat(removeNotification = true)
+                runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            taskRemovedShutdown = false
+            isRunning = true
+        }
         if (action.isNullOrBlank()) {
             val lastWasPlaying = AppPreferences.Player.lastPlayStateOrdinal == PlayState.PLAYING.ordinal
             if (lastWasPlaying) {
@@ -871,14 +888,17 @@ class PlayerService : LifecycleService() {
         val activelyPlaying = currentPlayState == PlayState.PLAYING ||
             controller.playState.value == PlayState.PLAYING
         val usbProtected = controller.isUsbExclusiveActive() || AppPreferences.Player.usbExclusiveRequested
-        return if (activelyPlaying || usbProtected) START_STICKY else START_NOT_STICKY
+        return if (!taskRemovedShutdown && (activelyPlaying || usbProtected)) START_STICKY else START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.i("PlayerService", "onTaskRemoved: stopping playback and clearing notifications")
+        // 0. 立即置停机守卫并持久化 PAUSED 状态，防止异步回调或系统 Sticky 重建在 1 秒后重新拉起通知栏
+        taskRemovedShutdown = true
+        isRunning = false
+        AppPreferences.Player.lastPlayStateOrdinal = PlayState.PAUSED.ordinal
         val controller = playerController
         // 1. 停止当前播放（若正在播放或缓冲）并关闭后台更新任务，防止任务结束后异步回调再次弹出通知
-        isRunning = false
         mediaPublicationHandler?.removeCallbacksAndMessages(null)
         playerServiceHandler?.removeCallbacksAndMessages(null)
         positionUpdateJob?.cancel()
@@ -2769,6 +2789,8 @@ class PlayerService : LifecycleService() {
 
     @Volatile
     private var isForegroundStarted = false
+    @Volatile
+    private var taskRemovedShutdown = false
 
     private fun updateLiveLyricNotification(positionMs: Long = lastKnownPosition) {
         val externalHandler = mediaPublicationHandler
@@ -2942,6 +2964,7 @@ class PlayerService : LifecycleService() {
     }
 
     private fun updateNotification() {
+        if (taskRemovedShutdown || !isRunning) return
         val handler = mediaPublicationHandler
         if (handler != null && Looper.myLooper() == handler.looper) {
             updateNotificationNow()
@@ -2951,6 +2974,7 @@ class PlayerService : LifecycleService() {
     }
 
     private fun updateNotificationNow() {
+        if (taskRemovedShutdown || !isRunning) return
         updateLiveLyricNotification()
         publishSuperIslandLyric()
         val notification = buildNotification()

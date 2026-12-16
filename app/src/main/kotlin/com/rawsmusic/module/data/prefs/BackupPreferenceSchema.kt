@@ -155,7 +155,6 @@ internal object BackupPreferenceSchema {
         put("ui_audiomotion_show_scale_y", ValueType.BOOLEAN)
         put("ui_audiomotion_solid_bg_enabled", ValueType.BOOLEAN)
         put("ui_audiomotion_solid_bg_color_argb", ValueType.LONG)
-        put("ui_audiomotion_render_engine", ValueType.INT)
         put("ui_blur_enabled", ValueType.BOOLEAN)
         put("ui_bottom_bar_enabled", ValueType.BOOLEAN)
         put("ui_default_bg_enabled", ValueType.BOOLEAN)

@@ -34,9 +34,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.data.prefs.BottomBarMaterial
@@ -48,8 +55,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,6 +89,7 @@ import com.rawsmusic.core.ui.widget.virtuallist.VirtualListPersistentRuntime
 import com.rawsmusic.core.ui.systemui.rawStableStatusBarTopPadding
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -171,6 +183,19 @@ private val PersistentLibraryRailScenes = listOf(
     NavScene.PODCAST,
 )
 
+private fun resolveOrderedPersistentLibraryRailScenes(orderTags: List<String>): List<NavScene> {
+    if (orderTags.isEmpty()) return PersistentLibraryRailScenes
+    val byTag = PersistentLibraryRailScenes.associateBy { it.tag }
+    val seen = LinkedHashSet<NavScene>(PersistentLibraryRailScenes.size)
+    orderTags.forEach { tag ->
+        byTag[tag]?.let { seen.add(it) }
+    }
+    PersistentLibraryRailScenes.forEach { scene ->
+        seen.add(scene)
+    }
+    return seen.toList()
+}
+
 private fun NavScene.persistentLibraryRailRoot(): NavScene = when (this) {
     NavScene.ALBUM_DETAIL -> NavScene.ALBUMS
     NavScene.ARTIST_DETAIL,
@@ -203,10 +228,14 @@ internal fun PersistentLibraryRail(
     val bottomBarMaterial by PersonalizationPreferences.bottomBarMaterial.collectAsState()
     val isGlass = bottomBarMaterial == BottomBarMaterial.LIQUID_GLASS || bottomBarMaterial == BottomBarMaterial.ACRYLIC
     var hiddenTags by remember { mutableStateOf(AppPreferences.UI.persistentLibraryRailHiddenTags) }
+    var orderTags by remember { mutableStateOf(AppPreferences.UI.persistentLibraryRailOrderTags) }
     var showEditDialog by remember { mutableStateOf(false) }
 
-    val visibleScenes = remember(hiddenTags) {
-        PersistentLibraryRailScenes.filter { scene ->
+    val orderedScenes = remember(orderTags) {
+        resolveOrderedPersistentLibraryRailScenes(orderTags)
+    }
+    val visibleScenes = remember(orderedScenes, hiddenTags) {
+        orderedScenes.filter { scene ->
             scene == NavScene.HOME || scene.tag !in hiddenTags
         }
     }
@@ -316,6 +345,7 @@ internal fun PersistentLibraryRail(
 
     if (showEditDialog) {
         PersistentLibraryRailEditDialog(
+            orderedScenes = orderedScenes,
             hiddenTags = hiddenTags,
             onToggleScene = { scene, visible ->
                 if (scene == NavScene.HOME) return@PersistentLibraryRailEditDialog
@@ -323,9 +353,16 @@ internal fun PersistentLibraryRail(
                 hiddenTags = next
                 AppPreferences.UI.persistentLibraryRailHiddenTags = next
             },
+            onReorder = { nextScenes ->
+                val nextOrder = nextScenes.map { it.tag }
+                orderTags = nextOrder
+                AppPreferences.UI.persistentLibraryRailOrderTags = nextOrder
+            },
             onReset = {
                 hiddenTags = emptySet()
+                orderTags = emptyList()
                 AppPreferences.UI.persistentLibraryRailHiddenTags = emptySet()
+                AppPreferences.UI.persistentLibraryRailOrderTags = emptyList()
             },
             onDismiss = { showEditDialog = false },
         )
@@ -334,13 +371,27 @@ internal fun PersistentLibraryRail(
 
 @Composable
 private fun PersistentLibraryRailEditDialog(
+    orderedScenes: List<NavScene>,
     hiddenTags: Set<String>,
     onToggleScene: (NavScene, Boolean) -> Unit,
+    onReorder: (List<NavScene>) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val dialogShape = RoundedCornerShape(22.dp)
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val itemHeightDp = 48.dp
+    val itemSpacingDp = 2.dp
+    val itemStepPx = with(density) { (itemHeightDp + itemSpacingDp).toPx() }
+    val latestOrderedScenes by rememberUpdatedState(orderedScenes)
+    val latestOnReorder by rememberUpdatedState(onReorder)
+
+    var draggingTag by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -365,22 +416,54 @@ private fun PersistentLibraryRailEditDialog(
             )
             Spacer(Modifier.height(12.dp))
 
-            Column(
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(itemSpacingDp),
             ) {
-                PersistentLibraryRailScenes.forEach { scene ->
+                items(
+                    items = orderedScenes,
+                    key = { it.tag },
+                ) { scene ->
                     val isHome = scene == NavScene.HOME
                     val checked = isHome || scene.tag !in hiddenTags
+                    val isDragging = draggingTag == scene.tag
+                    val rowShape = RoundedCornerShape(12.dp)
+
                     Row(
                         modifier = Modifier
+                            .then(if (isDragging) Modifier.zIndex(10f) else Modifier.animateItem())
                             .fillMaxWidth()
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !isHome) { onToggleScene(scene, !checked) }
+                            .height(itemHeightDp)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    shadowElevation = 10f
+                                }
+                            }
+                            .clip(rowShape)
+                            .background(
+                                color = if (isDragging) {
+                                    colors.primary.copy(alpha = 0.14f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                shape = rowShape,
+                            )
+                            .then(
+                                if (isDragging) {
+                                    Modifier.border(0.8.dp, colors.primary.copy(alpha = 0.40f), rowShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable(enabled = !isHome && draggingTag == null) {
+                                onToggleScene(scene, !checked)
+                            }
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -402,6 +485,89 @@ private fun PersistentLibraryRailEditDialog(
                             enabled = !isHome,
                             onCheckedChange = { onToggleScene(scene, it) },
                         )
+                        Spacer(Modifier.width(6.dp))
+                        // 拖动排序手柄：按住即可上下拖动重排，不与列表滚动和开关点击冲突
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .pointerInput(scene.tag) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingTag = scene.tag
+                                            dragOffsetY = 0f
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            if (draggingTag != scene.tag) return@detectDragGestures
+                                            dragOffsetY += dragAmount.y
+                                            val currentList = latestOrderedScenes
+                                            val currentIdx = currentList.indexOfFirst { it.tag == scene.tag }
+                                            if (currentIdx >= 0) {
+                                                val swapThreshold = itemStepPx * 0.55f
+                                                if (dragOffsetY > swapThreshold && currentIdx < currentList.lastIndex) {
+                                                    val nextList = currentList.toMutableList()
+                                                    val moved = nextList.removeAt(currentIdx)
+                                                    nextList.add(currentIdx + 1, moved)
+                                                    dragOffsetY -= itemStepPx
+                                                    latestOnReorder(nextList)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    // 拖近底部可见项时温和自动向下滚动
+                                                    val lastVisibleIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                                    if (currentIdx + 1 >= lastVisibleIdx) {
+                                                        scope.launch { listState.scrollBy(itemStepPx) }
+                                                    }
+                                                } else if (dragOffsetY < -swapThreshold && currentIdx > 0) {
+                                                    val nextList = currentList.toMutableList()
+                                                    val moved = nextList.removeAt(currentIdx)
+                                                    nextList.add(currentIdx - 1, moved)
+                                                    dragOffsetY += itemStepPx
+                                                    latestOnReorder(nextList)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    // 拖近顶部可见项时温和自动向上滚动
+                                                    val firstVisibleIdx = listState.firstVisibleItemIndex
+                                                    if (currentIdx - 1 <= firstVisibleIdx) {
+                                                        scope.launch { listState.scrollBy(-itemStepPx) }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            if (draggingTag == scene.tag) {
+                                                draggingTag = null
+                                                dragOffsetY = 0f
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (draggingTag == scene.tag) {
+                                                draggingTag = null
+                                                dragOffsetY = 0f
+                                            }
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val handleTint = if (isDragging) {
+                                colors.primary
+                            } else {
+                                colors.onSurface.copy(alpha = 0.42f)
+                            }
+                            Canvas(modifier = Modifier.size(width = 16.dp, height = 14.dp)) {
+                                val stroke = 1.6.dp.toPx()
+                                val ys = floatArrayOf(0.20f, 0.50f, 0.80f)
+                                ys.forEach { frac ->
+                                    val y = size.height * frac
+                                    drawLine(
+                                        color = handleTint,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = stroke,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

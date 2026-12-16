@@ -177,6 +177,15 @@
     <string name="lyric_mode_switch_to_lyrics">Lyrics</string>
     <string name="lyric_spectrum_settings">Spectrum settings</string>
     <string name="lyric_spectrum_settings_summary">Adjust full-screen bar spectrum appearance in real time</string>
+    <string name="lyric_spectrum_tab_params">Spectrum</string>
+    <string name="lyric_spectrum_tab_clean_screen">Clean screen</string>
+    <string name="lyric_spectrum_clean_hint">Long-press anywhere on the full-screen spectrum to toggle clean screen mode. Choose which elements to hide below.</string>
+    <string name="lyric_spectrum_clean_hide_song_info">Hide song info</string>
+    <string name="lyric_spectrum_clean_hide_song_info_summary">Hide cover, song title, and artist while clean screen is active</string>
+    <string name="lyric_spectrum_clean_hide_lyrics">Hide lyrics</string>
+    <string name="lyric_spectrum_clean_hide_lyrics_summary">Also hide lyrics if lyrics are currently shown</string>
+    <string name="lyric_spectrum_clean_hide_controls">Hide buttons</string>
+    <string name="lyric_spectrum_clean_hide_controls_summary">Hide top-right settings, mode toggle, and more buttons</string>
     <string name="lyric_spectrum_bar_width">Bar width</string>
     <string name="lyric_spectrum_show_peak_caps">Show floating peak caps</string>
     <string name="lyric_spectrum_show_peak_caps_summary">Display falling peak blocks above each bar</string>
@@ -188,6 +197,7 @@
     <string name="lyric_spectrum_wave_color_neon">Neon multicolor</string>
     <string name="lyric_spectrum_wave_color_cover">Match cover</string>
     <string name="lyric_spectrum_vinyl_alpha">Vinyl cover opacity</string>
+    <string name="lyric_spectrum_vinyl_size">Vinyl cover size</string>
     <string name="lyric_spectrum_show_lyrics">Show lyrics on spectrum</string>
     <string name="lyric_spectrum_show_lyrics_summary">Display current lyric horizontally at the top</string>
     <string name="lyric_spectrum_target_fps">Render frame rate</string>
@@ -211,9 +221,6 @@
     <string name="player_more_visualizer_ripple">Ripples</string>
     <string name="player_more_visualizer_aurora_mountain">Aurora Mountain</string>
     <string name="player_more_visualizer_audiomotion">audioMotion</string>
-    <string name="audiomotion_render_engine_title">Render engine</string>
-    <string name="audiomotion_render_engine_webview">audioMotion.js</string>
-    <string name="audiomotion_render_engine_native">Android Native</string>
     <string name="audiomotion_draw_mode_title">Display mode</string>
     <string name="audiomotion_mode_bars">Bars</string>
     <string name="audiomotion_mode_fft">FFT</string>

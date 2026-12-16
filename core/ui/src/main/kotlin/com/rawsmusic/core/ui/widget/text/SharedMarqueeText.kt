@@ -8,10 +8,13 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -58,6 +61,7 @@ internal fun SharedMarqueeText(
     drawClock: LyricDirectRenderClock? = null,
     edgeFeather: Dp = 0.dp,
     explicitBadge: Boolean = false,
+    forceMarquee: Boolean = false,
 ) {
     val density = LocalDensity.current
     val frameAnimationActive = LocalUiFrameAnimationActive.current
@@ -140,19 +144,35 @@ internal fun SharedMarqueeText(
     }
     var measuredWidth by remember { mutableFloatStateOf(0f) }
     val overflowPx = (totalWidth - measuredWidth).coerceAtLeast(0f)
-    val marqueeEnabled =
+    val marqueeEnabled = if (forceMarquee) {
+        frameAnimationActive && visible && overflowPx > 0.5f
+    } else {
         frameAnimationActive && visible && LongTextMotionState.enabled &&
             LongTextMotionState.enabledEverywhere && overflowPx > 0.5f
-    DisposableEffect(marqueeEnabled) {
-        if (marqueeEnabled) LongTextMotionState.acquireMarquee()
+    }
+    DisposableEffect(marqueeEnabled && !forceMarquee) {
+        if (marqueeEnabled && !forceMarquee) LongTextMotionState.acquireMarquee()
         onDispose {
-            if (marqueeEnabled) LongTextMotionState.releaseMarquee()
+            if (marqueeEnabled && !forceMarquee) LongTextMotionState.releaseMarquee()
         }
     }
-    val marqueeElapsedMs = if (marqueeEnabled) {
-        LongTextMotionState.marqueeElapsedMs
-    } else {
-        0L
+    var localMarqueeElapsedMs by remember(text) { mutableLongStateOf(0L) }
+    LaunchedEffect(forceMarquee, marqueeEnabled, text) {
+        if (!forceMarquee || !marqueeEnabled) {
+            localMarqueeElapsedMs = 0L
+            return@LaunchedEffect
+        }
+        localMarqueeElapsedMs = 0L
+        val startMs = withFrameMillis { it }
+        while (true) {
+            val nowMs = withFrameMillis { it }
+            localMarqueeElapsedMs = (nowMs - startMs).coerceAtLeast(0L)
+        }
+    }
+    val marqueeElapsedMs = when {
+        !marqueeEnabled -> 0L
+        forceMarquee -> localMarqueeElapsedMs
+        else -> LongTextMotionState.marqueeElapsedMs
     }
     val marqueeOffset = LongTextMotionState.marqueeOffset(
         elapsedMs = marqueeElapsedMs,

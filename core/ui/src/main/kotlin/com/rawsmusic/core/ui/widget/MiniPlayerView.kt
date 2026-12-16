@@ -334,6 +334,7 @@ fun ComposeMiniPlayer(
     primaryContentColor: Color? = null,
     secondaryContentColor: Color? = null,
     onClick: () -> Unit = {},
+    onArtworkLongPress: (() -> Unit)? = null,
     onPlayPause: () -> Unit = {},
     onSkipPrevious: () -> Unit = {},
     onSkipNext: () -> Unit = {},
@@ -1051,7 +1052,11 @@ fun ComposeMiniPlayer(
                 onCoverBoundsChanged = coverBoundsCallback,
                 artworkVisible = artworkVisible,
                 onToggleArtworkMode = {
-                    artworkModeState.value = artworkModeState.value.toggle()
+                    if (onArtworkLongPress != null) {
+                        onArtworkLongPress()
+                    } else {
+                        artworkModeState.value = artworkModeState.value.toggle()
+                    }
                 },
                 controlsEnabled = controlsEnabled,
                 marqueeActive = controlsEnabled,

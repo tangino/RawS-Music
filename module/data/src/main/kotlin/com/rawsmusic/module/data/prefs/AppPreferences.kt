@@ -1084,11 +1084,6 @@ object AppPreferences {
                 get() = kv.decodeLong("ui_audiomotion_solid_bg_color_argb", 0xFF000000L)
                 set(value) { kv.encode("ui_audiomotion_solid_bg_color_argb", value) }
 
-            /** audioMotion 渲染引擎：0=官方 audioMotion.js (WebView)，1=安卓原生 Canvas 1:1 迁移。 */
-            var renderEngine: Int
-                get() = kv.decodeInt("ui_audiomotion_render_engine", 0)
-                set(value) { kv.encode("ui_audiomotion_render_engine", value) }
-
             /** 全屏频谱绘制目标帧率：0=自动（跟随屏幕刷新率），30/60/120=指定上限帧率。 */
             var targetFps: Int
                 get() = kv.decodeInt("ui_audiomotion_target_fps", 0).let {
@@ -1098,6 +1093,21 @@ object AppPreferences {
                     val sanitized = if (value in setOf(0, 30, 60, 120)) value else 0
                     kv.encode("ui_audiomotion_target_fps", sanitized)
                 }
+
+            /** 全屏频谱长按清屏时是否隐藏歌曲信息（封面/歌名/歌手） */
+            var cleanHideSongInfo: Boolean
+                get() = kv.decodeBool("ui_audiomotion_clean_hide_song_info", true)
+                set(value) { kv.encode("ui_audiomotion_clean_hide_song_info", value) }
+
+            /** 全屏频谱长按清屏时是否隐藏歌词（若当前已开启显示歌词） */
+            var cleanHideLyrics: Boolean
+                get() = kv.decodeBool("ui_audiomotion_clean_hide_lyrics", true)
+                set(value) { kv.encode("ui_audiomotion_clean_hide_lyrics", value) }
+
+            /** 全屏频谱长按清屏时是否隐藏右上角控制按钮 */
+            var cleanHideControls: Boolean
+                get() = kv.decodeBool("ui_audiomotion_clean_hide_controls", true)
+                set(value) { kv.encode("ui_audiomotion_clean_hide_controls", value) }
         }
 
         /** Only disables player artwork track swipes; buttons and the home carousel remain active. */
@@ -1159,6 +1169,11 @@ object AppPreferences {
             get() = kv.decodeFloat("ui_lyric_vinyl_cover_alpha", 1.0f).coerceIn(0.15f, 1.0f)
             set(value) { kv.encode("ui_lyric_vinyl_cover_alpha", value.coerceIn(0.15f, 1.0f)) }
 
+        /** 全屏频谱页：黑胶转盘封面占比（相对黑胶底座外径），范围 0.73f..1.0f，默认 0.73f。 */
+        var lyricVinylCoverScale: Float
+            get() = kv.decodeFloat("ui_lyric_vinyl_cover_scale", 0.73f).coerceIn(0.73f, 1.0f)
+            set(value) { kv.encode("ui_lyric_vinyl_cover_scale", value.coerceIn(0.73f, 1.0f)) }
+
         /** 全屏频谱页：是否在顶部居中区域横向切换显示当前歌词，默认开启。 */
         var lyricSpectrumShowLyrics: Boolean
             get() = kv.decodeBool("ui_lyric_spectrum_show_lyrics", true)
@@ -1208,6 +1223,25 @@ object AppPreferences {
                     value.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
                 )
             }
+
+        /** 大屏常驻侧栏菜单自定义排序（逗号分隔的 NavScene.tag 列表，空字符串表示默认顺序）。 */
+        var persistentLibraryRailOrderTags: List<String>
+            get() = kv.decodeString("ui_persistent_library_rail_order_tags", "")
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+            set(value) {
+                kv.encode(
+                    "ui_persistent_library_rail_order_tags",
+                    value.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+                )
+            }
+
+        /** 主界面底部迷你播放栏是否收起为旋转唱片圆盘（持久化折叠/展开状态）。 */
+        var miniPlayerCollapsedToDisc: Boolean
+            get() = kv.decodeBool("ui_mini_player_collapsed_to_disc", false)
+            set(value) { kv.encode("ui_mini_player_collapsed_to_disc", value) }
 
         /** 普通播放页专辑图切换动画：0=透视切换，1=内倾轮播，2=平移。 */
         var playerArtworkAnimationStyle: Int

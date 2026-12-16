@@ -1012,6 +1012,7 @@ internal fun FullScreenAudioMotionSpectrumView(
     vinylProgress: Float = 0f,
     resetTrigger: Any? = null,
     onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val maxBars = 240
@@ -1056,6 +1057,8 @@ internal fun FullScreenAudioMotionSpectrumView(
     val latestMirrorMode by rememberUpdatedState(mirrorMode.coerceIn(-1, 1))
     val latestSmoothing by rememberUpdatedState(smoothing)
     val latestTargetFps by rememberUpdatedState(targetFps)
+    val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
 
     val vp = vinylProgress.coerceIn(0f, 1f)
     val startPad = (12f + 4f * vp).dp
@@ -1068,7 +1071,8 @@ internal fun FullScreenAudioMotionSpectrumView(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onDoubleTap = { onDoubleTap() },
+                    onDoubleTap = { latestOnDoubleTap() },
+                    onLongPress = { latestOnLongPress() },
                 )
             }
             .padding(

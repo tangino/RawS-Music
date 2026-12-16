@@ -2474,6 +2474,8 @@ private fun StandardPlayerLyricStack(
         val latestLyricSwipeStart by rememberUpdatedState(onLyricCoverSwipeDownStart)
         val latestLyricSwipeProgress by rememberUpdatedState(onLyricCoverSwipeDownProgress)
         val latestLyricSwipeEnd by rememberUpdatedState(onLyricCoverSwipeDownEnd)
+        val latestLyricOnPrevious by rememberUpdatedState(playbackControls.onPrevious)
+        val latestLyricOnNext by rememberUpdatedState(playbackControls.onNext)
         val lyricSwipeBackModifier = Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(
@@ -2491,8 +2493,14 @@ private fun StandardPlayerLyricStack(
                 val tracker = VelocityTracker().apply {
                     addPosition(down.uptimeMillis, down.position)
                 }
-                var axis = 0 // 0 undecided, 1 right-swipe back, 2 rejected
-                var effectiveDx = 0f
+                val verticalTravelPx = minOf(size.height.toFloat() * 0.45f, widthPx * 0.65f)
+                    .coerceAtLeast(220f)
+                val horizontalSwitchThresholdPx = with(density) { 56.dp.toPx() }
+                val horizontalVelocityThresholdPx = with(density) { 420.dp.toPx() }
+                // 0 undecided, 1 vertical-down back to 3-column, 2 rejected, 3 horizontal track switch
+                var axis = 0
+                var effectiveDy = 0f
+                var lastDx = 0f
                 var finishedNormally = false
 
                 try {
@@ -2505,17 +2513,20 @@ private fun StandardPlayerLyricStack(
 
                         val dx = change.position.x - start.x
                         val dy = change.position.y - start.y
+                        lastDx = dx
                         if (axis == 0 &&
                             (kotlin.math.abs(dx) > viewConfiguration.touchSlop ||
                                 kotlin.math.abs(dy) > viewConfiguration.touchSlop)
                         ) {
-                            axis = if (
-                                dx > 0f &&
-                                kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.25f
-                            ) {
-                                1
-                            } else {
-                                2
+                            val isHorizontal = kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.25f
+                            val isDownward = dy > 0f && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.25f
+                            val allowSwipeDownReturn =
+                                com.rawsmusic.core.ui.widget.player.LyricPageSpectrumState.active ||
+                                    start.y <= size.height * 0.28f
+                            axis = when {
+                                isHorizontal -> 3
+                                isDownward && allowSwipeDownReturn -> 1
+                                else -> 2
                             }
                             if (axis == 1) {
                                 latestLyricSwipeStart()
@@ -2523,22 +2534,23 @@ private fun StandardPlayerLyricStack(
                         }
 
                         if (axis == 1) {
-                            // Keep only the ordinary touchSlop dead-zone; all movement beyond it
-                            // is mapped in the stationary parent coordinate system.
-                            effectiveDx = (dx - viewConfiguration.touchSlop)
-                                .coerceIn(0f, widthPx)
-                            latestLyricSwipeProgress(effectiveDx / widthPx)
+                            // 下滑返回三栏，保留现有交互式返回动画曲线与共享封面过渡
+                            effectiveDy = (dy - viewConfiguration.touchSlop)
+                                .coerceIn(0f, verticalTravelPx)
+                            latestLyricSwipeProgress(effectiveDy / verticalTravelPx)
+                            change.consume()
+                        } else if (axis == 3) {
                             change.consume()
                         }
 
                         if (!change.pressed) {
                             finishedNormally = true
                             if (axis == 1) {
-                                val progress = (effectiveDx / widthPx).coerceIn(0f, 1f)
-                                val velocityX = tracker.calculateVelocity().x
+                                val progress = (effectiveDy / verticalTravelPx).coerceIn(0f, 1f)
+                                val velocityY = tracker.calculateVelocity().y
                                 val commit = PlayerLyricsTransitionCoordinator.shouldCommit(
                                     progress = progress,
-                                    velocityPxPerSecond = velocityX,
+                                    velocityPxPerSecond = velocityY,
                                     density = density.density,
                                     expectedVelocitySign = 1
                                 )
@@ -2546,11 +2558,22 @@ private fun StandardPlayerLyricStack(
                                     PlayerLyricsTransitionCoordinator.settleRatioVelocity(
                                         progress = progress,
                                         commit = commit,
-                                        velocityPxPerSecond = velocityX,
-                                        travelDistancePx = widthPx,
+                                        velocityPxPerSecond = velocityY,
+                                        travelDistancePx = verticalTravelPx,
                                         expectedVelocitySign = 1
                                     )
                                 latestLyricSwipeEnd(commit, settleVelocity)
+                            } else if (axis == 3) {
+                                val velocityX = tracker.calculateVelocity().x
+                                val shouldSwitch = kotlin.math.abs(lastDx) >= horizontalSwitchThresholdPx ||
+                                    kotlin.math.abs(velocityX) >= horizontalVelocityThresholdPx
+                                if (shouldSwitch) {
+                                    if (lastDx < 0f) {
+                                        latestLyricOnNext()
+                                    } else {
+                                        latestLyricOnPrevious()
+                                    }
+                                }
                             }
                             break
                         }
