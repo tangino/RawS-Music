@@ -604,8 +604,8 @@ private fun HomePageContent(
             .fillMaxSize()
             .rawStableStatusBarsPadding()
             .padding(horizontal = 16.dp)
-            .verticalScroll(listState)
-            .bottomChromeNestedScroll(),
+            .bottomChromeNestedScroll()
+            .verticalScroll(listState),
         verticalArrangement = Arrangement.spacedBy(if (isLargeScreenHome) 12.dp else 22.dp),
     ) {
         Column(

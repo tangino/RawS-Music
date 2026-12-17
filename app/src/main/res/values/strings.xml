@@ -2585,6 +2585,11 @@ When disabled, the system tries to output at the original sample rate; some devi
     <string name="platform_account_vip_member">VIP member</string>
     <string name="platform_account_vip_level">VIP %1$s</string>
     <string name="platform_account_vip_expire">VIP until %1$s</string>
+    <string name="platform_account_cookie_checking">Checking login status…</string>
+    <string name="platform_account_cookie_valid">Login status: valid</string>
+    <string name="platform_account_cookie_expired">Login expired, please sign in again</string>
+    <string name="platform_account_cookie_expire_est">Cookie est. valid until %1$s</string>
+    <string name="platform_account_cookie_expired_notice">%1$s login has expired, please sign in again</string>
     <string name="platform_account_action_login">Sign in by QR code</string>
     <string name="platform_account_action_logout">Sign out</string>
     <string name="platform_account_action_refresh">Refresh</string>
@@ -2609,6 +2614,9 @@ When disabled, the system tries to output at the original sample rate; some devi
         <string name="platform_account_action_cookie_login">Sign in with Cookie</string>
     <string name="platform_account_tab_qr">QR Code</string>
     <string name="platform_account_tab_cookie">Cookie / Token</string>
+    <string name="platform_account_qr_channel_qq">QQ QR</string>
+    <string name="platform_account_qr_channel_wechat">WeChat QR</string>
+    <string name="platform_account_qr_wechat_summary">Scan the QR code below with WeChat to sign in to QQ Music</string>
     <string name="platform_account_cookie_dialog_title">Sign in to %1$s with Cookie</string>
     <string name="platform_account_cookie_dialog_summary">Enter your account Cookie or Token manually</string>
     <string name="platform_account_cookie_hint_qq">Supports raw cookies, JSON, or credentials containing uin and qm_keyst / Q_H_L_</string>

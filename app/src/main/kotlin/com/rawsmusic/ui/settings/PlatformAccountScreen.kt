@@ -54,6 +54,7 @@ import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
 import com.rawsmusic.module.online.auth.PlatformAccountManager
+import com.rawsmusic.module.online.auth.model.CookieValidityState
 import com.rawsmusic.module.online.auth.model.PlatformAccount
 import com.rawsmusic.module.online.auth.model.QrCheckResult
 import com.rawsmusic.module.online.auth.model.QrCodeData
@@ -92,6 +93,7 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accounts by PlatformAccountManager.accounts.collectAsState()
+    val cookieValidity by PlatformAccountManager.cookieValidity.collectAsState()
 
     // 存放登录目标及初始 Tab：first 为平台，second 为 0(扫码) 或 1(Cookie)
     var loginTarget by remember { mutableStateOf<Pair<OnlinePlatform, Int>?>(null) }
@@ -107,10 +109,13 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
         )
     }
 
-    // 显式触发一次懒恢复：确保已持久化的账号发布到 StateFlow
+    // 显式触发一次懒恢复：确保已持久化的账号发布到 StateFlow，并自动探测 QQ 登录态
     LaunchedEffect(Unit) {
         PlatformAccountManager.supportedPlatforms().forEach { platform ->
             PlatformAccountManager.getAccount(platform)
+        }
+        if (PlatformAccountManager.getAccount(OnlinePlatform.QQ) != null) {
+            PlatformAccountManager.checkCookieValidity(OnlinePlatform.QQ)
         }
     }
 
@@ -129,6 +134,7 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
                 PlatformAccountCard(
                     platform = platform,
                     account = accounts[platform],
+                    validity = cookieValidity[platform] ?: CookieValidityState.UNKNOWN,
                     refreshing = refreshingPlatform == platform,
                     onQrLogin = {
                         AppLogger.d(TAG, "打开扫码登录: ${platform.displayName}")
@@ -145,10 +151,20 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
                         scope.launch {
                             try {
                                 PlatformAccountManager.refreshAccount(platform)
-                                AppNoticeBus.post(
-                                    message = context.getString(R.string.platform_account_refresh_success),
-                                    icon = AppNoticeIcon.INFO,
-                                )
+                                val state = PlatformAccountManager.checkCookieValidity(platform)
+                                if (state == CookieValidityState.EXPIRED) {
+                                    AppNoticeBus.error(
+                                        context.getString(
+                                            R.string.platform_account_cookie_expired_notice,
+                                            platform.displayName,
+                                        ),
+                                    )
+                                } else {
+                                    AppNoticeBus.post(
+                                        message = context.getString(R.string.platform_account_refresh_success),
+                                        icon = AppNoticeIcon.INFO,
+                                    )
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Throwable) {
@@ -195,6 +211,7 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
 private fun PlatformAccountCard(
     platform: OnlinePlatform,
     account: PlatformAccount?,
+    validity: CookieValidityState,
     refreshing: Boolean,
     onQrLogin: () -> Unit,
     onCookieLogin: () -> Unit,
@@ -260,6 +277,38 @@ private fun PlatformAccountCard(
                         fontSize = 11.sp,
                         fontFamily = appFontFamily(),
                     )
+                }
+                if (platform == OnlinePlatform.QQ) {
+                    val statusText = when (validity) {
+                        CookieValidityState.CHECKING -> stringResource(R.string.platform_account_cookie_checking)
+                        CookieValidityState.VALID -> stringResource(R.string.platform_account_cookie_valid)
+                        CookieValidityState.EXPIRED -> stringResource(R.string.platform_account_cookie_expired)
+                        CookieValidityState.UNKNOWN -> null
+                    }
+                    if (statusText != null) {
+                        val statusColor = when (validity) {
+                            CookieValidityState.EXPIRED -> Color(0xFFE53935)
+                            CookieValidityState.VALID -> colors.primary
+                            else -> colors.secondaryText
+                        }
+                        Text(
+                            text = statusText,
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontFamily = appFontFamily(),
+                        )
+                    }
+                    if (account.cookieExpiresAtMs > 0L) {
+                        Text(
+                            text = stringResource(
+                                R.string.platform_account_cookie_expire_est,
+                                formatDateTime(account.cookieExpiresAtMs),
+                            ),
+                            color = colors.secondaryText,
+                            fontSize = 11.sp,
+                            fontFamily = appFontFamily(),
+                        )
+                    }
                 }
             }
         }
@@ -371,6 +420,9 @@ internal fun platformDisplayName(platform: OnlinePlatform): String = stringResou
 private fun formatDate(epochMs: Long): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(epochMs))
 
+private fun formatDateTime(epochMs: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+
 /**
  * 平台登录弹窗：支持二维码扫码登录与手动填入 Cookie / Token 登录
  *
@@ -390,6 +442,7 @@ private fun PlatformAccountLoginDialog(
     var currentTab by remember(platform) { mutableIntStateOf(initialTab) } // 0: 扫码, 1: Cookie
 
     // ====== 扫码登录状态 ======
+    var qrChannel by remember(platform) { mutableIntStateOf(0) } // 0: 默认/QQ 扫码, 1: 微信扫码（仅 QQ 音乐）
     var attempt by remember(platform) { mutableIntStateOf(0) }
     var qrBitmap by remember(platform) { mutableStateOf<Bitmap?>(null) }
     var status by remember(platform) { mutableStateOf<QrStatus?>(null) }
@@ -400,14 +453,19 @@ private fun PlatformAccountLoginDialog(
     var isCookieLoggingIn by remember(platform) { mutableStateOf(false) }
     var cookieError by remember(platform) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(platform, attempt, currentTab) {
+    LaunchedEffect(platform, attempt, currentTab, qrChannel) {
         if (currentTab != 0) return@LaunchedEffect
         qrBitmap = null
         status = null
         polling = true
+        val isWeChatQr = platform == OnlinePlatform.QQ && qrChannel == 1
         try {
             val qrData = try {
-                PlatformAccountManager.getQrCode(platform)
+                if (isWeChatQr) {
+                    PlatformAccountManager.getWeChatQrCode()
+                } else {
+                    PlatformAccountManager.getQrCode(platform)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -429,13 +487,20 @@ private fun PlatformAccountLoginDialog(
 
             val deadline = System.currentTimeMillis() + qrData.expireTimeMs
             var consecutiveErrors = 0
+            var firstPoll = true
             while (isActive) {
-                delay(QR_POLL_INTERVAL_MS)
+                // 微信接口采用长轮询：首轮立即发起，后续短间隔衔接；普通接口维持 2 秒轮询
+                if (isWeChatQr) {
+                    if (!firstPoll) delay(300L)
+                } else {
+                    delay(QR_POLL_INTERVAL_MS)
+                }
+                firstPoll = false
                 val result = try {
                     PlatformAccountManager.checkQrStatus(
                         platform = platform,
                         key = qrData.key,
-                        extra = if (platform == OnlinePlatform.QQ) mapOf("qrsig" to qrData.key) else emptyMap(),
+                        extra = if (platform == OnlinePlatform.QQ && !isWeChatQr) mapOf("qrsig" to qrData.key) else emptyMap(),
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -565,7 +630,11 @@ private fun PlatformAccountLoginDialog(
                 // 弹窗描述
                 Text(
                     text = if (currentTab == 0) {
-                        stringResource(R.string.platform_account_qr_summary, displayName)
+                        if (platform == OnlinePlatform.QQ && qrChannel == 1) {
+                            stringResource(R.string.platform_account_qr_wechat_summary)
+                        } else {
+                            stringResource(R.string.platform_account_qr_summary, displayName)
+                        }
                     } else {
                         stringResource(R.string.platform_account_cookie_dialog_summary)
                     },
@@ -607,6 +676,36 @@ private fun PlatformAccountLoginDialog(
                 Spacer(Modifier.height(14.dp))
 
                 if (currentTab == 0) {
+                    if (platform == OnlinePlatform.QQ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                text = stringResource(R.string.platform_account_qr_channel_qq),
+                                onClick = {
+                                    if (qrChannel != 0) {
+                                        qrChannel = 0
+                                        attempt += 1
+                                    }
+                                },
+                                colors = if (qrChannel == 0) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = stringResource(R.string.platform_account_qr_channel_wechat),
+                                onClick = {
+                                    if (qrChannel != 1) {
+                                        qrChannel = 1
+                                        attempt += 1
+                                    }
+                                },
+                                colors = if (qrChannel == 1) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     // 扫码登录区：强制白底与 padding，解决在深色主题下二维码全黑不可见的致命问题
                     Box(
                         modifier = Modifier

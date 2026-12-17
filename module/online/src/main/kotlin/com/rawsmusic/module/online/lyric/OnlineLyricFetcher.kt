@@ -4,6 +4,8 @@ import android.util.Base64
 import android.util.LruCache
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController
+import com.rawsmusic.module.online.auth.PlatformAccountManager
+import com.rawsmusic.module.online.model.OnlinePlatform
 import com.rawsmusic.module.online.playback.OnlinePlaybackMatcher
 import java.net.URLEncoder
 import java.util.Locale
@@ -309,9 +311,68 @@ object OnlineLyricFetcher {
 
     private val UNKNOWN_ARTIST_TOKENS = setOf("未知歌手", "群星", "variousartists", "unknown")
 
+    private fun calculateQQGtk(key: String): Long {
+        if (key.isBlank()) return 5381L
+        var hash = 5381L
+        for (element in key) {
+            hash += (hash shl 5) + element.code.toLong()
+        }
+        return hash and 0x7fffffffL
+    }
+
+    private fun buildQQMusicUUrlAndHeaders(): Pair<String, Map<String, String>> {
+        val qqAccount = PlatformAccountManager.getAccount(OnlinePlatform.QQ)
+        val rawCookie = qqAccount?.toCookieHeader().orEmpty().replace("\r", "").replace("\n", "")
+        val cleanUin = qqAccount?.userId?.replace("^o0*".toRegex(), "").orEmpty()
+        val authKey = qqAccount?.cookies?.get("qm_keyst")
+            ?: qqAccount?.tokens?.get("key")
+            ?: qqAccount?.cookies?.get("qqmusic_key")
+            ?: qqAccount?.cookies?.get("psrf_musickey_id")
+            ?: ""
+
+        val params = mutableListOf<String>()
+        if (authKey.isNotBlank()) params.add("g_tk=${calculateQQGtk(authKey)}")
+        if (cleanUin.isNotBlank() && cleanUin != "0") params.add("uin=$cleanUin")
+        val url = if (params.isNotEmpty()) {
+            "https://u.y.qq.com/cgi-bin/musicu.fcg?${params.joinToString("&")}"
+        } else {
+            "https://u.y.qq.com/cgi-bin/musicu.fcg"
+        }
+
+        val headers = LinkedHashMap<String, String>(2)
+        headers["Origin"] = "https://y.qq.com"
+        if (rawCookie.isNotBlank()) {
+            headers["Cookie"] = rawCookie
+        }
+        return url to headers
+    }
+
+    /**
+     * 免登录兜底搜索（smartbox_new.fcg）：当 musicu.fcg 未登录或 Cookie 过期返回空列表时使用。
+     * 返回 Triple(mid, title, artist)。
+     */
+    private suspend fun fetchQQSmartboxItems(query: String): List<Triple<String, String, String>> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=$encoded&format=json"
+        val raw = httpGet(url, referer = "https://y.qq.com/") ?: return emptyList()
+        val root = parseJsonObjectSafe(raw) ?: return emptyList()
+        val arr = root.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("itemlist") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val mid = item.optString("mid").trim()
+                val name = item.optString("name").trim()
+                val singer = item.optString("singer").trim()
+                if (mid.isNotEmpty() && name.isNotEmpty()) {
+                    add(Triple(mid, name, singer))
+                }
+            }
+        }
+    }
+
     /**
      * 在 QQ 音乐通过搜索歌名歌手获取歌词（第一优先级），严格要求歌名与歌手一致，不匹配绝不兜底返回错词。
-     * 使用 musicu.fcg 桌面搜索网关（旧版 c.y.qq.com/soso/fcgi-bin/client_search_cp 已废弃并返回 500）。
+     * 优先使用带 Cookie 的 musicu.fcg，若未登录/过期返回空列表则降级到免登录 smartbox_new.fcg。
      */
     private suspend fun searchQQLyric(title: String, artist: String): String? {
         val query = "$title $artist".trim()
@@ -335,49 +396,65 @@ object OnlineLyricFetcher {
                     })
                 })
             }
+            val (url, headers) = buildQQMusicUUrlAndHeaders()
             val raw = httpPost(
-                urlString = "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                urlString = url,
                 body = payload.toString().toRequestBody(JSON_MEDIA_TYPE),
                 referer = "https://y.qq.com/",
-                extraHeaders = mapOf("Origin" to "https://y.qq.com"),
-            ) ?: return null
-            val root = parseJsonObjectSafe(raw) ?: return null
-            val listArr = root.optJSONObject("search")
+                extraHeaders = headers,
+            )
+            val root = raw?.let(::parseJsonObjectSafe)
+            val searchObj = root?.optJSONObject("search")
+            val searchCode = searchObj?.optInt("code", 0) ?: 0
+            val feedbackUrl = searchObj?.optJSONObject("data")?.optJSONObject("meta")?.optString("feedbackURL").orEmpty()
+                .ifEmpty { searchObj?.optString("feedbackURL").orEmpty() }
+            if (searchCode == 2001 || searchCode == 1000 || feedbackUrl.contains("common_login", ignoreCase = true)) {
+                PlatformAccountManager.reportCookieExpired(OnlinePlatform.QQ)
+            }
+
+            val listArr = searchObj
                 ?.optJSONObject("data")
                 ?.optJSONObject("body")
                 ?.optJSONObject("song")
                 ?.optJSONArray("list")
-                ?: root.optJSONObject("req")
+                ?: root?.optJSONObject("req")
                     ?.optJSONObject("data")
                     ?.optJSONObject("body")
                     ?.optJSONObject("song")
                     ?.optJSONArray("list")
-                ?: return null
-            if (listArr.length() == 0) return null
 
             val matchedMids = mutableListOf<String>()
-            for (i in 0 until listArr.length()) {
-                val item = listArr.optJSONObject(i) ?: continue
-                val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
-                if (mid.isEmpty()) continue
+            if (listArr != null && listArr.length() > 0) {
+                for (i in 0 until listArr.length()) {
+                    val item = listArr.optJSONObject(i) ?: continue
+                    val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
+                    if (mid.isEmpty()) continue
 
-                val candTitle = item.optString("name")
-                    .ifBlank { item.optString("title") }
-                    .ifBlank { item.optString("songname") }
-                val singersArr = item.optJSONArray("singer")
-                val candArtist = buildString {
-                    if (singersArr != null) {
-                        for (j in 0 until singersArr.length()) {
-                            val n = singersArr.optJSONObject(j)?.optString("name").orEmpty().trim()
-                            if (n.isNotEmpty()) {
-                                if (isNotEmpty()) append(" / ")
-                                append(n)
+                    val candTitle = item.optString("name")
+                        .ifBlank { item.optString("title") }
+                        .ifBlank { item.optString("songname") }
+                    val singersArr = item.optJSONArray("singer")
+                    val candArtist = buildString {
+                        if (singersArr != null) {
+                            for (j in 0 until singersArr.length()) {
+                                val n = singersArr.optJSONObject(j)?.optString("name").orEmpty().trim()
+                                if (n.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" / ")
+                                    append(n)
+                                }
                             }
                         }
                     }
+                    if (isLyricCandidateMatched(title, artist, candTitle, candArtist)) {
+                        matchedMids.add(mid)
+                    }
                 }
-                if (isLyricCandidateMatched(title, artist, candTitle, candArtist)) {
-                    matchedMids.add(mid)
+            } else {
+                // musicu.fcg 无结果时降级到免登录 smartbox_new.fcg
+                for ((mid, candTitle, candArtist) in fetchQQSmartboxItems(query)) {
+                    if (isLyricCandidateMatched(title, artist, candTitle, candArtist)) {
+                        matchedMids.add(mid)
+                    }
                 }
             }
             for (mid in matchedMids.take(3)) {
@@ -637,47 +714,62 @@ object OnlineLyricFetcher {
                 })
             })
         }
+        val (url, headers) = buildQQMusicUUrlAndHeaders()
         val raw = httpPost(
-            urlString = "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            urlString = url,
             body = payload.toString().toRequestBody(JSON_MEDIA_TYPE),
             referer = "https://y.qq.com/",
-            extraHeaders = mapOf("Origin" to "https://y.qq.com"),
-        ) ?: return emptyList()
-        val root = parseJsonObjectSafe(raw) ?: return emptyList()
-        val listArr = root.optJSONObject("search")
+            extraHeaders = headers,
+        )
+        val root = raw?.let(::parseJsonObjectSafe)
+        val searchObj = root?.optJSONObject("search")
+        val searchCode = searchObj?.optInt("code", 0) ?: 0
+        val feedbackUrl = searchObj?.optJSONObject("data")?.optJSONObject("meta")?.optString("feedbackURL").orEmpty()
+            .ifEmpty { searchObj?.optString("feedbackURL").orEmpty() }
+        if (searchCode == 2001 || searchCode == 1000 || feedbackUrl.contains("common_login", ignoreCase = true)) {
+            PlatformAccountManager.reportCookieExpired(OnlinePlatform.QQ)
+        }
+
+        val listArr = searchObj
             ?.optJSONObject("data")
             ?.optJSONObject("body")
             ?.optJSONObject("song")
             ?.optJSONArray("list")
-            ?: root.optJSONObject("req")
+            ?: root?.optJSONObject("req")
                 ?.optJSONObject("data")
                 ?.optJSONObject("body")
                 ?.optJSONObject("song")
                 ?.optJSONArray("list")
-            ?: return emptyList()
-        buildList {
-            for (i in 0 until listArr.length()) {
-                val item = listArr.optJSONObject(i) ?: continue
-                val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
-                if (mid.isEmpty()) continue
-                val title = item.optString("name").ifBlank { item.optString("songname") }.trim()
-                if (title.isEmpty()) continue
-                val singers = item.optJSONArray("singer")
-                val artist = buildString {
-                    if (singers != null) {
-                        for (j in 0 until singers.length()) {
-                            val n = singers.optJSONObject(j)?.optString("name").orEmpty().trim()
-                            if (n.isNotEmpty()) {
-                                if (isNotEmpty()) append(" / ")
-                                append(n)
+
+        if (listArr != null && listArr.length() > 0) {
+            buildList {
+                for (i in 0 until listArr.length()) {
+                    val item = listArr.optJSONObject(i) ?: continue
+                    val mid = item.optString("mid").ifBlank { item.optString("songmid") }.trim()
+                    if (mid.isEmpty()) continue
+                    val title = item.optString("name").ifBlank { item.optString("songname") }.trim()
+                    if (title.isEmpty()) continue
+                    val singers = item.optJSONArray("singer")
+                    val artist = buildString {
+                        if (singers != null) {
+                            for (j in 0 until singers.length()) {
+                                val n = singers.optJSONObject(j)?.optString("name").orEmpty().trim()
+                                if (n.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" / ")
+                                    append(n)
+                                }
                             }
                         }
                     }
+                    val album = item.optJSONObject("album")?.optString("name").orEmpty()
+                        .ifBlank { item.optString("albumname") }
+                        .trim()
+                    add(ManualLyricCandidate("qq", "QQ音乐", mid, title, artist, album))
                 }
-                val album = item.optJSONObject("album")?.optString("name").orEmpty()
-                    .ifBlank { item.optString("albumname") }
-                    .trim()
-                add(ManualLyricCandidate("qq", "QQ音乐", mid, title, artist, album))
+            }
+        } else {
+            fetchQQSmartboxItems(query).map { (mid, title, artist) ->
+                ManualLyricCandidate("qq", "QQ音乐", mid, title, artist, "")
             }
         }
     }.getOrDefault(emptyList())

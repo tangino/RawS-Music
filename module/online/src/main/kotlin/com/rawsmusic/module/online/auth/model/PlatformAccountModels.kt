@@ -57,6 +57,24 @@ data class PlatformAccount(
     fun getPrimaryToken(): String {
         return tokens["token"] ?: tokens["t"] ?: tokens["access_token"] ?: cookies["token"] ?: cookies["t"] ?: ""
     }
+
+    /**
+     * 读取登录时记录的 Cookie 预计过期时间戳（毫秒），0 表示未记录。
+     */
+    val cookieExpiresAtMs: Long
+        get() = extraData[EXTRA_COOKIE_EXPIRES_AT_MS]?.toLongOrNull()?.takeIf { it > 0L } ?: 0L
+
+    companion object {
+        const val EXTRA_COOKIE_EXPIRES_AT_MS = "cookie_expires_at_ms"
+    }
+}
+
+/** 平台账号 Cookie 实时有效性状态。 */
+enum class CookieValidityState {
+    UNKNOWN,
+    CHECKING,
+    VALID,
+    EXPIRED,
 }
 
 /**

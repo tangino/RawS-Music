@@ -1,6 +1,7 @@
 package com.rawsmusic.module.online.auth.service
 
 import com.rawsmusic.core.common.utils.AppLogger
+import com.rawsmusic.module.online.auth.model.CookieValidityState
 import com.rawsmusic.module.online.auth.model.PlatformAccount
 import com.rawsmusic.module.online.auth.model.QrCheckResult
 import com.rawsmusic.module.online.auth.model.QrCodeData
@@ -32,6 +33,14 @@ class QQMusicAuthService(
 
     override val platform: OnlinePlatform = OnlinePlatform.QQ
 
+    // 微信长轮询接口单次阻塞约 15~25 秒，使用独立的 35 秒读超时客户端
+    private val wxPollClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
+
     companion object {
         private const val TAG = "QQMusicAuthService"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -40,9 +49,14 @@ class QQMusicAuthService(
         private const val PT_3RD_AID = "100497308"
         private const val U1 = "https://graph.qq.com/oauth2.0/login_jump"
         private const val REDIRECT_URI = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https%3A%2F%2Fy.qq.com%2F"
+        private const val WX_APPID = "wx48db31d50e334801"
+        private const val WX_REDIRECT_URI = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https%3A%2F%2Fy.qq.com%2F"
+        const val WECHAT_KEY_PREFIX = "wx:"
 
         // 会话缓存，保留二维码对应的 login_sig 凭据
         private val qrSessionCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+        // 微信长轮询状态缓存（记录上次 404 状态以传递 last=404 避免秒回）
+        private val wxLastCodeCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
         private val COOKIE_ATTRIBUTES = setOf(
             "path", "domain", "expires", "max-age", "samesite", "secure", "httponly", "priority"
@@ -158,6 +172,51 @@ class QQMusicAuthService(
     }
 
     /**
+     * 获取 QQ 音乐微信开放平台登录二维码（返回带 [WECHAT_KEY_PREFIX] 前缀的 key）。
+     */
+    suspend fun getWeChatQrCode(): QrCodeData = withContext(Dispatchers.IO) {
+        val qrConnectUrl = "https://open.weixin.qq.com/connect/qrconnect" +
+            "?appid=$WX_APPID" +
+            "&redirect_uri=${URLEncoder.encode(WX_REDIRECT_URI, "UTF-8")}" +
+            "&response_type=code" +
+            "&scope=snsapi_login" +
+            "&state=STATE"
+        val pageReq = Request.Builder()
+            .url(qrConnectUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "https://y.qq.com/")
+            .build()
+        val html = client.newCall(pageReq).execute().use { resp ->
+            resp.body?.string().orEmpty()
+        }
+        val matcher = Pattern.compile("qrcode/([a-zA-Z0-9_-]+)").matcher(html)
+        if (!matcher.find()) {
+            throw IllegalStateException("获取微信登录二维码 uuid 失败")
+        }
+        val uuid = matcher.group(1).orEmpty()
+        if (uuid.isBlank()) {
+            throw IllegalStateException("微信登录二维码 uuid 为空")
+        }
+        wxLastCodeCache.remove(uuid)
+
+        val qrReq = Request.Builder()
+            .url("https://open.weixin.qq.com/connect/qrcode/$uuid")
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "https://open.weixin.qq.com/")
+            .build()
+        val imageBytes = client.newCall(qrReq).execute().use { resp ->
+            resp.body?.bytes()
+        } ?: throw IllegalStateException("下载微信登录二维码图片失败")
+
+        QrCodeData(
+            platform = platform,
+            key = "$WECHAT_KEY_PREFIX$uuid",
+            qrImageBytes = imageBytes,
+            expireTimeMs = 180_000L
+        )
+    }
+
+    /**
      * 解析 ptuiCB(...) 中的所有参数字符串
      */
     private fun parsePtuiCallback(responseStr: String): List<String> {
@@ -255,6 +314,10 @@ class QQMusicAuthService(
     }
 
     override suspend fun checkQrStatus(key: String, extra: Map<String, String>): QrCheckResult = withContext(Dispatchers.IO) {
+        if (key.startsWith(WECHAT_KEY_PREFIX)) {
+            return@withContext checkWeChatQrStatus(key.removePrefix(WECHAT_KEY_PREFIX))
+        }
+
         val (qrsig, loginSig) = if (key.contains("@@")) {
             val parts = key.split("@@", limit = 2)
             Pair(parts[0], parts[1])
@@ -331,6 +394,7 @@ class QQMusicAuthService(
 
                 var finalUin = rawUin
                 var qmKeyst = ""
+                var cookieExpiresAtMs = 0L
 
                 // 核心流程：使用 OAuth2.0 换取真正的 QQ 音乐 musickey 与 musicid（容错保护，超时不阻断主流程）
                 try {
@@ -394,6 +458,10 @@ class QQMusicAuthService(
                             client.newCall(qqLoginReq).execute().use { qqLoginResp ->
                                 for (header in qqLoginResp.headers("Set-Cookie")) {
                                     extractCookiesInto(header, allCookies)
+                                    val headerExp = parseCookieExpiryMs(header)
+                                    if (headerExp > cookieExpiresAtMs) {
+                                        cookieExpiresAtMs = headerExp
+                                    }
                                 }
                                 val qqLoginBody = qqLoginResp.body?.string() ?: ""
                                 AppLogger.d(TAG, "QQLogin 换取响应: $qqLoginBody")
@@ -402,6 +470,16 @@ class QQMusicAuthService(
                                 if (loginData != null) {
                                     val musickey = loginData.optString("musickey", "")
                                     val musicid = loginData.optLong("musicid", 0L)
+                                    val createTimeRaw = loginData.optLong("musickeyCreateTime", 0L)
+                                    val expiredInSec = loginData.optLong("expired_in", 0L)
+                                    if (expiredInSec > 0L) {
+                                        val baseMs = when {
+                                            createTimeRaw > 1_000_000_000_000L -> createTimeRaw
+                                            createTimeRaw > 1_000_000_000L -> createTimeRaw * 1000L
+                                            else -> System.currentTimeMillis()
+                                        }
+                                        cookieExpiresAtMs = baseMs + expiredInSec * 1000L
+                                    }
                                     if (musickey.isNotBlank()) {
                                         qmKeyst = musickey
                                         allCookies["qm_keyst"] = musickey
@@ -432,6 +510,10 @@ class QQMusicAuthService(
                     if (finalUin.isNotBlank()) "QQ 用户 $finalUin" else "QQ 音乐用户"
                 }
 
+                val extraData = mutableMapOf<String, String>()
+                if (cookieExpiresAtMs > 0L) {
+                    extraData[PlatformAccount.EXTRA_COOKIE_EXPIRES_AT_MS] = cookieExpiresAtMs.toString()
+                }
                 val account = PlatformAccount(
                     platform = platform,
                     userId = finalUin.ifBlank { "qq_user" },
@@ -439,6 +521,7 @@ class QQMusicAuthService(
                     avatarUrl = if (finalUin.isNotBlank()) "https://q1.qlogo.cn/g?b=qq&nk=$finalUin&s=100" else "",
                     cookies = allCookies,
                     tokens = tokens,
+                    extraData = extraData,
                     updatedAt = System.currentTimeMillis()
                 )
 
@@ -456,6 +539,309 @@ class QQMusicAuthService(
         }
     }
 
+    /**
+     * 轮询微信开放平台扫码状态，确认授权后自动通过 QQ 音乐 LoginServer 换取 musickey 与完整凭据。
+     */
+    private suspend fun checkWeChatQrStatus(uuid: String): QrCheckResult {
+        val lastCode = wxLastCodeCache[uuid]
+        val pollUrl = buildString {
+            append("https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=")
+            append(uuid)
+            if (!lastCode.isNullOrBlank()) {
+                append("&last=")
+                append(lastCode)
+            }
+            append("&_=")
+            append(System.currentTimeMillis())
+        }
+        val req = Request.Builder()
+            .url(pollUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "https://open.weixin.qq.com/")
+            .build()
+
+        val bodyStr = try {
+            wxPollClient.newCall(req).execute().use { it.body?.string().orEmpty() }
+        } catch (_: java.net.SocketTimeoutException) {
+            return QrCheckResult(QrStatus.WAITING, "请使用微信扫码")
+        }
+        AppLogger.d(TAG, "微信 qrconnect 轮询响应: $bodyStr")
+
+        val errCodeMatcher = Pattern.compile("wx_errcode\\s*=\\s*(\\d+)").matcher(bodyStr)
+        val errCode = if (errCodeMatcher.find()) errCodeMatcher.group(1).orEmpty() else ""
+        val codeMatcher = Pattern.compile("wx_code\\s*=\\s*['\"]([^'\"]*)['\"]").matcher(bodyStr)
+        val wxCode = if (codeMatcher.find()) codeMatcher.group(1).orEmpty() else ""
+
+        return when (errCode) {
+            "408" -> QrCheckResult(QrStatus.WAITING, "请使用微信扫码")
+            "404" -> {
+                wxLastCodeCache[uuid] = "404"
+                QrCheckResult(QrStatus.SCANNED, "二维码已扫描，请在微信中点击确认")
+            }
+            "402" -> {
+                wxLastCodeCache.remove(uuid)
+                QrCheckResult(QrStatus.EXPIRED, "二维码已失效，请点击刷新")
+            }
+            "403" -> {
+                wxLastCodeCache.remove(uuid)
+                QrCheckResult(QrStatus.EXPIRED, "已取消授权，请点击刷新重试")
+            }
+            "405" -> {
+                wxLastCodeCache.remove(uuid)
+                if (wxCode.isBlank()) {
+                    return QrCheckResult(QrStatus.ERROR, "未获取到微信授权码，请重试")
+                }
+                exchangeWeChatCodeForAccount(wxCode)
+            }
+            else -> QrCheckResult(QrStatus.WAITING, "请使用微信扫码")
+        }
+    }
+
+    /**
+     * 使用微信授权 code 调 QQ 音乐 music.login.LoginServer.Login 换取 musickey 与账号信息。
+     */
+    private suspend fun exchangeWeChatCodeForAccount(wxCode: String): QrCheckResult {
+        val payload = JSONObject().apply {
+            put("comm", JSONObject().apply {
+                put("tmeAppID", "qqmusic")
+                put("tmeLoginType", "1")
+                put("ct", 24)
+                put("cv", 0)
+                put("platform", "yqq")
+            })
+            put("req", JSONObject().apply {
+                put("module", "music.login.LoginServer")
+                put("method", "Login")
+                put("param", JSONObject().apply {
+                    put("code", wxCode)
+                    put("strAppid", WX_APPID)
+                    put("loginMode", 1)
+                })
+            })
+        }
+
+        val req = Request.Builder()
+            .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .header("User-Agent", USER_AGENT)
+            .header("Origin", "https://y.qq.com")
+            .header("Referer", "https://y.qq.com/")
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        val allCookies = mutableMapOf<String, String>()
+        var cookieExpiresAtMs = 0L
+        val responseBody = client.newCall(req).execute().use { resp ->
+            for (header in resp.headers("Set-Cookie")) {
+                extractCookiesInto(header, allCookies)
+                val headerExp = parseCookieExpiryMs(header)
+                if (headerExp > cookieExpiresAtMs) {
+                    cookieExpiresAtMs = headerExp
+                }
+            }
+            resp.body?.string().orEmpty()
+        }
+        AppLogger.d(TAG, "QQ 音乐微信 Login 响应: $responseBody")
+
+        val root = JSONObject(responseBody)
+        val reqObj = root.optJSONObject("req")
+        val reqCode = reqObj?.optInt("code", -1) ?: -1
+        val loginData = reqObj?.optJSONObject("data")
+        if (reqCode != 0 || loginData == null) {
+            val errMsg = loginData?.optString("errMsg").orEmpty()
+                .ifBlank { loginData?.optString("errtip").orEmpty() }
+                .ifBlank { "微信登录换取凭据失败 (code=$reqCode)" }
+            return QrCheckResult(QrStatus.ERROR, errMsg)
+        }
+
+        val musickey = loginData.optString("musickey", "")
+        val strMusicId = loginData.optString("str_musicid", "").trim()
+        val musicIdLong = loginData.optLong("musicid", 0L)
+        val finalUin = strMusicId.ifBlank { if (musicIdLong > 0L) musicIdLong.toString() else "" }
+        val encryptUin = loginData.optString("encryptUin", "").trim()
+        val openid = loginData.optString("openid", "").trim()
+        val unionid = loginData.optString("unionid", "").trim()
+        val refreshKey = loginData.optString("refresh_key", "").ifBlank { loginData.optString("refresh_token", "") }.trim()
+        val nick = loginData.optString("nick", "").trim()
+        val logo = loginData.optString("logo", "").trim()
+        val createTimeRaw = loginData.optLong("musickeyCreateTime", 0L)
+        val keyExpiresIn = loginData.optLong("keyExpiresIn", 0L)
+        val expiredAtRaw = loginData.optLong("expired_at", 0L)
+
+        if (musickey.isBlank() && finalUin.isBlank()) {
+            return QrCheckResult(QrStatus.ERROR, "未获取到有效的 QQ 音乐微信凭据")
+        }
+
+        val expiredAtMs = when {
+            expiredAtRaw > 1_000_000_000_000L -> expiredAtRaw
+            expiredAtRaw > 1_000_000_000L -> expiredAtRaw * 1000L
+            keyExpiresIn > 0L -> {
+                val baseMs = when {
+                    createTimeRaw > 1_000_000_000_000L -> createTimeRaw
+                    createTimeRaw > 1_000_000_000L -> createTimeRaw * 1000L
+                    else -> System.currentTimeMillis()
+                }
+                baseMs + keyExpiresIn * 1000L
+            }
+            else -> 0L
+        }
+        if (expiredAtMs > cookieExpiresAtMs) {
+            cookieExpiresAtMs = expiredAtMs
+        }
+
+        if (musickey.isNotBlank()) {
+            allCookies["qm_keyst"] = musickey
+            allCookies["qqmusic_key"] = musickey
+            allCookies["psrf_musickey_id"] = musickey
+        }
+        if (finalUin.isNotBlank()) {
+            allCookies["uin"] = finalUin
+            allCookies["login_uin"] = finalUin
+            allCookies["wxuin"] = finalUin
+            allCookies["musicid"] = finalUin
+            allCookies["euin"] = encryptUin.ifBlank { finalUin }
+        }
+        if (openid.isNotBlank()) allCookies["wxopenid"] = openid
+        if (unionid.isNotBlank()) allCookies["wxunionid"] = unionid
+        if (refreshKey.isNotBlank()) allCookies["wxrefresh_token"] = refreshKey
+        if (createTimeRaw > 0L) allCookies["psrf_musickey_createtime"] = createTimeRaw.toString()
+        allCookies["tmeLoginType"] = "1"
+        allCookies["login_type"] = "2"
+
+        val tokens = mutableMapOf<String, String>()
+        if (finalUin.isNotBlank()) tokens["uin"] = finalUin
+        if (musickey.isNotBlank()) tokens["key"] = musickey
+        if (refreshKey.isNotBlank()) tokens["refresh_key"] = refreshKey
+
+        val extraData = mutableMapOf<String, String>()
+        extraData["login_channel"] = "wechat"
+        if (cookieExpiresAtMs > 0L) {
+            extraData[PlatformAccount.EXTRA_COOKIE_EXPIRES_AT_MS] = cookieExpiresAtMs.toString()
+        }
+
+        val account = PlatformAccount(
+            platform = platform,
+            userId = finalUin.ifBlank { openid.ifBlank { "wx_user" } },
+            nickname = nick.ifBlank { "微信用户" },
+            avatarUrl = logo,
+            cookies = allCookies,
+            tokens = tokens,
+            extraData = extraData,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        val enrichedAccount = try {
+            refreshUserInfo(account)
+        } catch (_: Exception) {
+            account
+        }
+
+        AppLogger.i(TAG, "QQ 音乐微信扫码登录成功: ${enrichedAccount.nickname} (${enrichedAccount.userId})")
+        return QrCheckResult(QrStatus.SUCCESS, "微信登录成功", enrichedAccount)
+    }
+
+
+    /**
+     * 通过向 QQ 音乐桌面搜索网关发起一次轻量带 Cookie 探针请求，实时检测当前 Cookie 是否有效。
+     * - 返回 code == 2001 / 1000 或 feedbackURL 指向登录页 或 song.list 为空 → EXPIRED
+     * - 返回 code == 0 且包含单曲数据 → VALID
+     * - 网络异常 → UNKNOWN（不误判为过期）
+     */
+    suspend fun checkCookieValidity(account: PlatformAccount): CookieValidityState = withContext(Dispatchers.IO) {
+        val cookieHeader = account.toCookieHeader()
+        if (cookieHeader.isBlank()) return@withContext CookieValidityState.EXPIRED
+        val cleanUin = account.userId.replace("^o0*".toRegex(), "")
+        val authKey = account.cookies["qm_keyst"]
+            ?: account.cookies["qqmusic_key"]
+            ?: account.cookies["psrf_musickey_id"]
+            ?: account.tokens["key"]
+            ?: ""
+        if (authKey.isBlank()) return@withContext CookieValidityState.EXPIRED
+
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", JSONObject().apply {
+                    put("ct", "19")
+                    put("cv", "1873")
+                    put("uin", cleanUin.ifBlank { "0" })
+                })
+                put("search", JSONObject().apply {
+                    put("module", "music.search.SearchCgiService")
+                    put("method", "DoSearchForQQMusicDesktop")
+                    put("param", JSONObject().apply {
+                        put("query", "晴天")
+                        put("search_type", 0)
+                        put("num_per_page", 1)
+                        put("page_num", 1)
+                        put("highlight", 0)
+                    })
+                })
+            }
+            val url = buildString {
+                append("https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=")
+                append(getGtk(authKey))
+                if (cleanUin.isNotBlank() && cleanUin != "0") {
+                    append("&uin=").append(cleanUin)
+                }
+            }
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "https://y.qq.com/")
+                .header("Origin", "https://y.qq.com")
+                .header("Cookie", cookieHeader.replace("\r", "").replace("\n", ""))
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@use CookieValidityState.UNKNOWN
+                val root = JSONObject(body)
+                val searchObj = root.optJSONObject("search") ?: return@use CookieValidityState.UNKNOWN
+                val code = searchObj.optInt("code", -1)
+                val dataObj = searchObj.optJSONObject("data")
+                val feedbackUrl = dataObj?.optString("feedbackURL").orEmpty()
+                val songList = dataObj?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list")
+                when {
+                    code == 2001 || code == 1000 || feedbackUrl.contains("common_login", ignoreCase = true) ->
+                        CookieValidityState.EXPIRED
+                    code == 0 && songList != null && songList.length() > 0 ->
+                        CookieValidityState.VALID
+                    else -> CookieValidityState.EXPIRED
+                }
+            }
+        }.getOrElse { error ->
+            AppLogger.w(TAG, "QQ Cookie 有效性检测网络异常: ${error.message}")
+            CookieValidityState.UNKNOWN
+        }
+    }
+
+    private fun parseCookieExpiryMs(setCookieHeader: String): Long {
+        val parts = setCookieHeader.split(';')
+        val firstName = parts.firstOrNull()?.substringBefore('=')?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (firstName !in setOf("qm_keyst", "qqmusic_key", "psrf_musickey_id", "p_skey")) return 0L
+        for (i in 1 until parts.size) {
+            val seg = parts[i].trim()
+            val eq = seg.indexOf('=')
+            if (eq <= 0) continue
+            val k = seg.substring(0, eq).trim().lowercase(java.util.Locale.ROOT)
+            val v = seg.substring(eq + 1).trim()
+            if (k == "max-age") {
+                val sec = v.toLongOrNull()
+                if (sec != null && sec > 0L) {
+                    return System.currentTimeMillis() + sec * 1000L
+                }
+            } else if (k == "expires") {
+                val parsed = runCatching {
+                    java.text.SimpleDateFormat("EEE, dd-MMM-yyyy HH:mm:ss z", java.util.Locale.US).parse(v)?.time
+                        ?: java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US).parse(v)?.time
+                }.getOrNull()
+                if (parsed != null && parsed > System.currentTimeMillis()) {
+                    return parsed
+                }
+            }
+        }
+        return 0L
+    }
 
     override suspend fun refreshUserInfo(account: PlatformAccount): PlatformAccount = withContext(Dispatchers.IO) {
         val uin = account.userId

@@ -54,9 +54,11 @@ class BottomChromeScrollState {
     var restingTopInRootPx by mutableFloatStateOf(0f)
         private set
 
-    private var interactionLocked: Boolean = false
+    // 必须使用 Compose State，否则当 chromeInteractionLocked=true 时 derivedStateOf 读取
+    // renderVisibilityProgress 只会访问普通字段而漏订阅 visibilityProgress，解锁后永久不再刷新。
+    private var chromeInteractionLocked by mutableStateOf(false)
     private var scrollMorphEnabled: Boolean = true
-    private var lockedVisibilityProgress: Float = 0f
+    private var lockedVisibilityProgress by mutableFloatStateOf(0f)
     private var gestureRangePx: Float = 72f
     private var visualTravelPx: Float = 28f
     private var pendingVisibilityProgress: Float = Float.NaN
@@ -65,14 +67,14 @@ class BottomChromeScrollState {
         progressFramePosted = false
         val pending = pendingVisibilityProgress
         pendingVisibilityProgress = Float.NaN
-        if (!pending.isNaN() && !interactionLocked && scrollMorphEnabled) {
+        if (!pending.isNaN() && !chromeInteractionLocked && scrollMorphEnabled) {
             visibilityProgress = pending.coerceIn(0f, 1f)
         }
     }
 
     /** Value consumed by placement/drawing nodes without rebuilding the navigation tree. */
     val renderVisibilityProgress: Float
-        get() = if (interactionLocked) lockedVisibilityProgress else visibilityProgress
+        get() = if (chromeInteractionLocked) lockedVisibilityProgress else visibilityProgress
 
     /** Single visual travel shared by floating actions and other chrome followers. */
     val renderChromeOffsetPx: Float
@@ -88,14 +90,14 @@ class BottomChromeScrollState {
         }
 
     fun setInteractionLocked(locked: Boolean) {
-        if (locked && !interactionLocked) {
+        if (locked && !chromeInteractionLocked) {
             // Capture the latest input sample, including a delta coalesced for the next vsync.
             // Otherwise opening PLAYER in the middle of a fast scroll can freeze the chrome one
             // input event behind the physical list.
             flushPendingProgress()
             lockedVisibilityProgress = visibilityProgress
         }
-        interactionLocked = locked
+        chromeInteractionLocked = locked
     }
 
     /**
@@ -134,7 +136,7 @@ class BottomChromeScrollState {
     }
 
     suspend fun onScrollActivityChanged(active: Boolean) {
-        if (interactionLocked || !scrollMorphEnabled) return
+        if (chromeInteractionLocked || !scrollMorphEnabled) return
         scrollInteractionActive = active
         if (active) return
         flushPendingProgress()
@@ -148,7 +150,7 @@ class BottomChromeScrollState {
     }
 
     suspend fun settleTo(mode: BottomChromeStableMode) {
-        if (interactionLocked) return
+        if (chromeInteractionLocked) return
         if (!scrollMorphEnabled && mode == BottomChromeStableMode.Minimized) return
         flushPendingProgress()
         scrollInteractionActive = false
@@ -162,13 +164,13 @@ class BottomChromeScrollState {
                 targetValue = target,
                 animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
             ) { value, _ ->
-                if (!interactionLocked && !scrollInteractionActive && scrollMorphEnabled) {
+                if (!chromeInteractionLocked && !scrollInteractionActive && scrollMorphEnabled) {
                     visibilityProgress = value.coerceIn(0f, 1f)
                 }
             }
         }
         if (
-            !interactionLocked &&
+            !chromeInteractionLocked &&
             !scrollInteractionActive &&
             (scrollMorphEnabled || mode == BottomChromeStableMode.Expanded)
         ) {
@@ -179,7 +181,7 @@ class BottomChromeScrollState {
     }
 
     fun onContentScroll(deltaY: Float) {
-        if (interactionLocked || !scrollMorphEnabled) return
+        if (chromeInteractionLocked || !scrollMorphEnabled) return
         if (abs(deltaY) <= 0.5f) return
         scrollInteractionActive = true
         // Pointer input can deliver multiple scroll deltas inside one display frame. Writing the
@@ -213,13 +215,13 @@ class BottomChromeScrollState {
         lockedVisibilityProgress = 0f
         topInRootPx = 0f
         restingTopInRootPx = 0f
-        interactionLocked = false
+        chromeInteractionLocked = false
     }
 
     fun resetGeometryAnchor() {
         topInRootPx = 0f
         restingTopInRootPx = 0f
-        interactionLocked = false
+        chromeInteractionLocked = false
     }
 
     private fun flushPendingProgress() {

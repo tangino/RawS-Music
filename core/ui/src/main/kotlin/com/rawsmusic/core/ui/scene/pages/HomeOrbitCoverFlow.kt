@@ -281,7 +281,7 @@ internal fun HomeOrbitCoverFlow(
     val reflectionHeight: Dp = cardSize * 0.40f
     val cameraDistancePx = 20f * density.density
     val cardWidthPx = with(density) { cardSize.roundToPx().toFloat() }
-    val safeCornerRadiusDp = cornerRadiusDp.coerceIn(0f, 24f)
+    val safeCornerRadiusDp = cornerRadiusDp.coerceIn(0f, 30f)
     val sharedCardShape = remember(safeCornerRadiusDp) { RoundedCornerShape(safeCornerRadiusDp.dp) }
     val reflectionMaskBrush = remember(reflectionAlpha) {
         Brush.verticalGradient(

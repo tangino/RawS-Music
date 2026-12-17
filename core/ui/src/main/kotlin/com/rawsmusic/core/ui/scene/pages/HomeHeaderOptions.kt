@@ -87,7 +87,7 @@ class HomeHeaderOptionsState(context: Context) {
         private set
 
     var carouselCornerRadiusDp by mutableStateOf(
-        preferences.getFloat(HOME_CAROUSEL_CORNER_RADIUS_DP_KEY, 10f).coerceIn(0f, 24f),
+        preferences.getFloat(HOME_CAROUSEL_CORNER_RADIUS_DP_KEY, 10f).coerceIn(0f, 30f),
     )
         private set
 
@@ -152,7 +152,7 @@ class HomeHeaderOptionsState(context: Context) {
             HOME_CAROUSEL_REFLECTION_ALPHA_KEY -> carouselReflectionAlpha =
                 preferences.getFloat(HOME_CAROUSEL_REFLECTION_ALPHA_KEY, 0.85f).coerceIn(0f, 1f)
             HOME_CAROUSEL_CORNER_RADIUS_DP_KEY -> carouselCornerRadiusDp =
-                preferences.getFloat(HOME_CAROUSEL_CORNER_RADIUS_DP_KEY, 10f).coerceIn(0f, 24f)
+                preferences.getFloat(HOME_CAROUSEL_CORNER_RADIUS_DP_KEY, 10f).coerceIn(0f, 30f)
             HOME_FLOATING_GLASS_ENABLED_KEY -> floatingGlassEnabled =
                 preferences.getBoolean(HOME_FLOATING_GLASS_ENABLED_KEY, true)
             HOME_FLOATING_LONG_PRESS_SPRING_ENABLED_KEY -> floatingLongPressSpringEnabled =
@@ -215,7 +215,7 @@ class HomeHeaderOptionsState(context: Context) {
     }
 
     fun updateCarouselCornerRadiusDp(value: Float) {
-        val clamped = value.coerceIn(0f, 24f)
+        val clamped = value.coerceIn(0f, 30f)
         carouselCornerRadiusDp = clamped
         preferences.edit().putFloat(HOME_CAROUSEL_CORNER_RADIUS_DP_KEY, clamped).apply()
     }

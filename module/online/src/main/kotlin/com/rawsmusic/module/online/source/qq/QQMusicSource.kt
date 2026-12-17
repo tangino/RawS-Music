@@ -985,7 +985,15 @@ class QQMusicSource(
 
         try {
             val root = postMusicU(payload)
-            val listArr = root.optJSONObject("search")?.optJSONObject("data")?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list")
+            val searchObj = root.optJSONObject("search")
+            val searchCode = searchObj?.optInt("code", 0) ?: 0
+            val feedbackUrl = searchObj?.optJSONObject("data")?.optJSONObject("meta")?.optString("feedbackURL").orEmpty()
+                .ifEmpty { searchObj?.optString("feedbackURL").orEmpty() }
+            if (searchCode == 2001 || searchCode == 1000 || feedbackUrl.contains("common_login", ignoreCase = true)) {
+                com.rawsmusic.module.online.auth.PlatformAccountManager.reportCookieExpired(OnlinePlatform.QQ)
+            }
+
+            val listArr = searchObj?.optJSONObject("data")?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list")
                 ?: root.optJSONObject("req")?.optJSONObject("data")?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list")
                 ?: JSONArray()
             for (i in 0 until listArr.length()) {
@@ -1033,49 +1041,38 @@ class QQMusicSource(
             }
         } catch (_: Exception) {}
 
-        if (list.isEmpty()) {
+        // 免登录兜底：musicu.fcg 未登录或 Cookie 过期返回 code=2001 空列表时，降级到 smartbox_new.fcg（仅第 1 页）
+        if (list.isEmpty() && page == 1) {
             try {
                 val encoded = URLEncoder.encode(keyword, "UTF-8")
-                val url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=$encoded&p=$page&n=$pageSize&format=json&t=0"
+                val url = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=$encoded&format=json"
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", userAgent)
                     .header("Referer", "https://y.qq.com/")
                     .build()
-                val resp = client.newCall(req).execute().body?.string()
+                val resp = client.newCall(req).execute().use { it.body?.string() }
                 if (resp != null) {
                     val root = JSONObject(resp)
-                    val sArr = root.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list")
+                    val sArr = root.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("itemlist")
                     if (sArr != null) {
                         for (i in 0 until sArr.length()) {
                             val sObj = sArr.optJSONObject(i) ?: continue
-                            val songMid = sObj.optString("songmid").ifEmpty { sObj.optString("mid") }
-                            val songName = sObj.optString("songname").ifEmpty { sObj.optString("name") }
-                            val singerArr = sObj.optJSONArray("singer")
-                            val singerNames = mutableListOf<String>()
-                            if (singerArr != null) {
-                                for (j in 0 until singerArr.length()) {
-                                    singerArr.optJSONObject(j)?.optString("name")?.let { singerNames.add(it) }
-                                }
-                            }
-                            val albumName = sObj.optString("albumname")
-                            val albumMid = sObj.optString("albummid")
-                            val coverUrl = buildQQSongCoverUrl(sObj, null, singerArr)
-                            val interval = sObj.optLong("interval", 0L) * 1000L
-                            val isVip = parseQQIsVip(sObj)
-
+                            val songMid = sObj.optString("mid").trim()
+                            val songName = sObj.optString("name").trim()
+                            val singerName = sObj.optString("singer").trim()
                             if (songMid.isNotEmpty() && songName.isNotEmpty()) {
                                 list.add(
                                     OnlineSongItem(
                                         id = songMid,
                                         platform = platform,
                                         title = songName,
-                                        artist = if (singerNames.isNotEmpty()) singerNames.joinToString(", ") else "未知歌手",
-                                        album = albumName.ifEmpty { "单曲" },
-                                        albumId = albumMid.takeIf(::isValidQQMid),
-                                        durationMs = interval,
-                                        coverUrl = coverUrl,
-                                        isVip = isVip
+                                        artist = singerName.ifEmpty { "未知歌手" },
+                                        album = "单曲",
+                                        albumId = null,
+                                        durationMs = 0L,
+                                        coverUrl = "",
+                                        isVip = false
                                     )
                                 )
                             }

@@ -1,8 +1,11 @@
 package com.rawsmusic.module.online.auth
 
+import com.rawsmusic.core.common.ui.AppNoticeBus
+import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.online.auth.crypto.PlatformCredentialCipher
+import com.rawsmusic.module.online.auth.model.CookieValidityState
 import com.rawsmusic.module.online.auth.model.PlatformAccount
 import com.rawsmusic.module.online.auth.model.QrCheckResult
 import com.rawsmusic.module.online.auth.model.QrCodeData
@@ -57,6 +60,13 @@ object PlatformAccountManager {
             ensureRestored()
             return _accounts.asStateFlow()
         }
+
+    private val _cookieValidity = MutableStateFlow<Map<OnlinePlatform, CookieValidityState>>(emptyMap())
+    /** 各平台账号 Cookie 实时有效性状态。 */
+    val cookieValidity: StateFlow<Map<OnlinePlatform, CookieValidityState>> = _cookieValidity.asStateFlow()
+
+    @Volatile
+    private var lastExpiredNoticeAtMs: Long = 0L
 
     init {
         ensureRestored()
@@ -121,6 +131,13 @@ object PlatformAccountManager {
         service.getQrCode()
     }
 
+    /** 获取 QQ 音乐的微信扫码登录二维码。 */
+    suspend fun getWeChatQrCode(): QrCodeData = withContext(Dispatchers.IO) {
+        val service = authServices[OnlinePlatform.QQ] as? QQMusicAuthService
+            ?: throw IllegalArgumentException("暂不支持 QQ 音乐微信扫码登录")
+        service.getWeChatQrCode()
+    }
+
     /** 轮询扫码状态；一旦成功立刻落盘保存账号。 */
     suspend fun checkQrStatus(
         platform: OnlinePlatform,
@@ -153,6 +170,9 @@ object PlatformAccountManager {
         }
         AppPreferences.PlatformAuth.setEncryptedAccount(account.platform.id, encrypted)
         _accounts.value = _accounts.value.toMutableMap().apply { put(account.platform, account) }
+        _cookieValidity.value = _cookieValidity.value.toMutableMap().apply {
+            put(account.platform, CookieValidityState.VALID)
+        }
         AppLogger.i(
             TAG,
             "已保存 ${account.platform.displayName} 账号：${account.nickname}（${account.userId}）",
@@ -164,7 +184,45 @@ object PlatformAccountManager {
         ensureRestored()
         AppPreferences.PlatformAuth.clearAccount(platform.id)
         _accounts.value = _accounts.value.toMutableMap().apply { remove(platform) }
+        _cookieValidity.value = _cookieValidity.value.toMutableMap().apply { remove(platform) }
         AppLogger.i(TAG, "已退出 ${platform.displayName} 登录")
+    }
+
+    /**
+     * 实时联网校验指定平台账号 Cookie 是否有效，并同步更新 [cookieValidity]。
+     */
+    suspend fun checkCookieValidity(platform: OnlinePlatform): CookieValidityState = withContext(Dispatchers.IO) {
+        val account = getAccount(platform) ?: return@withContext CookieValidityState.UNKNOWN
+        _cookieValidity.value = _cookieValidity.value.toMutableMap().apply {
+            put(platform, CookieValidityState.CHECKING)
+        }
+        val state = when (val service = authServices[platform]) {
+            is QQMusicAuthService -> service.checkCookieValidity(account)
+            else -> CookieValidityState.VALID
+        }
+        _cookieValidity.value = _cookieValidity.value.toMutableMap().apply {
+            put(platform, state)
+        }
+        state
+    }
+
+    /**
+     * 当业务请求（如搜歌 / 拉取歌单）收到登录态过期错误码时调用：
+     * 标记 Cookie 为 [CookieValidityState.EXPIRED]，并节流弹出一次提醒（60 秒内不重复打扰）。
+     */
+    fun reportCookieExpired(platform: OnlinePlatform) {
+        if (!isLoggedIn(platform)) return
+        _cookieValidity.value = _cookieValidity.value.toMutableMap().apply {
+            put(platform, CookieValidityState.EXPIRED)
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastExpiredNoticeAtMs >= 60_000L) {
+            lastExpiredNoticeAtMs = now
+            AppNoticeBus.post(
+                message = "${platform.displayName}登录已过期，请前往平台账号重新登录",
+                icon = AppNoticeIcon.INFO,
+            )
+        }
     }
 
     /** 刷新账号资料与 VIP 状态；失败时返回原账号（不把用户踢下线）。 */

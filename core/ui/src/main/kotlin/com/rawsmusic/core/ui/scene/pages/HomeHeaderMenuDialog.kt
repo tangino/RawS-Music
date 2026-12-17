@@ -139,8 +139,8 @@ internal fun HomeHeaderSettingsSection(
                 valueText = "${options.carouselCornerRadiusDp.roundToInt()} dp",
                 value = options.carouselCornerRadiusDp,
                 onValueChange = options::updateCarouselCornerRadiusDp,
-                valueRange = 0f..24f,
-                steps = 23,
+                valueRange = 0f..30f,
+                steps = 29,
                 hapticEffect = SliderDefaults.SliderHapticEffect.Step,
             )
         }
@@ -490,8 +490,8 @@ internal fun HomeHeaderMenuDialog(
                     valueText = "${carouselCornerRadiusDp.roundToInt()} dp",
                     value = carouselCornerRadiusDp,
                     onValueChange = onCarouselCornerRadiusDpChange,
-                    valueRange = 0f..24f,
-                    steps = 23,
+                    valueRange = 0f..30f,
+                    steps = 29,
                     hapticEffect = SliderDefaults.SliderHapticEffect.Step,
                 )
             }
