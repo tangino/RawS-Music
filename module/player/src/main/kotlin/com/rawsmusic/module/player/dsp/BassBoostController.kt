@@ -17,6 +17,9 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     companion object {
         private const val TAG = "BassBoostController"
         private const val PERSIST_DEBOUNCE_MS = 350L
+        // Native 层采用单阶 Butterworth Low-Shelf (Q=0.707)，其过渡带裙边较宽；
+        // 将等效转折频率收敛至标称值的 0.78 倍，聚焦 30~80Hz 下潜，避免抬高 100~180Hz 浑浊区。
+        private const val NATIVE_SHELF_FREQ_SCALE = 0.78f
     }
 
     private val persistHandler = Handler(Looper.getMainLooper())
@@ -96,7 +99,8 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
      */
     private fun syncParamsToNative() {
         if (!nativeEngine.isInitialized()) return
-        nativeEngine.setBassBoostParams(_gainDB.value, _frequency.value)
+        val effectiveFreq = (_frequency.value * NATIVE_SHELF_FREQ_SCALE).coerceIn(50f, 500f)
+        nativeEngine.setBassBoostParams(_gainDB.value, effectiveFreq)
     }
 
     /**

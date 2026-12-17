@@ -24,10 +24,10 @@ class GraphicEqCascadeSolverTest {
     }
 
     @Test
-    fun `heavy bass boost suppresses 250Hz mud buildup and applies auto headroom`() {
+    fun `heavy bass boost preserves natural octave cascade and 1to1 preamp without static darkening`() {
         val freqs = PEQFilter.defaultFreqsForCount(10)
-        // 典型低音拉升：31.5Hz +5, 63Hz +4, 125Hz +3, 250Hz 归零
-        val targets = listOf(5f, 4f, 3f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        // 对齐 Poweramp 实测低音拉升：31.5Hz +6, 63Hz +6, 125Hz +3, 250Hz 归零
+        val targets = listOf(6f, 6f, 3f, 0f, -1.5f, -1.5f, 0f, 1.5f, 2.5f, 1.5f)
 
         val result = GraphicEqCascadeSolver.solve(
             frequencies = freqs,
@@ -35,22 +35,19 @@ class GraphicEqCascadeSolverTest {
             requestedPreampDb = 0f,
         )
 
-        // 1. 中心频点真实级联响应应精准贴合用户目标（误差 < 0.25dB），不再出现 +2~3dB 重叠隆起
+        // 1. 经典级联允许相邻低频段自然平滑叠加，250Hz 零增益段保持旁路不倒扣
         val responseAt63 = GraphicEqCascadeSolver.evaluateCompositeMagnitudeDb(result.bands, 63f)
         val responseAt125 = GraphicEqCascadeSolver.evaluateCompositeMagnitudeDb(result.bands, 125f)
-        val responseAt250 = GraphicEqCascadeSolver.evaluateCompositeMagnitudeDb(result.bands, 250f)
+        val responseAt1k = GraphicEqCascadeSolver.evaluateCompositeMagnitudeDb(result.bands, 1000f)
 
-        assertEquals(4.0f, responseAt63, 0.25f)
-        assertEquals(3.0f, responseAt125, 0.25f)
-        // 250Hz 浑浊区未被拖高，保持在 0dB 附近
-        assertTrue("Expected clean 250Hz response near 0dB, got $responseAt250", abs(responseAt250) < 0.35f)
+        assertTrue("Expected full cascaded bass at 63Hz (>6.5dB), got $responseAt63", responseAt63 > 6.5f)
+        assertTrue("Expected smooth bass transition at 125Hz (>3.8dB), got $responseAt125", responseAt125 > 3.8f)
+        assertEquals(-1.5f, responseAt1k, 0.35f)
+        assertFalse("Zero-gain 250Hz band should stay bypassed", result.bands[3].enabled)
 
-        // 2. 温和自动余量仅做轻度补偿（不压死音量），且用户手动 Preamp 必须 1:1 生效
-        assertTrue("Expected positive filterPeakDb", result.filterPeakDb > 4.5f)
-        assertTrue(
-            "Expected gentle auto headroom reduction in (0, 2.5], got ${result.headroomDecision.reductionDb}",
-            result.headroomDecision.reductionDb in 0.1f..2.5f,
-        )
+        // 2. 不再静态扣减 Preamp，用户手动 Preamp 1:1 生效
+        assertEquals(0f, result.headroomDecision.reductionDb, 0.001f)
+        assertEquals(0f, result.headroomDecision.effectivePreampDb, 0.001f)
 
         val boostedPreampResult = GraphicEqCascadeSolver.solve(
             frequencies = freqs,
@@ -59,21 +56,21 @@ class GraphicEqCascadeSolverTest {
         )
         assertEquals(
             "Manual preamp boost must increase effectivePreampDb 1:1",
-            result.headroomDecision.effectivePreampDb + 6f,
+            6f,
             boostedPreampResult.headroomDecision.effectivePreampDb,
             0.01f,
         )
     }
 
     @Test
-    fun `adaptive Q tightens for heavy low-band boost and stays smooth for high air band`() {
+    fun `smooth octave Q keeps low and air bands slightly wider than mid band`() {
         val baseQ = PEQFilter.qForGraphicBand(10)
-        val flatLowQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 63f, 0f)
-        val boostedLowQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 63f, 8f)
-        val airBandQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 16000f, 2f)
+        val lowQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 63f, 6f)
+        val midQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 1000f, -1.5f)
+        val airBandQ = GraphicEqCascadeSolver.computeAdaptiveQ(baseQ, 16000f, 1.5f)
 
-        assertTrue("Heavy bass boost should tighten Q", boostedLowQ > flatLowQ)
-        assertTrue("Air band should remain smoother/wider than boosted bass", airBandQ < boostedLowQ)
+        assertTrue("Low band Q should be slightly wider than mid band for smooth cascade", lowQ < midQ)
+        assertTrue("Air band Q should be slightly wider than mid band", airBandQ < midQ)
     }
 
     @Test

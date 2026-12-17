@@ -567,10 +567,10 @@
     <string name="settings_audio_dvc_info">DVC lets RawS Music own the user-volume gain before equalizers and other effects, preserving DSP headroom. While active, the media stream stays at full scale and volume keys control the player directly. USB exclusive output is not affected.</string>
     <string name="settings_dvc_enable_title">Enable DVC</string>
     <string name="settings_dvc_enable_summary">Let the player control user volume before the audio effects chain</string>
-    <string name="settings_dvc_headroom_section">No-DVC headroom</string>
+    <string name="settings_dvc_headroom_section">DSP input headroom</string>
     <string name="settings_dvc_no_dvc_headroom">Preamp attenuation</string>
-    <string name="settings_dvc_no_dvc_headroom_summary">Applied before all effects when DVC is disabled</string>
-    <string name="settings_dvc_status_active">DVC is active. No-DVC attenuation is bypassed.</string>
+    <string name="settings_dvc_no_dvc_headroom_summary">Applied before EQ and bass boost to prevent limiter pumping and keep startup volume balanced</string>
+    <string name="settings_dvc_status_active">DVC is active. Input headroom of %1$.1f dB is applied before DSP.</string>
     <string name="settings_dvc_status_no_dvc">DVC is disabled. The current input headroom is %1$.1f dB.</string>
     <string name="settings_dvc_behavior_section">Behavior</string>
     <string name="settings_dvc_usb_notice">USB exclusive output keeps its own volume path and does not use DVC or no-DVC attenuation.</string>

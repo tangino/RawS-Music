@@ -16,6 +16,7 @@ internal class AndroidDvcController(
     )
 
     private var routeActive = false
+    private var lastBaseNativeGain = 1f
 
     fun isRequested(): Boolean = AppPreferences.Player.androidDvcEnabled
 
@@ -85,10 +86,12 @@ internal class AndroidDvcController(
             ?: callbacks.systemVolume().coerceIn(0f, 1f)
         AppPreferences.Player.androidDvcVolume = logical
         AppPreferences.Player.volume = logical
+        lastBaseNativeGain = 1f
         applyNative(true, 1f)
+        val headroomDb = AppPreferences.Player.androidNoDvcHeadroomDb.coerceIn(-24f, 0f)
         AppLogger.i(
             TAG,
-            "DVC_SYSTEM_SYNC systemStep=$systemStep logical=$logical nativeGain=1.0 reason=$reason"
+            "DVC_SYSTEM_SYNC systemStep=$systemStep logical=$logical baseGain=1.0 headroomDb=$headroomDb reason=$reason"
         )
     }
 
@@ -120,6 +123,7 @@ internal class AndroidDvcController(
             systemMaxStep = maxStep,
             systemDbAt = callbacks.systemVolumeDbAt,
         )
+        lastBaseNativeGain = plan.nativeGain
         applyNative(true, plan.nativeGain)
         if (callbacks.systemVolumeStep() != plan.systemStep) {
             callbacks.setSystemVolumeStepSilently(plan.systemStep, "dvc_coarse:$reason")
@@ -132,14 +136,31 @@ internal class AndroidDvcController(
     }
 
     fun refreshHeadroom(usbExclusive: Boolean, reason: String) {
-        applyRoute(usbExclusive, reason)
+        val active = isActive(usbExclusive)
+        if (active) {
+            // 仅刷新纯数字入口余量，绝不反向改写系统音量步进，避免蓝牙绝对音量震荡
+            applyNative(true, lastBaseNativeGain)
+        } else {
+            applyNative(false, 1f)
+        }
+        AppLogger.i(
+            TAG,
+            "DVC_HEADROOM_REFRESH active=$active headroomDb=${AppPreferences.Player.androidNoDvcHeadroomDb} reason=$reason"
+        )
     }
 
-    private fun applyNative(enabled: Boolean, gain: Float) {
+    private fun applyNative(enabled: Boolean, baseGain: Float) {
+        val headroomDb = AppPreferences.Player.androidNoDvcHeadroomDb.coerceIn(-24f, 0f)
+        val clampedBaseGain = baseGain.coerceIn(0f, 1f)
+        val effectiveGain = if (enabled) {
+            (clampedBaseGain * AndroidDvcVolumeCurve.dbToGain(headroomDb)).coerceIn(0f, 1f)
+        } else {
+            clampedBaseGain
+        }
         callbacks.setNativeDvc(
             enabled,
-            gain,
-            AppPreferences.Player.androidNoDvcHeadroomDb,
+            effectiveGain,
+            headroomDb,
         )
     }
 

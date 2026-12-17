@@ -171,7 +171,7 @@ class PlaybackDspProcessor(
         }
 
     @Volatile
-    var androidNoDvcHeadroomDb: Float = -6f
+    var androidNoDvcHeadroomDb: Float = -10f
         set(value) {
             field = value.coerceIn(-24f, 0f)
             applyAndroidDvcState()

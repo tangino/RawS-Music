@@ -220,9 +220,9 @@ object AppPreferences {
             get() = kv.decodeFloat("player_android_dvc_volume", volume).coerceIn(0f, 1f)
             set(value) { kv.encode("player_android_dvc_volume", value.coerceIn(0f, 1f)) }
 
-        /** DVC 关闭时在普通 Android 输出的 DSP 链入口预留的峰值余量。 */
+        /** 普通 Android 输出在 DSP 链入口预留的数字峰值余量（DVC 开启与关闭均生效）。 */
         var androidNoDvcHeadroomDb: Float
-            get() = kv.decodeFloat("player_android_no_dvc_headroom_db", -6f).coerceIn(-24f, 0f)
+            get() = kv.decodeFloat("player_android_no_dvc_headroom_db", -10f).coerceIn(-24f, 0f)
             set(value) { kv.encode("player_android_no_dvc_headroom_db", value.coerceIn(-24f, 0f)) }
 
         var playQueueJson: String

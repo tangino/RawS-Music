@@ -567,10 +567,10 @@
     <string name="settings_audio_dvc_info">DVC 会让 RawS Music 在均衡器及其他音效之前独占用户音量增益，从而保留音效处理余量。启用期间系统媒体流保持满刻度，实体音量键直接控制播放器。USB 独占输出不受影响。</string>
     <string name="settings_dvc_enable_title">启用 DVC</string>
     <string name="settings_dvc_enable_summary">由播放器在音效链之前控制用户音量</string>
-    <string name="settings_dvc_headroom_section">无 DVC 前置余量</string>
+    <string name="settings_dvc_headroom_section">DSP 前置余量</string>
     <string name="settings_dvc_no_dvc_headroom">前置放大器衰减</string>
-    <string name="settings_dvc_no_dvc_headroom_summary">关闭 DVC 时，在所有音效处理之前应用</string>
-    <string name="settings_dvc_status_active">DVC 已启用，无 DVC 前置衰减已旁路。</string>
+    <string name="settings_dvc_no_dvc_headroom_summary">在均衡器与低音增强前应用，防止触发压限器压暗人声并避免起播音量过大</string>
+    <string name="settings_dvc_status_active">DVC 已启用，当前在 DSP 入口应用 %1$.1f dB 前置余量。</string>
     <string name="settings_dvc_status_no_dvc">DVC 已关闭，当前输入余量为 %1$.1f dB。</string>
     <string name="settings_dvc_behavior_section">工作逻辑</string>
     <string name="settings_dvc_usb_notice">USB 独占输出保留自己的音量通路，不应用 DVC 与无 DVC 前置衰减。</string>

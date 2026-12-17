@@ -66,7 +66,7 @@ fun DvcSettingsScreen(
                 },
                 valueRange = -24f..0f,
                 steps = 23,
-                enabled = !enabled,
+                enabled = true,
                 hapticEffect = SliderDefaults.SliderHapticEffect.Step,
             )
 

@@ -67,6 +67,6 @@ internal object AndroidDvcVolumeCurve {
     private fun fallbackSystemDb(step: Int, maxStep: Int): Float =
         MIN_DB * (1f - step.coerceIn(0, maxStep).toFloat() / maxStep.toFloat())
 
-    private fun dbToGain(db: Float): Float =
+    internal fun dbToGain(db: Float): Float =
         10.0.pow(db.toDouble() / 20.0).toFloat().coerceIn(0f, 1f)
 }

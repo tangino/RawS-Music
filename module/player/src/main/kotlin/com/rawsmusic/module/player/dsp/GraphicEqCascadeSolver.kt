@@ -31,34 +31,22 @@ internal data class GraphicEqSolveResult(
 )
 
 /**
- * 图形均衡器声学求解器（对齐 Poweramp 听感的核心 DSP 控制算法）：
+ * 图形均衡器声学求解器（按 Poweramp 实测频响与动态特征对齐）：
  *
- * 1. 自适应比例 Q（Proportional-Q）：
- *    低频段（<= 160Hz）大幅提升时适度收紧 Q 值，减少裙边能量溢入 180~350Hz 浑浊区，
- *    提升鼓点瞬态弹性与收放速度；高频空气感频段（>= 8kHz）略放宽 Q 值，保持开阔自然。
- * 2. 级联重叠补偿（Iterative Cascade Overlap Compensation）：
- *    传统串联 RBJ Peak Biquad 在相邻频段同向拉升时会产生 +2~3.5dB 的重叠隆起并抬高相邻零增益频段，
- *    导致低频浑浊发闷。通过 6 轮阻尼 Gauss-Seidel 迭代，使真实级联频响精准贴合用户目标曲线，
- *    同时把未被提升的中低频浑浊区（如 250Hz）拉回干净的 0dB 基线。
- * 3. 真实合成峰值自动防削波（Auto Headroom）：
- *    在 20Hz..20kHz 对数频点与中心频点上评估真实级联峰值，通过 [resolvePeqHeadroom] 自动下发
- *    安全前置衰减，避免低频大动态顶入后端 Safety Limiter 造成压限泵浦与听感发闷。
+ * 1. 经典平滑级联（Natural Octave Cascade）：
+ *    相邻同向增益频段（如 31 / 62 / 125Hz）自然平滑叠加，不再做反叠加解耦削峰，
+ *    也不对零增益频段强行倒扣，确保低频能量与厚实包围感与 Poweramp 10 段 GEQ 一致。
+ * 2. 恒定倍频程平滑 Q 值：
+ *    以 1 倍频程常数 Q 为基准，低频与超高频略微放宽以增强衔接顺滑度与空气感。
+ * 3. 零静态压暗（1:1 透传用户 Preamp）：
+ *    防削波保护交由后端自动压限器（AutoPeakLimiter）与 DVC 硬件余量承担，
+ *    不再在 GEQ 前端静态扣除负 Preamp，彻底避免开 EQ 后中高频变暗、动态变扁。
  */
 internal object GraphicEqCascadeSolver {
     private const val SAMPLE_RATE_DEFAULT = 48000f
     private const val CURVE_POINTS = 128
-    private const val SOLVER_ITERATIONS = 6
-    private const val SOLVER_DAMPING = 0.78f
     private const val ACTIVE_TARGET_EPSILON = 0.05f
-    private const val ENABLE_GAIN_EPSILON = 0.08f
-    private const val MAX_SOLVED_GAIN_DB = 15f
-    private const val ZERO_BAND_MIN_COMP_DB = -3.0f
-    private const val ZERO_BAND_MAX_COMP_DB = 2.0f
-
-    // 温和自动余量参数：避免传统 -peak-1dB 全量扣减导致整体音量骤降，且绝不抵消用户手动 Preamp
-    private const val SOFT_HEADROOM_KNEE_DB = 3.0f
-    private const val SOFT_HEADROOM_RATIO = 0.35f
-    private const val SOFT_HEADROOM_MAX_REDUCTION_DB = 2.5f
+    private const val ENABLE_GAIN_EPSILON = 0.05f
 
     private val evaluationFrequencies: FloatArray = FloatArray(CURVE_POINTS) { index ->
         val minLog = ln(20.0)
@@ -118,35 +106,9 @@ internal object GraphicEqCascadeSolver {
             )
         }
 
-        val solvedGains = safeTargets.copyOf()
-        repeat(SOLVER_ITERATIONS) {
-            for (i in 0 until bandCount) {
-                val centerFreq = frequencies[i]
-                var actualDb = 0f
-                for (j in 0 until bandCount) {
-                    val g = solvedGains[j]
-                    if (abs(g) < 0.01f) continue
-                    actualDb += calcPeakMagnitudeDb(
-                        centerFreq = frequencies[j],
-                        q = qValues[j],
-                        gainDb = g,
-                        evalFreq = centerFreq,
-                        sampleRate = sr,
-                    )
-                }
-                val error = safeTargets[i] - actualDb
-                val updated = solvedGains[i] + error * SOLVER_DAMPING
-                solvedGains[i] = if (abs(safeTargets[i]) >= ACTIVE_TARGET_EPSILON) {
-                    updated.coerceIn(-MAX_SOLVED_GAIN_DB, MAX_SOLVED_GAIN_DB)
-                } else {
-                    // 对用户置零的频段仅做温和的串扰抑制，消除低频裙边溢入中低频浑浊区
-                    updated.coerceIn(ZERO_BAND_MIN_COMP_DB, ZERO_BAND_MAX_COMP_DB)
-                }
-            }
-        }
-
+        // 经典平滑级联：直接使用用户各段目标增益，零增益段彻底旁路，保留相邻低频自然叠加量感
         val solvedBands = List(bandCount) { i ->
-            val gain = solvedGains[i]
+            val gain = safeTargets[i]
             val enabled = abs(gain) >= ENABLE_GAIN_EPSILON
             SolvedGraphicEqBand(
                 index = i,
@@ -172,11 +134,9 @@ internal object GraphicEqCascadeSolver {
     }
 
     /**
-     * 图形均衡器温和余量策略：
-     * - 滤波器峰值 <= 3.0dB 时不做任何衰减，保持完整响度；
-     * - 仅对超出 3.0dB 的部分做 35% 轻度补偿（封顶 2.5dB），配合后端默认开启的 AutoPeakLimiter
-     *   保留低频瞬态弹性而不压暗中频音量；
-     * - 始终完整叠加用户的 [requestedPreampDb]，确保手动 Preamp 滑块 1:1 灵敏生效，不会被锁死。
+     * 图形均衡器余量策略（对齐 Poweramp 行为）：
+     * - 不再在 GEQ 前端扣除静态负 Preamp（避免开 EQ 后中高频变暗、动态发瘪）；
+     * - 1:1 透传用户的 [requestedPreampDb]，峰值削波保护交由后端压限器与 DVC 硬件余量完成。
      */
     internal fun resolveGraphicEqHeadroom(
         requestedPreampDb: Float,
@@ -184,39 +144,31 @@ internal object GraphicEqCascadeSolver {
     ): PeqHeadroomDecision {
         val requested = sanitizePeqPreamp(requestedPreampDb)
         val peak = if (filterPeakDb.isFinite()) filterPeakDb.coerceAtLeast(0f) else 0f
-        val excess = (peak - SOFT_HEADROOM_KNEE_DB).coerceAtLeast(0f)
-        val reduction = (excess * SOFT_HEADROOM_RATIO).coerceAtMost(SOFT_HEADROOM_MAX_REDUCTION_DB)
-        val effective = sanitizePeqPreamp(requested - reduction)
         return PeqHeadroomDecision(
             requestedPreampDb = requested,
             filterPeakDb = peak,
             requestedOutputPeakDb = requested + peak,
-            reductionDb = (requested - effective).coerceAtLeast(0f),
-            effectivePreampDb = effective,
+            reductionDb = 0f,
+            effectivePreampDb = requested,
         )
     }
 
     /**
-     * 计算自适应比例 Q 值：
-     * - 小幅微调时保持较宽 Q 值，听感顺滑自然；
-     * - 大幅增益时适度收紧 Q 值（模拟硬件 Proportional-Q），提高分离度与瞬态弹性；
-     * - 低频段略微收紧以防止能量外溢至 180~350Hz 浑浊区，超高频略微放宽以增强空气感。
+     * 计算恒定倍频程平滑 Q 值：
+     * - 低频段略宽以获得平滑厚实的级联叠加（贴合 Poweramp 实测 31/62/125Hz 频响）；
+     * - 超高频略宽以保持自然开阔的空气感。
      */
     internal fun computeAdaptiveQ(
         baseQ: Float,
         frequency: Float,
         targetGainDb: Float,
     ): Float {
-        val gainRatio = (abs(targetGainDb) / 12f).coerceIn(0f, 1f)
-        val proportionalScale = 1f + gainRatio * 0.35f
         val bandScale = when {
-            frequency <= 70f -> 1.08f
-            frequency <= 160f -> 1.14f
-            frequency <= 320f -> 1.06f
+            frequency <= 160f -> 0.94f
             frequency >= 8000f -> 0.92f
             else -> 1.0f
         }
-        return (baseQ * proportionalScale * bandScale).coerceIn(0.6f, 6.0f)
+        return (baseQ * bandScale).coerceIn(0.6f, 6.0f)
     }
 
     private fun computeCompositePeakDb(
