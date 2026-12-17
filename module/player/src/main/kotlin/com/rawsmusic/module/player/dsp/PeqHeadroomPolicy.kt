@@ -21,30 +21,24 @@ internal data class PeqHeadroomDecision(
 )
 
 /**
- * Adds safety headroom only when the requested preamp + filter response would still cross the
- * configured peak threshold. This preserves AutoEq's supplied negative preamp instead of applying
- * the filter peak twice.
+ * 参量均衡器余量策略（与图形均衡器及 Poweramp 对齐）：
+ * - 1:1 透传用户设置的 [requestedPreampDb]（保留 AutoEq 导入自带的负 Preamp），
+ *   不再在 PEQ 前端强行扣除静态负增益把频响曲线压在 0 dB 以下；
+ * - 峰值防削波由 DVC/DSP 入口前置余量与后端自动压限器承担。
  */
 internal fun resolvePeqHeadroom(
     requestedPreampDb: Float,
     filterPeakDb: Float,
-    marginDb: Float = PEQ_AUTO_HEADROOM_MARGIN_DB,
-    triggerDb: Float = PEQ_AUTO_HEADROOM_TRIGGER_DB,
+    @Suppress("UNUSED_PARAMETER") marginDb: Float = PEQ_AUTO_HEADROOM_MARGIN_DB,
+    @Suppress("UNUSED_PARAMETER") triggerDb: Float = PEQ_AUTO_HEADROOM_TRIGGER_DB,
 ): PeqHeadroomDecision {
     val requested = sanitizePeqPreamp(requestedPreampDb)
     val peak = if (filterPeakDb.isFinite()) filterPeakDb.coerceAtLeast(0f) else 0f
-    val requestedOutputPeak = requested + peak
-    val reduction = if (requestedOutputPeak > triggerDb) {
-        requestedOutputPeak + marginDb.coerceAtLeast(0f)
-    } else {
-        0f
-    }
-    val effective = sanitizePeqPreamp(requested - reduction)
     return PeqHeadroomDecision(
         requestedPreampDb = requested,
         filterPeakDb = peak,
-        requestedOutputPeakDb = requestedOutputPeak,
-        reductionDb = (requested - effective).coerceAtLeast(0f),
-        effectivePreampDb = effective,
+        requestedOutputPeakDb = requested + peak,
+        reductionDb = 0f,
+        effectivePreampDb = requested,
     )
 }

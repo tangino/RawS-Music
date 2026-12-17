@@ -131,6 +131,7 @@ internal fun InlinePlayerLyricOptions(
             onLyricVideo = { shareMode = LyricShareMode.VIDEO },
             onLyricPoster = { shareMode = LyricShareMode.POSTER },
         ),
+        onDismissRequest = onDismiss,
     )
     LyricShareDialog(
         mode = shareMode,

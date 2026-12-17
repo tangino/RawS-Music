@@ -1108,6 +1108,7 @@ fun PlayerMainPage(
                 onArtworkAnimationStyleChange = ::saveArtworkAnimationStyle,
                 sleepTimerSelection = selectedSleepTimer,
                 onSleepTimerSelectionChange = ::saveSleepTimerSelection,
+                onDismiss = ::closeUnifiedMoreSheet,
                 inlineLyricsOptions = if (onInlineLyricSeek != null && inlineLyricActions != null) {
                     { InlinePlayerLyricOptions(currentSong, coverPath, lyricSong, displayTranslation,
                         displayRoma, inlineLyricActions, ::closeUnifiedMoreSheet) }

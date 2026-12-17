@@ -15,14 +15,14 @@ class PeqHeadroomPolicyTest {
     }
 
     @Test
-    fun `headroom only adds attenuation for remaining positive output peak`() {
+    fun `headroom passes through requested preamp without static positive-peak deduction`() {
         val decision = resolvePeqHeadroom(
-            requestedPreampDb = -3f,
+            requestedPreampDb = 3.5f,
             filterPeakDb = 6f,
         )
-        assertEquals(3f, decision.requestedOutputPeakDb, 0.0001f)
-        assertEquals(4f, decision.reductionDb, 0.0001f)
-        assertEquals(-7f, decision.effectivePreampDb, 0.0001f)
+        assertEquals(9.5f, decision.requestedOutputPeakDb, 0.0001f)
+        assertEquals(0f, decision.reductionDb, 0.0001f)
+        assertEquals(3.5f, decision.effectivePreampDb, 0.0001f)
     }
 
     @Test

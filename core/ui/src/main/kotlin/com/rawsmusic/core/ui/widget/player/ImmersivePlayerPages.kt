@@ -703,6 +703,7 @@ fun ImmersivePlayerHorizontalStack(
                 onAudioVisualizerEnabledChange = onAudioVisualizerEnabledChange,
                 sleepTimerSelection = sleepTimerSelection,
                 onSleepTimerSelectionChange = onSleepTimerSelectionChange,
+                onDismiss = ::closePlayerMore,
                 inlineLyricsOptions = if (com.rawsmusic.core.ui.widget.usesInlinePlayerLyrics(
                     androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp,
                     com.rawsmusic.core.ui.scene.LocalRawWindowLayoutProfile.current.windowWidth.value,
@@ -2555,6 +2556,7 @@ internal fun ImmersiveMoreSheet(
     onSleepTimerSelectionChange: ((Int) -> Unit)? = null,
     artworkAnimationStyle: PlayerArtworkAnimationStyle? = null,
     onArtworkAnimationStyleChange: ((PlayerArtworkAnimationStyle) -> Unit)? = null,
+    onDismiss: () -> Unit = {},
     inlineLyricsOptions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -2625,9 +2627,9 @@ internal fun ImmersiveMoreSheet(
     val isDark = scheme.background.luminance() < 0.5f
     val cardColor = if (isDark) scheme.surfaceContainerHigh.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.88f)
     val acrylicColor = if (isDark) {
-        Color.White.copy(alpha = 0.10f)
+        Color.White.copy(alpha = 0.14f)
     } else {
-        Color.White.copy(alpha = 0.46f)
+        Color.White.copy(alpha = 0.62f)
     }
     val acrylicCorner = 6.dp
     val sheetScrollState = rememberScrollState()
@@ -2668,6 +2670,23 @@ internal fun ImmersiveMoreSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
             inlineLyricsOptions?.invoke()
+            if (inlineLyricsOptions == null) {
+                val manualLyricActions = LocalManualLyricMatchActions.current
+                if (manualLyricActions != null) {
+                    PlayerMoreAcrylicTile(
+                        iconRes = R.drawable.ic_search,
+                        title = stringResource(R.string.manual_lyric_menu_title),
+                        summary = stringResource(R.string.manual_lyric_menu_summary),
+                        cardColor = acrylicColor,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val target = currentSong ?: return@PlayerMoreAcrylicTile
+                            onDismiss()
+                            manualLyricActions.onOpen(target)
+                        },
+                    )
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

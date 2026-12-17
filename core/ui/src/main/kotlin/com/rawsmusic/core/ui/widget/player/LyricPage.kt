@@ -1574,9 +1574,9 @@ fun LyricMoreSheetContent(
     if (twoColumnAcrylicLayout) {
         val acrylicShape = RoundedCornerShape(6.dp)
         val acrylicColor = if (isDark) {
-            Color.White.copy(alpha = 0.10f)
+            Color.White.copy(alpha = 0.14f)
         } else {
-            Color.White.copy(alpha = 0.46f)
+            Color.White.copy(alpha = 0.62f)
         }
         val classicLabel = stringResource(R.string.immersive_progress_style_classic)
         val waveformLabel = stringResource(R.string.immersive_progress_style_waveform)
@@ -1658,44 +1658,7 @@ fun LyricMoreSheetContent(
                         .height(56.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    manualLyricActions?.let { actions ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(cardColor)
-                        .clickable(enabled = currentSong != null) {
-                            val target = currentSong ?: return@clickable
-                            onDismissRequest()
-                            actions.onOpen(target)
-                        }
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(scheme.primary),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text(
-                            text = stringResource(R.string.manual_lyric_menu_title),
-                            color = scheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = stringResource(R.string.manual_lyric_menu_summary),
-                            color = scheme.onSurfaceVariantSummary,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-            }
-
-            val landscapeLockChange = onLandscapeLockEnabledChange
+                    val landscapeLockChange = onLandscapeLockEnabledChange
                     if (landscapeLockEnabled != null && landscapeLockChange != null) {
                         Row(
                             modifier = Modifier

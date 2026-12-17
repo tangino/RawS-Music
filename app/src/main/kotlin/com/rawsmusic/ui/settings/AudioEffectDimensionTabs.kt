@@ -11,6 +11,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +22,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rawsmusic.R
+import com.rawsmusic.module.data.prefs.PersonalizationPreferences
+import com.rawsmusic.module.data.prefs.SettingsSurfaceStyle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -43,11 +47,17 @@ internal fun AudioEffectDimensionTabs(
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val surfaceStyle by PersonalizationPreferences.settingsSurfaceStyle.collectAsState()
+    val containerColor = if (surfaceStyle != SettingsSurfaceStyle.SOLID) {
+        MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+    } else {
+        MiuixTheme.colorScheme.surfaceContainerHigh
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(containerColor)
             .padding(4.dp)
             .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically

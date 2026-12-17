@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
@@ -420,7 +421,7 @@ internal fun PlayerAnchoredGlassPopup(
     val elasticScaleY = 1f + elasticOvershootY * 0.34f
     val contentProgress = minOf(geometryProgressX, geometryProgressY)
     val contentAlpha = ((contentProgress - 0.24f) / 0.34f).coerceIn(0f, 1f)
-    val scrimAlpha = (contentProgress * 0.14f).coerceIn(0f, 0.14f)
+    val scrimAlpha = (contentProgress * 0.42f).coerceIn(0f, 0.42f)
     val shellAlpha = if (show) {
         ((contentProgress - 0.035f) / 0.12f).coerceIn(0f, 1f)
     } else {
@@ -452,13 +453,15 @@ internal fun PlayerAnchoredGlassPopup(
                 },
         )
 
+        val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+        val baseSurface = MiuixTheme.colorScheme.surfaceContainerHigh
         val resolvedTint = fallbackTint.takeUnless { it == Color.Unspecified }
-            ?: MiuixTheme.colorScheme.surfaceContainerHigh
+            ?: baseSurface
         val tintedSurface = Modifier.background(
             brush = Brush.verticalGradient(
                 listOf(
-                    resolvedTint.copy(alpha = 0.16f),
-                    resolvedTint.copy(alpha = 0.10f),
+                    baseSurface.copy(alpha = if (isDark) 0.88f else 0.92f),
+                    baseSurface.copy(alpha = if (isDark) 0.84f else 0.88f),
                 ),
             ),
             shape = panelShape,
@@ -473,20 +476,24 @@ internal fun PlayerAnchoredGlassPopup(
                     blur(52.dp.toPx())
                 },
                 highlight = {
-                    Highlight.Default.copy(alpha = 0.10f)
+                    Highlight.Default.copy(alpha = 0.16f)
                 },
                 shadow = {
                     Shadow(
-                        radius = 14.dp,
-                        color = Color.Black.copy(alpha = 0.24f),
+                        radius = 16.dp,
+                        color = Color.Black.copy(alpha = 0.34f),
                     )
                 },
                 onDrawSurface = {
-                    drawRect(resolvedTint.copy(alpha = 0.12f))
+                    drawRect(baseSurface.copy(alpha = if (isDark) 0.78f else 0.84f))
+                    drawRect(resolvedTint.copy(alpha = 0.10f))
                 },
             )
         } else {
-            tintedSurface
+            tintedSurface.background(
+                color = resolvedTint.copy(alpha = 0.10f),
+                shape = panelShape,
+            )
         }
 
         Box(
