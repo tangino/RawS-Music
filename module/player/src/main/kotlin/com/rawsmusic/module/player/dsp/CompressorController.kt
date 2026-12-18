@@ -37,25 +37,26 @@ class CompressorController(private var nativeEngine: NativeDSPEngine) {
 
     fun setEnabled(enabled: Boolean) {
         _isEnabled.value = enabled
-        if (nativeEngine.isInitialized()) {
-            nativeEngine.setCompressorEnabled(enabled)
-        }
+        syncAllToNative()
         AppPreferences.Compressor.isEnabled = enabled
         if (!enabled) _currentGR.value = 0f
         Log.d(TAG, "Automatic limiter ${if (enabled) "enabled" else "disabled"}")
     }
 
     fun updateGR() {
-        _currentGR.value = if (nativeEngine.isInitialized() && _isEnabled.value) {
-            nativeEngine.getCompressorGR()
+        _currentGR.value = if (_isEnabled.value) {
+            TransparentLookaheadLimiter.currentGainReductionDb()
         } else {
             0f
         }
     }
 
     private fun syncAllToNative() {
-        if (!nativeEngine.isInitialized()) return
-        nativeEngine.setCompressorEnabled(_isEnabled.value)
+        // 旁路旧版 Native 无前瞻硬压限器，由 64-bit Look-ahead 透明双阶段压限器统一接管
+        if (nativeEngine.isInitialized()) {
+            nativeEngine.setCompressorEnabled(false)
+        }
+        TransparentLookaheadLimiter.setEnabled(_isEnabled.value)
     }
 
     private fun loadPersistedState() {

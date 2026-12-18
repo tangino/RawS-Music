@@ -4,6 +4,7 @@ import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.player.dsp.NativeDSPEngine
 import com.rawsmusic.module.player.dsp.PultecBassBoostProcessor
 import com.rawsmusic.module.player.dsp.StereoWidenModule
+import com.rawsmusic.module.player.dsp.TransparentLookaheadLimiter
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -209,6 +210,7 @@ class PlaybackDspProcessor(
                 engine.setStereoWiden(stereoWidenFactor)
                 nativeDspEngine = engine
                 PultecBassBoostProcessor.resetState()
+                TransparentLookaheadLimiter.resetState()
                 applyAndroidDvcState()
                 applyRealtimeStemState()
                 resetAppliedAndroidBinauralState()
@@ -230,6 +232,7 @@ class PlaybackDspProcessor(
             existing.setDoublePrecisionProcessing(internalDoublePrecisionProcessing)
             existing.setStereoWiden(stereoWidenFactor)
             PultecBassBoostProcessor.resetState()
+            TransparentLookaheadLimiter.resetState()
             applyAndroidDvcState()
             applyRealtimeStemState()
             resetAppliedAndroidBinauralState()
@@ -354,19 +357,20 @@ class PlaybackDspProcessor(
         applyAndroidBinauralState(force = false)
         val hasNativeEffects = engine.hasActiveEffects()
         val hasPultecBass = PultecBassBoostProcessor.isActive()
-        if (!hasNativeEffects && !hasPultecBass) {
+        val hasLimiter = TransparentLookaheadLimiter.isActive()
+        if (!hasNativeEffects && !hasPultecBass && !hasLimiter) {
             return processedRead
         }
 
         when {
             isPacked24OutputActive() -> {
-                processNativePacked24(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
+                processNativePacked24(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass, hasLimiter)
             }
             bitsPerSample == 16 -> {
-                processNativeShort(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
+                processNativeShort(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass, hasLimiter)
             }
             bitsPerSample > 16 -> {
-                processNativeFloatOrInt32(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
+                processNativeFloatOrInt32(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass, hasLimiter)
             }
         }
         return processedRead
@@ -485,6 +489,7 @@ class PlaybackDspProcessor(
         sampleRate: Int,
         hasNativeEffects: Boolean,
         hasPultecBass: Boolean,
+        hasLimiter: Boolean,
     ) {
         val shortCount = read / 2
         var shortArr = dspShortArray
@@ -521,6 +526,9 @@ class PlaybackDspProcessor(
                 0
             }
             if (result == 0) {
+                if (hasLimiter) {
+                    TransparentLookaheadLimiter.processDouble(doubleArr, shortCount, channels, sampleRate)
+                }
                 for (i in 0 until shortCount) {
                     val raw = doubleArr[i]
                     val sample = if (raw.isFinite()) raw.coerceIn(-1.0, 1.0) else 0.0
@@ -532,7 +540,7 @@ class PlaybackDspProcessor(
             } else {
                 AppLogger.w(TAG, "DSP: Native double process failed (result=$result)")
             }
-        } else if (hasPultecBass) {
+        } else if (hasPultecBass || hasLimiter) {
             var floatArr = dspFloatArray
             if (floatArr == null || floatArr.size < shortCount) {
                 floatArr = FloatArray(shortCount)
@@ -541,13 +549,18 @@ class PlaybackDspProcessor(
             for (i in 0 until shortCount) {
                 floatArr[i] = shortArr[i].toFloat() / 32768.0f
             }
-            PultecBassBoostProcessor.processFloat(floatArr, shortCount, channels, sampleRate)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processFloat(floatArr, shortCount, channels, sampleRate)
+            }
             result = if (hasNativeEffects) {
                 engine.processFloat(floatArr, shortCount, channels)
             } else {
                 0
             }
             if (result == 0) {
+                if (hasLimiter) {
+                    TransparentLookaheadLimiter.processFloat(floatArr, shortCount, channels, sampleRate)
+                }
                 for (i in 0 until shortCount) {
                     val raw = floatArr[i]
                     val sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
@@ -582,6 +595,7 @@ class PlaybackDspProcessor(
         sampleRate: Int,
         hasNativeEffects: Boolean,
         hasPultecBass: Boolean,
+        hasLimiter: Boolean,
     ) {
         val sampleCount = read / 3
         if (sampleCount <= 0) return
@@ -621,6 +635,9 @@ class PlaybackDspProcessor(
                 0
             }
             if (doubleResult == 0) {
+                if (hasLimiter) {
+                    TransparentLookaheadLimiter.processDouble(doubleArr, sampleCount, channels, sampleRate)
+                }
                 for (i in 0 until sampleCount) floatArr[i] = doubleArr[i].toFloat()
             }
             doubleResult
@@ -628,11 +645,15 @@ class PlaybackDspProcessor(
             if (hasPultecBass) {
                 PultecBassBoostProcessor.processFloat(floatArr, sampleCount, channels, sampleRate)
             }
-            if (hasNativeEffects) {
+            val floatResult = if (hasNativeEffects) {
                 engine.processFloat(floatArr, sampleCount, channels)
             } else {
                 0
             }
+            if (floatResult == 0 && hasLimiter) {
+                TransparentLookaheadLimiter.processFloat(floatArr, sampleCount, channels, sampleRate)
+            }
+            floatResult
         }
         if (result != 0) {
             AppLogger.w(TAG, "DSP: Native packed-24 process failed (result=$result)")
@@ -662,6 +683,7 @@ class PlaybackDspProcessor(
         sampleRate: Int,
         hasNativeEffects: Boolean,
         hasPultecBass: Boolean,
+        hasLimiter: Boolean,
     ) {
         val sampleCount = read / 4
         var floatArr = dspFloatArray
@@ -704,6 +726,9 @@ class PlaybackDspProcessor(
                 0
             }
             if (doubleResult == 0) {
+                if (hasLimiter) {
+                    TransparentLookaheadLimiter.processDouble(doubleArr, sampleCount, channels, sampleRate)
+                }
                 for (i in 0 until sampleCount) floatArr[i] = doubleArr[i].toFloat()
             }
             doubleResult
@@ -711,11 +736,15 @@ class PlaybackDspProcessor(
             if (hasPultecBass) {
                 PultecBassBoostProcessor.processFloat(floatArr, sampleCount, channels, sampleRate)
             }
-            if (hasNativeEffects) {
+            val floatResult = if (hasNativeEffects) {
                 engine.processFloat(floatArr, sampleCount, channels)
             } else {
                 0
             }
+            if (floatResult == 0 && hasLimiter) {
+                TransparentLookaheadLimiter.processFloat(floatArr, sampleCount, channels, sampleRate)
+            }
+            floatResult
         }
         if (result == 0) {
             fbb.position(0)

@@ -23,10 +23,10 @@ internal object PultecBassBoostProcessor {
     private const val MAX_CHANNELS = 8
     private const val GAIN_EPSILON = 0.05f
     private const val LOW_SHELF_Q = 0.90
-    private const val MUD_CUT_FREQ_RATIO = 1.48
-    private const val MUD_CUT_Q = 1.20
-    private const val MUD_CUT_GAIN_RATIO = 0.415
-    private const val MUD_CUT_MAX_DB = 5.5
+    private const val MUD_CUT_FREQ_RATIO = 1.68
+    private const val MUD_CUT_Q = 1.00
+    private const val MUD_CUT_GAIN_RATIO = 0.40
+    private const val MUD_CUT_MAX_DB = 5.2
 
     private data class BiquadCoeffs(
         val b0: Double,
