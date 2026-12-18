@@ -138,6 +138,26 @@ class PlayerService : LifecycleService() {
             private set
 
         @Volatile
+        private var taskRemovedShutdown = false
+
+        private const val TASK_REMOVED_GUARD_WINDOW_MS = 8_000L
+
+        /** 是否处于刚上滑划卡退出后的停机保护窗口（支持跨进程持久化判定）。 */
+        fun isTaskRemovedShutdown(): Boolean {
+            if (taskRemovedShutdown) return true
+            val ts = runCatching { AppPreferences.Player.lastTaskRemovedAtMs }.getOrDefault(0L)
+            if (ts <= 0L) return false
+            val elapsed = System.currentTimeMillis() - ts
+            return elapsed in 0L..TASK_REMOVED_GUARD_WINDOW_MS
+        }
+
+        /** 用户主动重新打开 App 或显式发起播放时清除划卡退出守卫。 */
+        fun clearTaskRemovedGuard() {
+            taskRemovedShutdown = false
+            runCatching { AppPreferences.Player.lastTaskRemovedAtMs = 0L }
+        }
+
+        @Volatile
         private var _instance: PlayerService? = null
 
         /** 当前歌词数据 — 由MainActivity加载后设置 */
@@ -716,6 +736,18 @@ class PlayerService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isTaskRemovedShutdown()) {
+            Log.i("PlayerService", "onCreate suppressed inside task-removed guard window")
+            isRunning = false
+            isForegroundStarted = false
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm?.cancel(NOTIFICATION_ID)
+                nm?.cancelAll()
+            }
+            stopSelf()
+            return
+        }
         isRunning = true
         _instance = this
 
@@ -831,7 +863,11 @@ class PlayerService : LifecycleService() {
             // ForegroundServiceDidNotStartInTimeException 致命闪退。
             // 此处留出 5 秒安全窗口供冷启动网络寻源/准备加载，超时仍空闲才安全撤销前台。
             mediaPublicationHandler?.postDelayed({
-                if (!shouldOwnPlaybackForeground() && isForegroundStarted) {
+                if (taskRemovedShutdown) {
+                    stopForegroundCompat(removeNotification = true)
+                    runCatching { getSystemService(NotificationManager::class.java)?.cancelAll() }
+                    stopSelf()
+                } else if (!shouldOwnPlaybackForeground() && isForegroundStarted) {
                     stopForegroundCompat(removeNotification = !hasPublishedMediaIdentity())
                 }
             }, 5000L)
@@ -854,21 +890,26 @@ class PlayerService : LifecycleService() {
             return START_NOT_STICKY
         }
         val action = intent?.action
-        // 若刚触发上滑退出程序（onTaskRemoved），拦截系统 1 秒后重建的空 Intent 或残留的状态更新回调，
-        // 仅允许用户主动重新发起播放/切歌操作时恢复服务。
-        if (taskRemovedShutdown) {
-            val isExplicitUserResume = action == ACTION_PLAY ||
+        // 若刚触发上滑退出程序（onTaskRemoved），拦截系统重建的空 Intent 或后台残留的状态更新回调，
+        // 仅允许用户主动重新打开 App（bootstrap）或重新发起播放/切歌操作时恢复服务。
+        if (isTaskRemovedShutdown()) {
+            val isExplicitUserResume = action == ACTION_RUNTIME_BOOTSTRAP ||
+                action == ACTION_PLAY ||
                 action == ACTION_TOGGLE_PLAYBACK ||
                 action == ACTION_NEXT ||
                 action == ACTION_PREVIOUS
             if (!isExplicitUserResume) {
                 Log.i("PlayerService", "onStartCommand ignored after task removal: action=$action")
                 stopForegroundCompat(removeNotification = true)
-                runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.cancel(NOTIFICATION_ID)
+                    nm?.cancelAll()
+                }
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
-            taskRemovedShutdown = false
+            clearTaskRemovedGuard()
             isRunning = true
         }
         if (action.isNullOrBlank()) {
@@ -885,17 +926,19 @@ class PlayerService : LifecycleService() {
             handleAction(action, intent)
         }
         val controller = playerController
-        val activelyPlaying = currentPlayState == PlayState.PLAYING ||
-            controller.playState.value == PlayState.PLAYING
         val usbProtected = controller.isUsbExclusiveActive() || AppPreferences.Player.usbExclusiveRequested
-        return if (!taskRemovedShutdown && (activelyPlaying || usbProtected)) START_STICKY else START_NOT_STICKY
+        // 普通前台播放本身受 foregroundServiceType="mediaPlayback" 保护，返回 START_NOT_STICKY
+        // 避免后台划卡退出时被系统 Sticky 重建再次挂出常驻通知栏；仅 USB 独占模式保留 Sticky。
+        return if (!taskRemovedShutdown && usbProtected) START_STICKY else START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.i("PlayerService", "onTaskRemoved: stopping playback and clearing notifications")
-        // 0. 立即置停机守卫并持久化 PAUSED 状态，防止异步回调或系统 Sticky 重建在 1 秒后重新拉起通知栏
+        // 0. 立即置进程级与持久化停机守卫并持久化 PAUSED 状态，防止异步回调或系统/跨进程重建在 1 秒后复活通知栏
         taskRemovedShutdown = true
         isRunning = false
+        currentSong = null
+        AppPreferences.Player.lastTaskRemovedAtMs = System.currentTimeMillis()
         AppPreferences.Player.lastPlayStateOrdinal = PlayState.PAUSED.ordinal
         val controller = playerController
         // 1. 停止当前播放（若正在播放或缓冲）并关闭后台更新任务，防止任务结束后异步回调再次弹出通知
@@ -926,16 +969,19 @@ class PlayerService : LifecycleService() {
         releaseUsbWakeLock()
         releaseWifiLock("task_removed")
 
-        // 3. 清理状态栏实时歌词、流体云/超级岛歌词、MediaSession 与全部播放通知
+        // 3. 清理状态栏实时歌词、流体云/超级岛歌词、彻底释放 MediaSession 与全部播放通知
         clearSuperIslandLyricIfPublished(force = true)
         liveLyricNotificationBridge.clear()
         runCatching {
+            mediaSessionCompat?.setMetadata(null)
             mediaSessionCompat?.setPlaybackState(
                 PlaybackStateCompat.Builder()
                     .setState(PlaybackStateCompat.STATE_NONE, 0L, 0f)
                     .build()
             )
             mediaSessionCompat?.isActive = false
+            mediaSessionCompat?.release()
+            mediaSessionCompat = null
         }
         stopForegroundCompat(removeNotification = true)
         runCatching {
@@ -943,6 +989,17 @@ class PlayerService : LifecycleService() {
             nm?.cancel(NOTIFICATION_ID)
             nm?.cancelAll()
         }
+        // 在媒体发布工作线程做一次延迟兜底清理，消除正在执行中的 updateNotificationNow 跨线程竞态
+        mediaPublicationHandler?.postDelayed({
+            if (taskRemovedShutdown) {
+                stopForegroundCompat(removeNotification = true)
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.cancel(NOTIFICATION_ID)
+                    nm?.cancelAll()
+                }
+            }
+        }, 180L)
 
         // 4. 停止服务，不再残留后台与通知栏
         stopSelf()
@@ -2789,8 +2846,7 @@ class PlayerService : LifecycleService() {
 
     @Volatile
     private var isForegroundStarted = false
-    @Volatile
-    private var taskRemovedShutdown = false
+    // 原实例级 taskRemovedShutdown 已提升为 companion object 进程级 @Volatile 守卫
 
     private fun updateLiveLyricNotification(positionMs: Long = lastKnownPosition) {
         val externalHandler = mediaPublicationHandler

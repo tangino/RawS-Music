@@ -666,6 +666,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.rawsmusic.module.player.PlayerService.clearTaskRemovedGuard()
         // Warm the diagnostic worker before any player gesture. Track-switch tracing only queues
         // in-memory events on hot paths; all Logcat I/O happens later on this background worker.
         // 初始化 PlayerController，如果当前没有 controller 则创建

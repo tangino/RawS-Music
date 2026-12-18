@@ -105,7 +105,8 @@ internal object PowerampGuessLikeSyncManager {
             runCatching {
                 PlaylistStore.getInstance(appContext).playlists.collect { list ->
                     val currentFingerprints = list.associate { pl ->
-                        pl.id to "${pl.updatedAt}:${pl.songs.size}:${pl.name}"
+                        val songsHash = pl.songs.fold(1) { acc, s -> 31 * acc + s.hashCode() }
+                        pl.id to "${pl.updatedAt}:${pl.songs.size}:$songsHash:${pl.name}"
                     }
                     val prev = lastFingerprints
                     if (prev == null) {
@@ -119,27 +120,40 @@ internal object PowerampGuessLikeSyncManager {
                     lastFingerprints = currentFingerprints
                     PowerampLibraryCatalog.invalidateCache()
 
-                    val scannedChangedDocIds = changedPlaylistIds
-                        .map { "${PowerampLibraryCatalog.PREFIX_USER_PLAYLIST}$it" }
-                        .filter { PowerampLibraryCatalog.isPlaylistScannedByPoweramp(it) }
-                    if (scannedChangedDocIds.isEmpty()) {
-                        AppLogger.d(
-                            TAG,
-                            "变更歌单未在 Poweramp 中勾选，跳过自动重扫: changed=${changedPlaylistIds.size}",
+                    val powerampInstalled = runCatching {
+                        appContext.packageManager.getPackageInfo(
+                            PowerampTrackProviderConsts.POWERAMP_PACKAGE,
+                            0,
                         )
+                        true
+                    }.getOrDefault(false)
+                    if (!powerampInstalled) {
                         return@collect
                     }
+
+                    val changedDocIds = changedPlaylistIds.flatMap { pid ->
+                        listOf(
+                            "${PowerampLibraryCatalog.PREFIX_USER_PLAYLIST}$pid",
+                            "${PowerampLibraryCatalog.PREFIX_USER_M3U}$pid",
+                        )
+                    } + listOf(
+                        PowerampLibraryCatalog.DOC_DIR_USER_PLAYLISTS,
+                        PowerampLibraryCatalog.DOC_DIR_PLAYLISTS,
+                        PowerampLibraryCatalog.DOC_ROOT,
+                    )
 
                     playlistSyncDebounceJob?.cancel()
                     playlistSyncDebounceJob = scope.launch {
                         delay(800L)
                         PowerampTrackProviderConsts.notifyProviderDocumentsChanged(
                             context = appContext,
-                            documentIds = scannedChangedDocIds,
+                            documentIds = changedDocIds,
                         )
+                        // 限定只扫描本应用 Provider（scanProviders=true + provider=authority），
+                        // fastScan=false 确保新加/删除歌曲 100% 同步到 Poweramp，且不触发全机媒体库扫描。
                         PowerampTrackProviderConsts.requestPowerampRescan(
                             context = appContext,
-                            fastScan = true,
+                            fastScan = false,
                         )
                     }
                 }

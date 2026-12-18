@@ -130,6 +130,10 @@ internal class AndroidPlaybackServiceController(context: Context) {
         reason: String,
         configure: (Intent) -> Unit = {},
     ): Boolean {
+        if (PlayerService.isTaskRemovedShutdown()) {
+            AppLogger.i(TAG, "PlayerService action suppressed after task removal: action=$action reason=$reason")
+            return false
+        }
         return runCatching {
             val intent = Intent(appContext, PlayerService::class.java).apply {
                 this.action = action

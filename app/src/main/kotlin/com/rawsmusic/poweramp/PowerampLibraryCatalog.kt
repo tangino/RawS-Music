@@ -160,7 +160,7 @@ internal object PowerampLibraryCatalog {
         rescanRoundActive = true
     }
 
-    /** 记录 Poweramp 已实际勾选并扫描过的具体歌单目录（仅具体歌单目录，不含父级容器目录）。 */
+    /** 记录 Poweramp 已实际勾选并扫描过的具体歌单目录（局部重扫不再清空历史集合，避免误忘其他已勾选歌单）。 */
     fun markPlaylistScannedByPoweramp(documentId: String) {
         if (documentId != DOC_DIR_GUESS_LIKE &&
             !documentId.startsWith(PREFIX_USER_PLAYLIST) &&
@@ -168,12 +168,8 @@ internal object PowerampLibraryCatalog {
         ) {
             return
         }
-        val resetForNewRound = rescanRoundActive
-        if (resetForNewRound) {
-            rescanRoundActive = false
-            scannedPlaylistDocIds.clear()
-        }
-        if (scannedPlaylistDocIds.add(documentId) || resetForNewRound) {
+        rescanRoundActive = false
+        if (scannedPlaylistDocIds.add(documentId)) {
             AppPreferences.Source.powerampScannedPlaylistDocIds = scannedPlaylistDocIds.joinToString("\n")
         }
     }
@@ -182,6 +178,9 @@ internal object PowerampLibraryCatalog {
     fun isPlaylistScannedByPoweramp(documentId: String): Boolean {
         return documentId in scannedPlaylistDocIds
     }
+
+    /** 判断 Poweramp 是否曾经扫描过本应用任意歌单目录。 */
+    fun hasAnyScannedPlaylist(): Boolean = scannedPlaylistDocIds.isNotEmpty()
 
     private val onlinePlaylistTracksCache = ConcurrentHashMap<String, Pair<Long, List<OnlineSongItem>>>()
     private val snapshotLock = Any()
@@ -519,7 +518,9 @@ internal object PowerampLibraryCatalog {
 
     fun getLastModifiedForDirectory(context: Context, documentId: String): Long {
         return when (documentId) {
-            DOC_DIR_PLAYLISTS -> 1L
+            DOC_DIR_PLAYLISTS -> {
+                getAllPlaylists(context).maxOfOrNull { it.lastModifiedMs } ?: 1L
+            }
             DOC_ROOT -> {
                 getAllPlaylists(context).maxOfOrNull { it.lastModifiedMs } ?: 1L
             }

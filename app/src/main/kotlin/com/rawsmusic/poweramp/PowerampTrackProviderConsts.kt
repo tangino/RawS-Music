@@ -49,6 +49,8 @@ internal object PowerampTrackProviderConsts {
     const val EXTRA_TRACK = "track"
     const val EXTRA_PATH = "path"
     const val EXTRA_FAST_SCAN = "fastScan"
+    const val EXTRA_SCAN_PROVIDERS = "scanProviders"
+    const val EXTRA_PROVIDER = "provider"
 
     fun authority(context: Context): String = "${context.packageName}.poweramp.provider"
 
@@ -72,20 +74,26 @@ internal object PowerampTrackProviderConsts {
      * 失败时再降级尝试 `startService`。
      */
     fun requestPowerampRescan(context: Context, fastScan: Boolean = true, subPath: String? = null) {
+        val auth = authority(context)
         val cleanSubPath = subPath?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }
         val scanPath = if (cleanSubPath != null) {
-            "@${authority(context)}/$cleanSubPath"
+            "@$auth/$cleanSubPath"
         } else {
-            "@${authority(context)}/"
+            "@$auth/"
         }
         val broadcastSent = runCatching {
             val broadcastIntent = Intent(ACTION_SCAN_DIRS).apply {
                 setClassName(POWERAMP_PACKAGE, POWERAMP_API_RECEIVER)
+                putExtra(EXTRA_SCAN_PROVIDERS, true)
+                putExtra(EXTRA_PROVIDER, auth)
                 putExtra(EXTRA_PATH, scanPath)
                 putExtra(EXTRA_FAST_SCAN, fastScan)
             }
             context.sendBroadcast(broadcastIntent)
-            AppLogger.i("PowerampProvider", "已通过 PowerampAPIReceiver 通知 Poweramp 重扫 path=$scanPath fastScan=$fastScan")
+            AppLogger.i(
+                "PowerampProvider",
+                "已通过 PowerampAPIReceiver 通知 Poweramp 定向重扫 provider=$auth path=$scanPath fastScan=$fastScan",
+            )
             true
         }.getOrElse { error ->
             AppLogger.w("PowerampProvider", "广播通知 Poweramp 重扫失败: ${error.message}")
@@ -95,6 +103,8 @@ internal object PowerampTrackProviderConsts {
             runCatching {
                 val serviceIntent = Intent(ACTION_SCAN_DIRS).apply {
                     setPackage(POWERAMP_PACKAGE)
+                    putExtra(EXTRA_SCAN_PROVIDERS, true)
+                    putExtra(EXTRA_PROVIDER, auth)
                     putExtra(EXTRA_PATH, scanPath)
                     putExtra(EXTRA_FAST_SCAN, fastScan)
                 }

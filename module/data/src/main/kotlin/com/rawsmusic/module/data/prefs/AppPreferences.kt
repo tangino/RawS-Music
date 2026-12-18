@@ -120,6 +120,11 @@ object AppPreferences {
             get() = kv.decodeInt("player_last_play_state", PlayState.IDLE.ordinal)
             set(value) { kv.encode("player_last_play_state", value) }
 
+        /** 上一次用户上滑划卡退出（onTaskRemoved）的时间戳，用于跨进程拦截 1 秒后系统/残留回调复活通知栏。 */
+        var lastTaskRemovedAtMs: Long
+            get() = kv.decodeLong("player_last_task_removed_at_ms", 0L)
+            set(value) { kv.encode("player_last_task_removed_at_ms", value) }
+
         var lastUsbExclusiveActive: Boolean
             get() = kv.decodeBool("player_last_usb_exclusive_active", false)
             set(value) { kv.encode("player_last_usb_exclusive_active", value) }
