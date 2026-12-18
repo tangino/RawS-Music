@@ -212,12 +212,6 @@
     <string name="lyric_spectrum_show_peak_caps">Show floating peak caps</string>
     <string name="lyric_spectrum_show_peak_caps_summary">Display falling peak blocks above each bar</string>
     <string name="lyric_spectrum_show_reflection">Show bottom reflection</string>
-    <string name="lyric_spectrum_style">Spectrum style</string>
-    <string name="lyric_spectrum_style_bars">Classic bars</string>
-    <string name="lyric_spectrum_style_aurora">Aurora waves</string>
-    <string name="lyric_spectrum_wave_color_mode">Wave color</string>
-    <string name="lyric_spectrum_wave_color_neon">Neon multicolor</string>
-    <string name="lyric_spectrum_wave_color_cover">Match cover</string>
     <string name="lyric_spectrum_vinyl_alpha">Vinyl cover opacity</string>
     <string name="lyric_spectrum_vinyl_size">Vinyl cover size</string>
     <string name="lyric_spectrum_show_lyrics">Show lyrics on spectrum</string>
@@ -279,6 +273,8 @@
     <string name="audiomotion_show_scale_x_summary">Hide bottom frequency labels and flush spectrum to bottom</string>
     <string name="audiomotion_show_scale_y_title">Show Y-axis grid lines</string>
     <string name="audiomotion_show_scale_y_summary">Display horizontal dotted level reference lines</string>
+    <string name="audiomotion_show_progress_bar_title">Draw progress bar</string>
+    <string name="audiomotion_show_progress_bar_summary">Draw track playback progress along the spectrum baseline</string>
     <string name="audiomotion_solid_bg_title">Solid background</string>
     <string name="audiomotion_solid_bg_summary">Use a dedicated solid color background for fullscreen spectrum</string>
     <string name="audiomotion_solid_bg_color_title">Background color</string>

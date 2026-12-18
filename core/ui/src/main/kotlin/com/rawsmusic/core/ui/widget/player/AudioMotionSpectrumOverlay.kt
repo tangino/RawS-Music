@@ -715,6 +715,17 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
     val baselinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.STROKE
     }
+    val progressGlowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        strokeCap = AndroidPaint.Cap.ROUND
+    }
+    val progressLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.STROKE
+        strokeCap = AndroidPaint.Cap.ROUND
+    }
+    val progressDotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+    }
     val gridLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.STROKE
         color = 0x2AFFFFFF
@@ -965,6 +976,11 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
 
         baselinePaint.color = Color.White.copy(alpha = 0.14f).toArgb()
         baselinePaint.strokeWidth = 0.8f * density
+        progressGlowPaint.color = brightColor.copy(alpha = 0.28f).toArgb()
+        progressGlowPaint.strokeWidth = 4.0f * density
+        progressLinePaint.color = brightColor.copy(alpha = 0.92f).toArgb()
+        progressLinePaint.strokeWidth = 1.8f * density
+        progressDotPaint.color = Color.White.copy(alpha = 0.96f).toArgb()
         gridLinePaint.strokeWidth = 0.7f * density
         gridLinePaint.pathEffect = DashPathEffect(floatArrayOf(2.0f * density, 3.5f * density), 0f)
         scaleLabelPaint.textSize = 9.5f * density
@@ -1006,6 +1022,8 @@ internal fun FullScreenAudioMotionSpectrumView(
     showReflection: Boolean = true,
     showScaleX: Boolean = true,
     showScaleY: Boolean = true,
+    showProgressBar: Boolean = true,
+    playbackProgress: Float = 0f,
     mirrorMode: Int = 0,
     smoothing: Float = 0.70f,
     targetFps: Int = 0,
@@ -1054,6 +1072,8 @@ internal fun FullScreenAudioMotionSpectrumView(
     val latestShowReflection by rememberUpdatedState(showReflection)
     val latestShowScaleX by rememberUpdatedState(showScaleX)
     val latestShowScaleY by rememberUpdatedState(showScaleY)
+    val latestShowProgressBar by rememberUpdatedState(showProgressBar)
+    val latestPlaybackProgress by rememberUpdatedState(playbackProgress.coerceIn(0f, 1f))
     val latestMirrorMode by rememberUpdatedState(mirrorMode.coerceIn(-1, 1))
     val latestSmoothing by rememberUpdatedState(smoothing)
     val latestTargetFps by rememberUpdatedState(targetFps)
@@ -1294,8 +1314,18 @@ internal fun FullScreenAudioMotionSpectrumView(
                 }
             }
 
-            if (showRefl && reflexHeight > 2f) {
+            val drawBaselineProgress = latestShowProgressBar
+            if ((showRefl && reflexHeight > 2f) || drawBaselineProgress) {
                 nativeCanvas.drawLine(0f, baselineY, totalW, baselineY, drawCache.baselinePaint)
+            }
+            if (drawBaselineProgress) {
+                val progress = latestPlaybackProgress
+                if (progress > 0.0005f) {
+                    val progressX = (totalW * progress).coerceIn(0f, totalW)
+                    nativeCanvas.drawLine(0f, baselineY, progressX, baselineY, drawCache.progressGlowPaint)
+                    nativeCanvas.drawLine(0f, baselineY, progressX, baselineY, drawCache.progressLinePaint)
+                    nativeCanvas.drawCircle(progressX, baselineY, 2.6f * density, drawCache.progressDotPaint)
+                }
             }
 
             // 根据用户开关决定是否绘制底部横坐标频率数字

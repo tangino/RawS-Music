@@ -1079,6 +1079,11 @@ object AppPreferences {
                 get() = kv.decodeBool("ui_audiomotion_show_scale_y", true)
                 set(value) { kv.encode("ui_audiomotion_show_scale_y", value) }
 
+            /** 是否在频谱底部基准横线处绘制歌曲播放进度条。 */
+            var showProgressBar: Boolean
+                get() = kv.decodeBool("ui_audiomotion_show_progress_bar", true)
+                set(value) { kv.encode("ui_audiomotion_show_progress_bar", value) }
+
             /** 播放页全屏频谱是否使用独立纯色背景（默认关闭，沿用播放页背景）。 */
             var solidBgEnabled: Boolean
                 get() = kv.decodeBool("ui_audiomotion_solid_bg_enabled", false)
@@ -1158,16 +1163,6 @@ object AppPreferences {
         var lyricSpectrumShowReflection: Boolean
             get() = kv.decodeBool("ui_lyric_spectrum_show_reflection", true)
             set(value) { kv.encode("ui_lyric_spectrum_show_reflection", value) }
-
-        /** 全屏歌词/频谱页：频谱样式，0=经典柱状，1=多频段极光波浪。 */
-        var lyricSpectrumStyle: Int
-            get() = kv.decodeInt("ui_lyric_spectrum_style", 0).coerceIn(0, 1)
-            set(value) { kv.encode("ui_lyric_spectrum_style", value.coerceIn(0, 1)) }
-
-        /** 全屏歌词/频谱页：极光波浪配色模式，0=霓虹多色（默认），1=跟随封面。 */
-        var lyricSpectrumWaveColorMode: Int
-            get() = kv.decodeInt("ui_lyric_spectrum_wave_color_mode", 0).coerceIn(0, 1)
-            set(value) { kv.encode("ui_lyric_spectrum_wave_color_mode", value.coerceIn(0, 1)) }
 
         /** 全屏频谱页：黑胶转盘封面透明度，范围 0.15f..1.0f，默认 1.0f。 */
         var lyricVinylCoverAlpha: Float

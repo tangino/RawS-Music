@@ -334,6 +334,7 @@ class PlayerService : LifecycleService() {
             reason: String,
             force: Boolean = false
         ): Boolean {
+            if (!force && isTaskRemovedShutdown()) return false
             if (!force && !shouldBootstrapRuntime()) return false
             if (_instance != null) {
                 _instance?.bootstrapRuntimeState(reason)
@@ -890,11 +891,11 @@ class PlayerService : LifecycleService() {
             return START_NOT_STICKY
         }
         val action = intent?.action
-        // 若刚触发上滑退出程序（onTaskRemoved），拦截系统重建的空 Intent 或后台残留的状态更新回调，
-        // 仅允许用户主动重新打开 App（bootstrap）或重新发起播放/切歌操作时恢复服务。
+        // 若刚触发上滑退出程序（onTaskRemoved），拦截系统重建的空 Intent、进程启动自动 bootstrap
+        // （如 RawSMusicApp.onCreate 发出的 app_process_create_bootstrap）及后台残留的状态更新回调。
+        // 仅允许用户主动重新发起播放/切歌操作时恢复服务（重新打开 App 会由 MainActivity.onCreate 显式清除守卫）。
         if (isTaskRemovedShutdown()) {
-            val isExplicitUserResume = action == ACTION_RUNTIME_BOOTSTRAP ||
-                action == ACTION_PLAY ||
+            val isExplicitUserResume = action == ACTION_PLAY ||
                 action == ACTION_TOGGLE_PLAYBACK ||
                 action == ACTION_NEXT ||
                 action == ACTION_PREVIOUS
@@ -1023,6 +1024,10 @@ class PlayerService : LifecycleService() {
     }
 
     private fun bootstrapRuntimeState(reason: String) {
+        if (isTaskRemovedShutdown()) {
+            Log.i("PlayerService", "bootstrapRuntimeState ignored after task removal: reason=$reason")
+            return
+        }
         val owner = playerServiceHandler
         if (owner != null && Looper.myLooper() != owner.looper) {
             owner.post { bootstrapRuntimeState(reason) }
@@ -1473,7 +1478,13 @@ class PlayerService : LifecycleService() {
                 )
             }
             ACTION_USB_MEDIA_IDENTITY -> {
-                handleUsbMediaIdentity(intent)
+                if (isTaskRemovedShutdown()) {
+                    Log.i("PlayerService", "ACTION_USB_MEDIA_IDENTITY ignored after task removal")
+                    stopForegroundCompat(removeNotification = true)
+                    stopSelf()
+                } else {
+                    handleUsbMediaIdentity(intent)
+                }
             }
             ACTION_STOP_PLAYBACK_SERVICE -> {
                 // 仅用户主动停止/关闭独占/USB拔出时调用

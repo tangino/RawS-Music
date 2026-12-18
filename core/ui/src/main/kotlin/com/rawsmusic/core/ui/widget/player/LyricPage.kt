@@ -185,8 +185,6 @@ fun LyricPage(
     var showLyricMore by remember { mutableStateOf(false) }
     var showBarSpectrum by remember { mutableStateOf(false) }
     var showSpectrumSettings by remember { mutableStateOf(false) }
-    var spectrumStyle by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumStyle) }
-    var spectrumWaveColorMode by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumWaveColorMode) }
     var spectrumBarWidthDp by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumBarWidthDp) }
     var spectrumShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowPeakCaps) }
     var spectrumShowReflection by remember { mutableStateOf(AppPreferences.UI.lyricSpectrumShowReflection) }
@@ -206,6 +204,7 @@ fun LyricPage(
     var audioMotionFftSize by remember { mutableStateOf(AppPreferences.UI.AudioMotion.fftSize) }
     var audioMotionShowScaleX by remember { mutableStateOf(AppPreferences.UI.AudioMotion.showScaleX) }
     var audioMotionShowScaleY by remember { mutableStateOf(AppPreferences.UI.AudioMotion.showScaleY) }
+    var audioMotionShowProgressBar by remember { mutableStateOf(AppPreferences.UI.AudioMotion.showProgressBar) }
     var audioMotionSolidBgEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgEnabled) }
     var audioMotionSolidBgColorArgb by remember { mutableStateOf(AppPreferences.UI.AudioMotion.solidBgColorArgb) }
     var spectrumTargetFps by remember { mutableStateOf(AppPreferences.UI.AudioMotion.targetFps) }
@@ -606,56 +605,43 @@ fun LyricPage(
                     }
                     val brightestColor = rememberBrightestCoverColor(spectrumCoverKey)
                     val spectrumTopPadding = if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp
-                    if (spectrumStyle == 1) {
-                        FullScreenAuroraWaveSpectrumView(
-                            audioSpectrum = audioSpectrum,
-                            audioSpectrumState = audioSpectrumState,
-                            isPlaying = isPlaying,
-                            brightColor = brightestColor,
-                            accentColor = accent,
-                            followCoverColor = spectrumWaveColorMode == 1,
-                            topPadding = spectrumTopPadding,
-                            targetFps = spectrumTargetFps,
-                            vinylProgress = 0f,
-                            resetTrigger = currentSong?.path,
-                            onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                            onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        FullScreenAudioMotionSpectrumView(
-                            audioSpectrum = audioSpectrum,
-                            audioSpectrumState = audioSpectrumState,
-                            isPlaying = isPlaying,
-                            brightColor = brightestColor,
-                            accentColor = accent,
-                            topPadding = spectrumTopPadding,
-                            drawMode = audioMotionMode,
-                            barColorMode = audioMotionBarColorMode,
-                            sensitivity = audioMotionSensitivity,
-                            gradient = audioMotionGradient,
-                            minFreqHz = audioMotionMinFreq,
-                            maxFreqHz = audioMotionMaxFreq,
-                            frequencyScale = audioMotionFrequencyScale,
-                            linearAmplitude = audioMotionLinearAmplitude,
-                            fftSize = audioMotionFftSize,
-                            ledBars = audioMotionLedBars,
-                            roundBars = audioMotionRoundBars,
-                            barWidthDp = spectrumBarWidthDp,
-                            showPeakCaps = spectrumShowPeakCaps,
-                            showReflection = spectrumShowReflection,
-                            showScaleX = audioMotionShowScaleX,
-                            showScaleY = audioMotionShowScaleY,
-                            mirrorMode = audioMotionMirrorMode,
-                            smoothing = audioMotionSmoothing,
-                            targetFps = spectrumTargetFps,
-                            vinylProgress = 0f,
-                            resetTrigger = currentSong?.path,
-                            onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                            onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    FullScreenAudioMotionSpectrumView(
+                        audioSpectrum = audioSpectrum,
+                        audioSpectrumState = audioSpectrumState,
+                        isPlaying = isPlaying,
+                        brightColor = brightestColor,
+                        accentColor = accent,
+                        topPadding = spectrumTopPadding,
+                        drawMode = audioMotionMode,
+                        barColorMode = audioMotionBarColorMode,
+                        sensitivity = audioMotionSensitivity,
+                        gradient = audioMotionGradient,
+                        minFreqHz = audioMotionMinFreq,
+                        maxFreqHz = audioMotionMaxFreq,
+                        frequencyScale = audioMotionFrequencyScale,
+                        linearAmplitude = audioMotionLinearAmplitude,
+                        fftSize = audioMotionFftSize,
+                        ledBars = audioMotionLedBars,
+                        roundBars = audioMotionRoundBars,
+                        barWidthDp = spectrumBarWidthDp,
+                        showPeakCaps = spectrumShowPeakCaps,
+                        showReflection = spectrumShowReflection,
+                        showScaleX = audioMotionShowScaleX,
+                        showScaleY = audioMotionShowScaleY,
+                        showProgressBar = audioMotionShowProgressBar,
+                        playbackProgress = run {
+                            val durationMs = currentSong?.duration ?: 0L
+                            if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        },
+                        mirrorMode = audioMotionMirrorMode,
+                        smoothing = audioMotionSmoothing,
+                        targetFps = spectrumTargetFps,
+                        vinylProgress = 0f,
+                        resetTrigger = currentSong?.path,
+                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 } else {
                     ComposeLyricView(
                         song = song,
@@ -1022,8 +1008,6 @@ fun LyricPage(
 
         LyricSpectrumSettingsDialog(
             show = showSpectrumSettings,
-            spectrumStyle = spectrumStyle,
-            waveColorMode = spectrumWaveColorMode,
             audioMotionMode = audioMotionMode,
             audioMotionBarColorMode = audioMotionBarColorMode,
             audioMotionSensitivity = audioMotionSensitivity,
@@ -1040,6 +1024,7 @@ fun LyricPage(
             audioMotionFftSize = audioMotionFftSize,
             audioMotionShowScaleX = audioMotionShowScaleX,
             audioMotionShowScaleY = audioMotionShowScaleY,
+            audioMotionShowProgressBar = audioMotionShowProgressBar,
             audioMotionSolidBgEnabled = audioMotionSolidBgEnabled,
             audioMotionSolidBgColorArgb = audioMotionSolidBgColorArgb,
             targetFps = spectrumTargetFps,
@@ -1052,16 +1037,6 @@ fun LyricPage(
             cleanHideSongInfo = cleanHideSongInfo,
             cleanHideLyrics = cleanHideLyrics,
             cleanHideControls = cleanHideControls,
-            onSpectrumStyleChange = { style ->
-                val clamped = style.coerceIn(0, 1)
-                spectrumStyle = clamped
-                AppPreferences.UI.lyricSpectrumStyle = clamped
-            },
-            onWaveColorModeChange = { mode ->
-                val clamped = mode.coerceIn(0, 1)
-                spectrumWaveColorMode = clamped
-                AppPreferences.UI.lyricSpectrumWaveColorMode = clamped
-            },
             onAudioMotionModeChange = { mode ->
                 audioMotionMode = mode
                 AppPreferences.UI.AudioMotion.mode = mode.value
@@ -1147,6 +1122,10 @@ fun LyricPage(
                 audioMotionShowScaleY = enabled
                 AppPreferences.UI.AudioMotion.showScaleY = enabled
             },
+            onAudioMotionShowProgressBarChange = { enabled ->
+                audioMotionShowProgressBar = enabled
+                AppPreferences.UI.AudioMotion.showProgressBar = enabled
+            },
             onAudioMotionSolidBgEnabledChange = { enabled ->
                 audioMotionSolidBgEnabled = enabled
                 AppPreferences.UI.AudioMotion.solidBgEnabled = enabled
@@ -1203,8 +1182,6 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.cleanHideControls = enabled
             },
             onResetDefaults = {
-                spectrumStyle = 0
-                spectrumWaveColorMode = 0
                 audioMotionMode = AudioMotionDrawMode.Bars
                 audioMotionBarColorMode = AudioMotionBarColorMode.Gradient
                 audioMotionSensitivity = AudioMotionSensitivity.Medium
@@ -1233,8 +1210,6 @@ fun LyricPage(
                 cleanHideSongInfo = true
                 cleanHideLyrics = true
                 cleanHideControls = true
-                AppPreferences.UI.lyricSpectrumStyle = 0
-                AppPreferences.UI.lyricSpectrumWaveColorMode = 0
                 AppPreferences.UI.AudioMotion.mode = AudioMotionDrawMode.Bars.value
                 AppPreferences.UI.AudioMotion.barColorMode = AudioMotionBarColorMode.Gradient.value
                 AppPreferences.UI.AudioMotion.sensitivity = AudioMotionSensitivity.Medium.value
@@ -1251,6 +1226,8 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.fftSize = 4096
                 AppPreferences.UI.AudioMotion.showScaleX = true
                 AppPreferences.UI.AudioMotion.showScaleY = true
+                audioMotionShowProgressBar = true
+                AppPreferences.UI.AudioMotion.showProgressBar = true
                 AppPreferences.UI.AudioMotion.solidBgEnabled = false
                 AppPreferences.UI.AudioMotion.solidBgColorArgb = 0xFF000000L
                 AppPreferences.UI.AudioMotion.targetFps = 0
@@ -3128,8 +3105,6 @@ private fun SpectrumOptionGrid(
 @Composable
 private fun LyricSpectrumSettingsDialog(
     show: Boolean,
-    spectrumStyle: Int,
-    waveColorMode: Int,
     audioMotionMode: AudioMotionDrawMode,
     audioMotionBarColorMode: AudioMotionBarColorMode,
     audioMotionSensitivity: AudioMotionSensitivity,
@@ -3146,6 +3121,7 @@ private fun LyricSpectrumSettingsDialog(
     audioMotionFftSize: Int,
     audioMotionShowScaleX: Boolean,
     audioMotionShowScaleY: Boolean,
+    audioMotionShowProgressBar: Boolean,
     audioMotionSolidBgEnabled: Boolean,
     audioMotionSolidBgColorArgb: Long,
     targetFps: Int,
@@ -3158,8 +3134,6 @@ private fun LyricSpectrumSettingsDialog(
     cleanHideSongInfo: Boolean,
     cleanHideLyrics: Boolean,
     cleanHideControls: Boolean,
-    onSpectrumStyleChange: (Int) -> Unit,
-    onWaveColorModeChange: (Int) -> Unit,
     onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
     onAudioMotionBarColorModeChange: (AudioMotionBarColorMode) -> Unit,
     onAudioMotionSensitivityChange: (AudioMotionSensitivity) -> Unit,
@@ -3176,6 +3150,7 @@ private fun LyricSpectrumSettingsDialog(
     onAudioMotionFftSizeChange: (Int) -> Unit,
     onAudioMotionShowScaleXChange: (Boolean) -> Unit,
     onAudioMotionShowScaleYChange: (Boolean) -> Unit,
+    onAudioMotionShowProgressBarChange: (Boolean) -> Unit,
     onAudioMotionSolidBgEnabledChange: (Boolean) -> Unit,
     onAudioMotionSolidBgColorChange: (Long) -> Unit,
     onBarWidthChange: (Float) -> Unit,
@@ -3292,43 +3267,6 @@ private fun LyricSpectrumSettingsDialog(
                     Switch(
                         checked = cleanHideControls,
                         onCheckedChange = onCleanHideControlsChange,
-                    )
-                }
-            } else {
-                // 0. 频谱样式切换：audioMotion / 极光波浪
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.lyric_spectrum_style),
-                    color = scheme.onSurface,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Normal,
-                )
-                SpectrumOptionSegmentRow(
-                    options = listOf(
-                        stringResource(R.string.player_more_visualizer_audiomotion),
-                        stringResource(R.string.lyric_spectrum_style_aurora),
-                    ),
-                    selectedIndex = spectrumStyle.coerceIn(0, 1),
-                    onSelect = onSpectrumStyleChange,
-                )
-            }
-
-            if (spectrumStyle == 1) {
-                // 极光波浪模式：配色方案切换（霓虹多色 / 跟随封面）
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.lyric_spectrum_wave_color_mode),
-                        color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                    SpectrumOptionSegmentRow(
-                        options = listOf(
-                            stringResource(R.string.lyric_spectrum_wave_color_neon),
-                            stringResource(R.string.lyric_spectrum_wave_color_cover),
-                        ),
-                        selectedIndex = waveColorMode.coerceIn(0, 1),
-                        onSelect = onWaveColorModeChange,
                     )
                 }
             } else {
@@ -3828,6 +3766,34 @@ private fun LyricSpectrumSettingsDialog(
                         onCheckedChange = onAudioMotionShowScaleYChange,
                     )
                 }
+
+                // 12. 频谱底部横线绘制播放进度条开关
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onAudioMotionShowProgressBarChange(!audioMotionShowProgressBar) }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.audiomotion_show_progress_bar_title),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.audiomotion_show_progress_bar_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = audioMotionShowProgressBar,
+                        onCheckedChange = onAudioMotionShowProgressBarChange,
+                    )
+                }
             }
 
             // 通用：全屏频谱独立纯色背景开关与颜色选择器
@@ -3975,7 +3941,6 @@ private fun LyricSpectrumSettingsDialog(
                         }
                     }
                 }
-            }
 
             // 通用：转盘封面透明度滑块（实时预览生效）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4267,163 +4232,6 @@ private fun SpectrumHeaderHorizontalLyricBar(
     }
 }
 
-private data class AuroraBandSpec(
-    val startNorm: Float,
-    val endNorm: Float,
-    val centerPos: Float,
-    val spread: Float,
-    val direction: Float,
-    val freqCycles: Float,
-    val phaseSpeed: Float,
-    val amplitudeWeight: Float,
-    val primaryColor: Color,
-    val secondaryColor: Color,
-)
-
-private fun buildAuroraPalette(
-    followCoverColor: Boolean,
-    brightColor: Color,
-    accentColor: Color,
-): List<Pair<Color, Color>> {
-    if (!followCoverColor) {
-        // 默认经典霓虹多色：炽红暖橙（低频）、电光蓝（低中频）、极光青（人声核心）、品红紫（中高频）、暖金珊瑚（高频）
-        return listOf(
-            Color(0xFFFF2E54) to Color(0xFFFF8A2B),
-            Color(0xFF1D6BFF) to Color(0xFF38BDF8),
-            Color(0xFF00F5D4) to Color(0xFF4CC9F0),
-            Color(0xFFFF3CAC) to Color(0xFFA855F7),
-            Color(0xFFFFD166) to Color(0xFFFF5E62),
-        )
-    }
-    // 跟随封面模式：以封面主色/亮色为基点在 HSV 空间微幅色相偏移，区分不同频段同时统一氛围
-    val baseArgb = android.graphics.Color.argb(
-        255,
-        (accentColor.red * 255f).toInt().coerceIn(0, 255),
-        (accentColor.green * 255f).toInt().coerceIn(0, 255),
-        (accentColor.blue * 255f).toInt().coerceIn(0, 255),
-    )
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(baseArgb, hsv)
-    val baseHue = hsv[0]
-    val baseSat = hsv[1].coerceIn(0.42f, 0.92f)
-    val baseVal = hsv[2].coerceIn(0.76f, 1.0f)
-    fun shifted(hueOffset: Float, satMul: Float = 1f, valBoost: Float = 0f): Color {
-        val h = ((baseHue + hueOffset) % 360f + 360f) % 360f
-        val s = (baseSat * satMul).coerceIn(0.28f, 0.96f)
-        val v = (baseVal + valBoost).coerceIn(0.72f, 1.0f)
-        return Color(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)))
-    }
-    return listOf(
-        shifted(-36f, 1.08f, 0.04f) to shifted(-16f, 0.95f, 0.12f),
-        shifted(-14f, 1.02f, 0.02f) to shifted(8f, 0.90f, 0.10f),
-        brightColor.copy(alpha = 1f) to shifted(0f, 0.72f, 0.16f),
-        shifted(24f, 1.05f, 0.04f) to shifted(44f, 0.92f, 0.12f),
-        shifted(52f, 0.96f, 0.08f) to shifted(28f, 0.80f, 0.15f),
-    )
-}
-
-/**
- * 全屏歌词页内的「多频段丝绸极光波浪」实时频谱：
- * 1. 静音/暂停态：中央呈现一条两端渐隐的极细流光水平线；
- * 2. 播放态：将实时 FFT 划分为 5 个独立频段（底鼓/低中频/人声核心/中高频/高频），
- *    采用三栏小频谱同款高灵敏度动态底噪扣除 + 瞬态增强算法驱动，
- *    不同颜色对应不同频段的上下双向起伏；
- * 3. 每条频段由「半透明渐变薄纱填充 + 内层谐波丝线 + 外缘高光轮廓」组成，
- *    通过 BlendMode.Screen 叠加在交汇中心泛出通透白光核，左右边缘通过窗函数自然收尖归零。
- */
-private class AuroraWaveDrawCache(
-    private val bandCount: Int,
-) {
-    private var cachedWidth = Float.NaN
-    private var cachedPalette: List<Pair<Color, Color>>? = null
-    private var cachedDensity = Float.NaN
-
-    var baseLineBrush: Brush? = null
-        private set
-    val fillBrushes = arrayOfNulls<Brush>(bandCount)
-    val innerSilkBrushes1 = arrayOfNulls<Brush>(bandCount)
-    val innerSilkBrushes2 = arrayOfNulls<Brush>(bandCount)
-    val strokeBrushes = arrayOfNulls<Brush>(bandCount)
-    var strokeMain: androidx.compose.ui.graphics.drawscope.Stroke? = null
-        private set
-    var strokeSilk: androidx.compose.ui.graphics.drawscope.Stroke? = null
-        private set
-
-    fun ensure(
-        width: Float,
-        density: Float,
-        palette: List<Pair<Color, Color>>,
-        bandSpecs: List<AuroraBandSpec>,
-    ) {
-        if (cachedWidth != width || cachedPalette !== palette) {
-            cachedWidth = width
-            cachedPalette = palette
-            baseLineBrush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0.00f to Color.Transparent,
-                    0.16f to palette[1].first.copy(alpha = 0.72f),
-                    0.50f to Color.White,
-                    0.84f to palette[4].first.copy(alpha = 0.72f),
-                    1.00f to Color.Transparent,
-                ),
-                startX = 0f,
-                endX = width,
-            )
-            for (b in 0 until bandCount) {
-                val spec = bandSpecs[b]
-                fillBrushes[b] = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.15f to spec.primaryColor.copy(alpha = 0.72f),
-                        0.50f to spec.secondaryColor,
-                        0.85f to spec.primaryColor.copy(alpha = 0.72f),
-                        1.00f to Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                )
-                innerSilkBrushes1[b] = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        spec.secondaryColor.copy(alpha = 0.44f),
-                        Color.White.copy(alpha = 0.36f),
-                        spec.primaryColor.copy(alpha = 0.44f),
-                        Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                )
-                innerSilkBrushes2[b] = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        spec.primaryColor.copy(alpha = 0.32f),
-                        spec.secondaryColor.copy(alpha = 0.38f),
-                        Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                )
-                strokeBrushes[b] = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.14f to spec.primaryColor.copy(alpha = 0.82f),
-                        0.50f to androidx.compose.ui.graphics.lerp(spec.secondaryColor, Color.White, 0.38f).copy(alpha = 0.94f),
-                        0.86f to spec.primaryColor.copy(alpha = 0.82f),
-                        1.00f to Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = width,
-                )
-            }
-        }
-        if (cachedDensity != density || strokeMain == null || strokeSilk == null) {
-            cachedDensity = density
-            strokeMain = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f * density)
-            strokeSilk = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.95f * density)
-        }
-    }
-}
-
 private class FullScreenBarDrawCache(maxBars: Int) {
     val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val peakPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -4518,441 +4326,6 @@ private class FullScreenBarDrawCache(maxBars: Int) {
 private fun frameRateIndependentLerp(factorAt60Fps: Float, dtSeconds: Float): Float =
     (1.0 - Math.pow((1.0 - factorAt60Fps).coerceAtLeast(0.0001), (dtSeconds * 60f).toDouble())).toFloat()
         .coerceIn(0f, 1f)
-
-@Composable
-private fun FullScreenAuroraWaveSpectrumView(
-    audioSpectrum: FloatArray,
-    audioSpectrumState: androidx.compose.runtime.State<FloatArray>?,
-    isPlaying: Boolean,
-    brightColor: Color,
-    accentColor: Color,
-    followCoverColor: Boolean,
-    topPadding: Dp,
-    targetFps: Int = 0,
-    vinylProgress: Float = 0f,
-    resetTrigger: Any? = null,
-    onDoubleTap: () -> Unit,
-    onLongPress: () -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val subBandCount = 32
-    val bandCount = 5
-    val samplePoints = 96
-    val waveHistorySize = 48
-    LyricMotionFrameRateHint(enabled = isPlaying && (targetFps == 0 || targetFps >= 90))
-
-    val smoothedBins = remember { FloatArray(subBandCount) }
-    val binBaselines = remember { FloatArray(subBandCount) }
-    val bandEnergies = remember { FloatArray(bandCount) }
-    val bandPhases = remember { FloatArray(bandCount) { it * 1.35f } }
-    // 每个频段维护一段向外传播的波前历史环形缓冲：声音在中心起伏后，能量波包向左右两侧连续流动扩散
-    val bandWaveHistory = remember { Array(bandCount) { FloatArray(waveHistorySize) } }
-    val waveHeadIndex = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val waveStepFraction = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val animationTickState = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-
-    val fillPath = remember { androidx.compose.ui.graphics.Path() }
-    val strokePath = remember { androidx.compose.ui.graphics.Path() }
-    val innerSilkPath1 = remember { androidx.compose.ui.graphics.Path() }
-    val innerSilkPath2 = remember { androidx.compose.ui.graphics.Path() }
-    val ysBuffer = remember { FloatArray(samplePoints + 1) }
-    val drawCache = remember { AuroraWaveDrawCache(bandCount) }
-
-    // 预计算与帧无关的窗函数与人声频段权重，消除每帧数百次 exp/sin 计算
-    val edgeWindows = remember {
-        FloatArray(samplePoints + 1) { s ->
-            val u = s.toFloat() / samplePoints.toFloat()
-            val edgeSin = kotlin.math.sin(u * Math.PI).toFloat().coerceAtLeast(0f)
-            edgeSin * edgeSin
-        }
-    }
-    val vocalGains = remember {
-        FloatArray(subBandCount) { i ->
-            val normPos = i.toFloat() / (subBandCount - 1).toFloat()
-            val vocalDistance = (normPos - 0.42f) / 0.26f
-            val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
-            0.88f + 0.68f * vocalBell
-        }
-    }
-    val vocalTransientWeights = remember {
-        FloatArray(subBandCount) { i ->
-            val normPos = i.toFloat() / (subBandCount - 1).toFloat()
-            val vocalDistance = (normPos - 0.42f) / 0.26f
-            val vocalBell = kotlin.math.exp((-vocalDistance * vocalDistance).toDouble()).toFloat()
-            1.15f + 1.15f * vocalBell
-        }
-    }
-
-    var lastResetTrigger by remember { mutableStateOf(resetTrigger) }
-    LaunchedEffect(resetTrigger) {
-        if (lastResetTrigger != resetTrigger) {
-            smoothedBins.fill(0f)
-            binBaselines.fill(0f)
-            bandEnergies.fill(0f)
-            for (b in 0 until bandCount) bandWaveHistory[b].fill(0f)
-            waveHeadIndex.intValue = 0
-            waveStepFraction.floatValue = 0f
-            lastResetTrigger = resetTrigger
-        }
-    }
-
-    val latestIsPlaying by rememberUpdatedState(isPlaying)
-    val latestSpectrum by rememberUpdatedState(audioSpectrum)
-    val latestSpectrumState by rememberUpdatedState(audioSpectrumState)
-    val latestTargetFps by rememberUpdatedState(targetFps)
-
-    val palette = remember(followCoverColor, brightColor, accentColor) {
-        buildAuroraPalette(
-            followCoverColor = followCoverColor,
-            brightColor = brightColor,
-            accentColor = accentColor,
-        )
-    }
-
-    val bandSpecs = remember(palette) {
-        listOf(
-            // 低频 / 鼓点：偏向左中、大幅向上主峰
-            AuroraBandSpec(0.00f, 0.16f, 0.34f, 0.23f, -1f, 2.3f, 2.1f, 1.08f, palette[0].first, palette[0].second),
-            // 低中频 / 节奏：偏向左中、向下错峰呼应
-            AuroraBandSpec(0.14f, 0.34f, 0.41f, 0.25f, 1f, 2.8f, 2.5f, 0.96f, palette[1].first, palette[1].second),
-            // 中频 / 人声核心：居中舒展、主丝带响应最灵敏
-            AuroraBandSpec(0.30f, 0.58f, 0.52f, 0.27f, -1f, 3.2f, 3.0f, 1.05f, palette[2].first, palette[2].second),
-            // 中高频 / 泛音与人声亮度：偏右中、向上与向下交错
-            AuroraBandSpec(0.54f, 0.78f, 0.62f, 0.24f, 1f, 3.8f, 3.4f, 0.92f, palette[3].first, palette[3].second),
-            // 高频 / 镲片与空气感：偏右轻盈细波
-            AuroraBandSpec(0.74f, 1.00f, 0.70f, 0.22f, -1f, 4.6f, 3.9f, 0.80f, palette[4].first, palette[4].second),
-        )
-    }
-    val spatialWeights = remember(bandSpecs) {
-        Array(bandCount) { b ->
-            val spec = bandSpecs[b]
-            FloatArray(samplePoints + 1) { s ->
-                val u = s.toFloat() / samplePoints.toFloat()
-                val dist = (u - spec.centerPos) / spec.spread
-                val spatialBell = kotlin.math.exp((-dist * dist).toDouble()).toFloat()
-                0.24f + 0.76f * spatialBell
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        var lastTime = androidx.compose.runtime.withFrameNanos { it }
-        var flowAccumSec = 0f
-        // 固定传播步长（约 45 步/秒），保证 30/60/120fps 下波峰向两侧流动的速度完全一致
-        val flowStepSec = 0.022f
-        while (true) {
-            val now = androidx.compose.runtime.withFrameNanos { it }
-            val fpsCap = latestTargetFps
-            if (fpsCap > 0) {
-                val minIntervalNs = (1_000_000_000L / fpsCap) - 1_500_000L
-                if (now - lastTime < minIntervalNs) continue
-            }
-            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.067f)
-            lastTime = now
-
-            val playing = latestIsPlaying
-            val spectrum = latestSpectrumState?.value ?: latestSpectrum
-            val effectiveLen = when {
-                spectrum.isEmpty() -> 0
-                spectrum.size >= 64 -> spectrum.size / 2
-                else -> spectrum.size
-            }
-
-            val baseAlpha = frameRateIndependentLerp(0.08f, dt)
-            val idleBaseDecay = Math.pow(0.85, (dt * 60f).toDouble()).toFloat()
-            val binAttack = frameRateIndependentLerp(0.74f, dt)
-            val binDecay = frameRateIndependentLerp(0.24f, dt)
-            val bandAttack = frameRateIndependentLerp(0.68f, dt)
-            val bandDecay = frameRateIndependentLerp(0.20f, dt)
-
-            fun mergedBin(bin: Int): Float {
-                val lv = spectrum[bin].coerceIn(0f, 1f)
-                val rv = if (effectiveLen * 2 <= spectrum.size) spectrum[bin + effectiveLen].coerceIn(0f, 1f) else lv
-                return maxOf(lv, rv)
-            }
-
-            var frameMin = 1f
-            if (playing && effectiveLen > 0) {
-                for (b in 0 until effectiveLen) {
-                    val v = mergedBin(b)
-                    if (v < frameMin) frameMin = v
-                }
-            } else {
-                frameMin = 0f
-            }
-            val noiseFloor = (frameMin * 0.85f).coerceAtMost(0.45f)
-            val invRange = 1f / (1f - noiseFloor).coerceAtLeast(0.25f)
-
-            for (i in 0 until subBandCount) {
-                val target = if (playing && effectiveLen > 0) {
-                    val startBin = ((i * effectiveLen) / subBandCount).coerceIn(0, effectiveLen - 1)
-                    val endBin = (((i + 1) * effectiveLen) / subBandCount)
-                        .coerceAtLeast(startBin + 1)
-                        .coerceAtMost(effectiveLen)
-                    var peak = 0f
-                    for (bin in startBin until endBin) {
-                        val combined = mergedBin(bin)
-                        if (combined > peak) peak = combined
-                    }
-                    val normalized = ((peak - noiseFloor) * invRange).coerceIn(0f, 1f)
-                    val prevBase = binBaselines[i]
-                    val nextBase = prevBase + (normalized - prevBase) * baseAlpha
-                    binBaselines[i] = nextBase
-                    val transientBoost = (normalized - nextBase).coerceAtLeast(0f)
-
-                    val enhanced = (normalized * vocalGains[i] + transientBoost * vocalTransientWeights[i])
-                        .coerceIn(0f, 1f)
-                    Math.pow(enhanced.toDouble(), 1.25).toFloat()
-                } else {
-                    binBaselines[i] *= idleBaseDecay
-                    0f
-                }
-
-                val prev = smoothedBins[i]
-                val next = prev + (target - prev) * if (target >= prev) binAttack else binDecay
-                smoothedBins[i] = if (next < 0.004f) 0f else next
-            }
-
-            // 聚合 5 个频段能量并推进各频段独立流动相位
-            for (b in 0 until bandCount) {
-                val spec = bandSpecs[b]
-                val sIdx = (spec.startNorm * subBandCount).toInt().coerceIn(0, subBandCount - 1)
-                val eIdx = (spec.endNorm * subBandCount).toInt().coerceIn(sIdx + 1, subBandCount)
-                var peakE = 0f
-                var avgE = 0f
-                for (k in sIdx until eIdx) {
-                    val v = smoothedBins[k]
-                    if (v > peakE) peakE = v
-                    avgE += v
-                }
-                avgE /= (eIdx - sIdx).coerceAtLeast(1)
-                val combinedBand = (peakE * 0.65f + avgE * 0.35f).coerceIn(0f, 1f)
-                val prevE = bandEnergies[b]
-                val nextE = prevE + (combinedBand - prevE) * if (combinedBand >= prevE) bandAttack else bandDecay
-                bandEnergies[b] = if (nextE < 0.003f) 0f else nextE
-                bandPhases[b] += dt * (spec.phaseSpeed * (0.65f + bandEnergies[b] * 2.15f))
-            }
-
-            // 按固定时间步推进波前环形缓冲，让每个频段的起伏能量波包从中心持续向左右两侧流动
-            flowAccumSec += dt
-            var head = waveHeadIndex.intValue
-            while (flowAccumSec >= flowStepSec) {
-                flowAccumSec -= flowStepSec
-                head = (head + 1) % waveHistorySize
-                for (b in 0 until bandCount) {
-                    bandWaveHistory[b][head] = bandEnergies[b]
-                }
-            }
-            waveHeadIndex.intValue = head
-            waveStepFraction.floatValue = (flowAccumSec / flowStepSec).coerceIn(0f, 1f)
-
-            animationTickState.longValue = now
-        }
-    }
-
-    val vp = vinylProgress.coerceIn(0f, 1f)
-    val startPad = (20f + 8f * vp).dp
-    val endPad = (20f - 6f * vp).dp
-    val topPad = topPadding + (8f + 18f * vp).dp
-    val bottomPad = (20f + 22f * vp).dp
-
-    val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
-    val latestOnLongPress by rememberUpdatedState(onLongPress)
-    Box(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { latestOnDoubleTap() },
-                    onLongPress = { latestOnLongPress() },
-                )
-            }
-            .padding(
-                start = startPad,
-                end = endPad,
-                top = topPad,
-                bottom = bottomPad,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-            @Suppress("UNUSED_VARIABLE")
-            val tick = animationTickState.longValue
-            val width = size.width
-            val height = size.height
-            if (width <= 4f || height <= 4f) return@Canvas
-
-            drawCache.ensure(width = width, density = density, palette = palette, bandSpecs = bandSpecs)
-
-            val centerY = height * 0.50f
-            val maxHalfAmp = (height * 0.42f).coerceAtLeast(24.dp.toPx())
-            val baseLinePx = 1.15f * density
-            val strokeMain = drawCache.strokeMain ?: return@Canvas
-            val strokeSilk = drawCache.strokeSilk ?: return@Canvas
-
-            // 1. 静音/基础水平发光细线（两端渐隐至透明）
-            var totalEnergy = 0f
-            var maxWaveEnergy = 0f
-            for (b in 0 until bandCount) {
-                totalEnergy += bandEnergies[b]
-                if (bandEnergies[b] > maxWaveEnergy) maxWaveEnergy = bandEnergies[b]
-                val hist = bandWaveHistory[b]
-                for (h in 0 until waveHistorySize step 4) {
-                    if (hist[h] > maxWaveEnergy) maxWaveEnergy = hist[h]
-                }
-            }
-            val avgEnergy = (totalEnergy / bandCount).coerceIn(0f, 1f)
-            val baseLineAlpha = (0.42f + maxOf(avgEnergy, maxWaveEnergy * 0.6f) * 0.45f).coerceIn(0.38f, 0.88f)
-            drawCache.baseLineBrush?.let { baseBrush ->
-                drawLine(
-                    brush = baseBrush,
-                    start = Offset(0f, centerY),
-                    end = Offset(width, centerY),
-                    strokeWidth = baseLinePx,
-                    alpha = baseLineAlpha,
-                    blendMode = BlendMode.Screen,
-                )
-            }
-
-            if (maxWaveEnergy <= 0.003f) return@Canvas
-
-            val invSamplePoints = 1f / samplePoints.toFloat()
-            val stepX = width * invSamplePoints
-            val headIdx = waveHeadIndex.intValue
-            val subStepFrac = waveStepFraction.floatValue
-            // 从频段中心到最远边缘对应的传播延迟步数，让波峰起伏后清晰流向左右两侧并柔顺消散
-            val flowSpanSteps = (waveHistorySize - 3).toFloat()
-
-            // 2. 绘制 5 个独立频段的丝绸极光波浪（声音起伏后沿左右双向流动扩散）
-            for (b in 0 until bandCount) {
-                val energy = bandEnergies[b]
-                val history = bandWaveHistory[b]
-                var bandHasSignal = energy > 0.004f
-                if (!bandHasSignal) {
-                    for (h in 0 until waveHistorySize step 3) {
-                        if (history[h] > 0.004f) {
-                            bandHasSignal = true
-                            break
-                        }
-                    }
-                }
-                if (!bandHasSignal) continue
-                val spec = bandSpecs[b]
-                val phase = bandPhases[b]
-                val bandSpatialWeights = spatialWeights[b]
-                val piFreqPrimary = (Math.PI * (spec.freqCycles * 1.45f)).toFloat()
-                val piFreqHarmonic = (Math.PI * (spec.freqCycles * 2.35f)).toFloat()
-                val harmonicPhase = phase * 1.38f
-                val spanNorm = spec.endNorm - spec.startNorm
-                val ampScale = spec.direction * spec.amplitudeWeight * maxHalfAmp
-
-                // 在 96 个采样点上计算当前频段的连续起伏与向两侧扩散的流动波形
-                for (s in 0..samplePoints) {
-                    val u = s * invSamplePoints
-                    val distFromCenter = kotlin.math.abs(u - spec.centerPos)
-
-                    // 采样向外传播的延迟能量波包：中心处实时响应，越靠两侧越呈现刚刚起伏向外流动的波峰
-                    val delaySteps = (distFromCenter * 1.55f * flowSpanSteps + subStepFrac)
-                        .coerceIn(0f, flowSpanSteps)
-                    val step0 = delaySteps.toInt()
-                    val step1 = (step0 + 1).coerceAtMost(waveHistorySize - 1)
-                    val frac = delaySteps - step0
-                    val idx0 = (headIdx - step0 + waveHistorySize) % waveHistorySize
-                    val idx1 = (headIdx - step1 + waveHistorySize) % waveHistorySize
-                    val propagatedEnergy = history[idx0] * (1f - frac) + history[idx1] * frac
-
-                    // 从该频段区间内插值取局部真实 FFT 细节，增强每一处峰谷的瞬态响应
-                    val binPos = (spec.startNorm + u * spanNorm) * (subBandCount - 1)
-                    val b0 = binPos.toInt().coerceIn(0, subBandCount - 1)
-                    val b1 = (b0 + 1).coerceIn(0, subBandCount - 1)
-                    val bf = binPos - b0
-                    val localBin = smoothedBins[b0] * (1f - bf) + smoothedBins[b1] * bf
-
-                    // 双向外行波（distFromCenter * k - phase）：波纹严格从频段中心同时向左右两边滑行流动
-                    val wavePrimary = kotlin.math.sin((distFromCenter * piFreqPrimary - phase).toDouble()).toFloat()
-                    val waveHarmonic = kotlin.math.sin((distFromCenter * piFreqHarmonic - harmonicPhase).toDouble()).toFloat()
-                    val shapedWave = 0.56f + 0.30f * wavePrimary + 0.14f * waveHarmonic
-
-                    // 融合「向外流动的传播波包」与「中心瞬态起伏」
-                    val centerBlend = (1f - (distFromCenter * 2.2f).coerceIn(0f, 1f))
-                    val combinedEnergy = propagatedEnergy * 0.72f +
-                        energy * (0.14f + 0.14f * centerBlend) +
-                        localBin * 0.18f * (0.45f + 0.55f * centerBlend)
-
-                    val signedDisplacement = edgeWindows[s] *
-                        (0.45f + 0.55f * bandSpatialWeights[s]) *
-                        shapedWave *
-                        combinedEnergy *
-                        ampScale
-                    ysBuffer[s] = centerY + signedDisplacement
-                }
-
-                // 组装主丝绸填充路径与轮廓路径
-                fillPath.reset()
-                strokePath.reset()
-                innerSilkPath1.reset()
-                innerSilkPath2.reset()
-
-                fillPath.moveTo(0f, centerY)
-                strokePath.moveTo(0f, ysBuffer[0])
-                innerSilkPath1.moveTo(0f, centerY)
-                innerSilkPath2.moveTo(0f, centerY)
-
-                for (s in 1..samplePoints) {
-                    val x = s * stepX
-                    val y = ysBuffer[s]
-                    val dy = y - centerY
-                    fillPath.lineTo(x, y)
-                    strokePath.lineTo(x, y)
-                    // 两条内层丝绸细丝（0.66x 振幅与 -0.32x 反向柔和镜像波，形成多层薄纱交织感）
-                    innerSilkPath1.lineTo(x, centerY + dy * 0.66f)
-                    innerSilkPath2.lineTo(x, centerY - dy * 0.32f)
-                }
-                fillPath.lineTo(width, centerY)
-                fillPath.close()
-
-                val fillAlphaTop = (0.34f + energy * 0.24f).coerceIn(0.24f, 0.58f)
-
-                // A. 半透明薄纱丝带主体填充
-                drawCache.fillBrushes[b]?.let { fillBrush ->
-                    drawPath(
-                        path = fillPath,
-                        brush = fillBrush,
-                        alpha = fillAlphaTop,
-                        blendMode = BlendMode.Screen,
-                    )
-                }
-
-                // B. 内层细微丝绸谐波线条（叠加层次）
-                drawCache.innerSilkBrushes1[b]?.let { brush1 ->
-                    drawPath(
-                        path = innerSilkPath1,
-                        brush = brush1,
-                        style = strokeSilk,
-                        blendMode = BlendMode.Screen,
-                    )
-                }
-                drawCache.innerSilkBrushes2[b]?.let { brush2 ->
-                    drawPath(
-                        path = innerSilkPath2,
-                        brush = brush2,
-                        style = strokeSilk,
-                        blendMode = BlendMode.Screen,
-                    )
-                }
-
-                // C. 波峰外缘高光主轮廓线
-                drawCache.strokeBrushes[b]?.let { strokeBrush ->
-                    drawPath(
-                        path = strokePath,
-                        brush = strokeBrush,
-                        style = strokeMain,
-                        blendMode = BlendMode.Screen,
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * 全屏歌词页内的全屏实时柱状频谱可视化：

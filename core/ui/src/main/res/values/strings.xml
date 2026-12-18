@@ -238,12 +238,6 @@
     <string name="lyric_spectrum_show_peak_caps">显示顶端跳跃小块</string>
     <string name="lyric_spectrum_show_peak_caps_summary">在每根频谱柱顶端显示缓降峰值方块</string>
     <string name="lyric_spectrum_show_reflection">显示底部镜像倒影</string>
-    <string name="lyric_spectrum_style">频谱样式</string>
-    <string name="lyric_spectrum_style_bars">经典柱状</string>
-    <string name="lyric_spectrum_style_aurora">极光波浪</string>
-    <string name="lyric_spectrum_wave_color_mode">波浪配色</string>
-    <string name="lyric_spectrum_wave_color_neon">霓虹多色</string>
-    <string name="lyric_spectrum_wave_color_cover">跟随封面</string>
     <string name="lyric_spectrum_vinyl_alpha">转盘封面透明度</string>
     <string name="lyric_spectrum_vinyl_size">转盘封面大小</string>
     <string name="lyric_spectrum_show_lyrics">频谱页显示歌词</string>
@@ -494,6 +488,8 @@
     <string name="audiomotion_show_scale_x_summary">关闭后隐藏底部频率刻度并让频谱贴底显示</string>
     <string name="audiomotion_show_scale_y_title">显示纵坐标点线</string>
     <string name="audiomotion_show_scale_y_summary">在频谱背景显示水平虚线电平参考线</string>
+    <string name="audiomotion_show_progress_bar_title">绘制进度条</string>
+    <string name="audiomotion_show_progress_bar_summary">在频谱底部横线处绘制当前歌曲播放进度</string>
     <string name="audiomotion_solid_bg_title">纯色背景</string>
     <string name="audiomotion_solid_bg_summary">为全屏频谱单独设置纯色背景，不影响歌词页背景</string>
     <string name="audiomotion_solid_bg_color_title">背景颜色</string>
