@@ -2,6 +2,7 @@ package com.rawsmusic.module.player
 
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.player.dsp.NativeDSPEngine
+import com.rawsmusic.module.player.dsp.PultecBassBoostProcessor
 import com.rawsmusic.module.player.dsp.StereoWidenModule
 import java.nio.Buffer
 import java.nio.ByteBuffer
@@ -207,6 +208,7 @@ class PlaybackDspProcessor(
                 engine.setDoublePrecisionProcessing(internalDoublePrecisionProcessing)
                 engine.setStereoWiden(stereoWidenFactor)
                 nativeDspEngine = engine
+                PultecBassBoostProcessor.resetState()
                 applyAndroidDvcState()
                 applyRealtimeStemState()
                 resetAppliedAndroidBinauralState()
@@ -227,6 +229,7 @@ class PlaybackDspProcessor(
             existing.init(sampleRate, channels)
             existing.setDoublePrecisionProcessing(internalDoublePrecisionProcessing)
             existing.setStereoWiden(stereoWidenFactor)
+            PultecBassBoostProcessor.resetState()
             applyAndroidDvcState()
             applyRealtimeStemState()
             resetAppliedAndroidBinauralState()
@@ -349,19 +352,21 @@ class PlaybackDspProcessor(
             return processedRead
         }
         applyAndroidBinauralState(force = false)
-        if (!engine.hasActiveEffects()) {
+        val hasNativeEffects = engine.hasActiveEffects()
+        val hasPultecBass = PultecBassBoostProcessor.isActive()
+        if (!hasNativeEffects && !hasPultecBass) {
             return processedRead
         }
 
         when {
             isPacked24OutputActive() -> {
-                processNativePacked24(engine, buffer, processedRead, channels)
+                processNativePacked24(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
             }
             bitsPerSample == 16 -> {
-                processNativeShort(engine, buffer, processedRead, channels)
+                processNativeShort(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
             }
             bitsPerSample > 16 -> {
-                processNativeFloatOrInt32(engine, buffer, processedRead, channels)
+                processNativeFloatOrInt32(engine, buffer, processedRead, channels, sampleRate, hasNativeEffects, hasPultecBass)
             }
         }
         return processedRead
@@ -476,7 +481,10 @@ class PlaybackDspProcessor(
         engine: NativeDSPEngine,
         buffer: ByteArray,
         read: Int,
-        channels: Int
+        channels: Int,
+        sampleRate: Int,
+        hasNativeEffects: Boolean,
+        hasPultecBass: Boolean,
     ) {
         val shortCount = read / 2
         var shortArr = dspShortArray
@@ -504,7 +512,14 @@ class PlaybackDspProcessor(
             for (i in 0 until shortCount) {
                 doubleArr[i] = shortArr[i].toDouble() / 32768.0
             }
-            result = engine.processDouble(doubleArr, shortCount, channels)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processDouble(doubleArr, shortCount, channels, sampleRate)
+            }
+            result = if (hasNativeEffects) {
+                engine.processDouble(doubleArr, shortCount, channels)
+            } else {
+                0
+            }
             if (result == 0) {
                 for (i in 0 until shortCount) {
                     val raw = doubleArr[i]
@@ -516,6 +531,32 @@ class PlaybackDspProcessor(
                 }
             } else {
                 AppLogger.w(TAG, "DSP: Native double process failed (result=$result)")
+            }
+        } else if (hasPultecBass) {
+            var floatArr = dspFloatArray
+            if (floatArr == null || floatArr.size < shortCount) {
+                floatArr = FloatArray(shortCount)
+                dspFloatArray = floatArr
+            }
+            for (i in 0 until shortCount) {
+                floatArr[i] = shortArr[i].toFloat() / 32768.0f
+            }
+            PultecBassBoostProcessor.processFloat(floatArr, shortCount, channels, sampleRate)
+            result = if (hasNativeEffects) {
+                engine.processFloat(floatArr, shortCount, channels)
+            } else {
+                0
+            }
+            if (result == 0) {
+                for (i in 0 until shortCount) {
+                    val raw = floatArr[i]
+                    val sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
+                    val quantized = Math.round(sample * 32768.0 + nextTpdfDither())
+                        .coerceIn(Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong())
+                    shortArr[i] = quantized.toInt().toShort()
+                }
+            } else {
+                AppLogger.w(TAG, "DSP: Native float process failed (result=$result)")
             }
         } else {
             result = engine.process(shortArr, shortCount, channels)
@@ -537,7 +578,10 @@ class PlaybackDspProcessor(
         engine: NativeDSPEngine,
         buffer: ByteArray,
         read: Int,
-        channels: Int
+        channels: Int,
+        sampleRate: Int,
+        hasNativeEffects: Boolean,
+        hasPultecBass: Boolean,
     ) {
         val sampleCount = read / 3
         if (sampleCount <= 0) return
@@ -568,13 +612,27 @@ class PlaybackDspProcessor(
                 dspDoubleArray = doubleArr
             }
             for (i in 0 until sampleCount) doubleArr[i] = floatArr[i].toDouble()
-            val doubleResult = engine.processDouble(doubleArr, sampleCount, channels)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processDouble(doubleArr, sampleCount, channels, sampleRate)
+            }
+            val doubleResult = if (hasNativeEffects) {
+                engine.processDouble(doubleArr, sampleCount, channels)
+            } else {
+                0
+            }
             if (doubleResult == 0) {
                 for (i in 0 until sampleCount) floatArr[i] = doubleArr[i].toFloat()
             }
             doubleResult
         } else {
-            engine.processFloat(floatArr, sampleCount, channels)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processFloat(floatArr, sampleCount, channels, sampleRate)
+            }
+            if (hasNativeEffects) {
+                engine.processFloat(floatArr, sampleCount, channels)
+            } else {
+                0
+            }
         }
         if (result != 0) {
             AppLogger.w(TAG, "DSP: Native packed-24 process failed (result=$result)")
@@ -600,7 +658,10 @@ class PlaybackDspProcessor(
         engine: NativeDSPEngine,
         buffer: ByteArray,
         read: Int,
-        channels: Int
+        channels: Int,
+        sampleRate: Int,
+        hasNativeEffects: Boolean,
+        hasPultecBass: Boolean,
     ) {
         val sampleCount = read / 4
         var floatArr = dspFloatArray
@@ -634,13 +695,27 @@ class PlaybackDspProcessor(
                 dspDoubleArray = doubleArr
             }
             for (i in 0 until sampleCount) doubleArr[i] = floatArr[i].toDouble()
-            val doubleResult = engine.processDouble(doubleArr, sampleCount, channels)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processDouble(doubleArr, sampleCount, channels, sampleRate)
+            }
+            val doubleResult = if (hasNativeEffects) {
+                engine.processDouble(doubleArr, sampleCount, channels)
+            } else {
+                0
+            }
             if (doubleResult == 0) {
                 for (i in 0 until sampleCount) floatArr[i] = doubleArr[i].toFloat()
             }
             doubleResult
         } else {
-            engine.processFloat(floatArr, sampleCount, channels)
+            if (hasPultecBass) {
+                PultecBassBoostProcessor.processFloat(floatArr, sampleCount, channels, sampleRate)
+            }
+            if (hasNativeEffects) {
+                engine.processFloat(floatArr, sampleCount, channels)
+            } else {
+                0
+            }
         }
         if (result == 0) {
             fbb.position(0)

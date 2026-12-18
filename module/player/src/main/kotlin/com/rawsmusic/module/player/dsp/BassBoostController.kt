@@ -17,9 +17,6 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     companion object {
         private const val TAG = "BassBoostController"
         private const val PERSIST_DEBOUNCE_MS = 350L
-        // Native 层采用单阶 Butterworth Low-Shelf (Q=0.707)，其过渡带裙边较宽；
-        // 将等效转折频率收敛至标称值的 0.78 倍，聚焦 30~80Hz 下潜，避免抬高 100~180Hz 浑浊区。
-        private const val NATIVE_SHELF_FREQ_SCALE = 0.78f
     }
 
     private val persistHandler = Handler(Looper.getMainLooper())
@@ -33,8 +30,8 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     private val _gainDB = MutableStateFlow(0f)
     val gainDB: StateFlow<Float> = _gainDB.asStateFlow()
 
-    // 转折频率 (Hz)：默认 75Hz，聚焦超低频下潜与弹性，避免过早抬高 200~350Hz 浑浊区
-    private val _frequency = MutableStateFlow(75f)
+    // 转折频率 (Hz)：默认 125Hz，配合 Pultec 2 级浑浊区联动避让
+    private val _frequency = MutableStateFlow(125f)
     val frequency: StateFlow<Float> = _frequency.asStateFlow()
 
     init {
@@ -56,9 +53,7 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
      */
     fun setEnabled(enabled: Boolean) {
         _isEnabled.value = enabled
-        if (nativeEngine.isInitialized()) {
-            nativeEngine.setBassBoostEnabled(enabled)
-        }
+        syncAllToNative()
         persistImmediately()
         Log.d(TAG, "BassBoost ${if (enabled) "enabled" else "disabled"}")
     }
@@ -86,21 +81,24 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     }
 
     /**
-     * 同步所有参数到native
+     * 同步所有参数：Native 层低音增强保持旁路，由 64-bit PultecBassBoostProcessor 统一处理
      */
     private fun syncAllToNative() {
-        if (!nativeEngine.isInitialized()) return
-        nativeEngine.setBassBoostEnabled(_isEnabled.value)
+        if (nativeEngine.isInitialized()) {
+            nativeEngine.setBassBoostEnabled(false)
+        }
         syncParamsToNative()
     }
 
     /**
-     * 同步参数到native
+     * 同步参数到 64-bit Pultec 低音增强处理器
      */
     private fun syncParamsToNative() {
-        if (!nativeEngine.isInitialized()) return
-        val effectiveFreq = (_frequency.value * NATIVE_SHELF_FREQ_SCALE).coerceIn(50f, 500f)
-        nativeEngine.setBassBoostParams(_gainDB.value, effectiveFreq)
+        PultecBassBoostProcessor.updateParams(
+            enabled = _isEnabled.value,
+            gainDB = _gainDB.value,
+            frequency = _frequency.value,
+        )
     }
 
     /**
