@@ -67,6 +67,8 @@ internal fun HomeHorizontalCarouselLyric(
     fallbackPrimary: String,
     fallbackTranslation: String,
     albumAccent: Color,
+    contentAlignment: Alignment = Alignment.TopCenter,
+    laneHeightDp: Float = 88f,
     modifier: Modifier = Modifier
 ) {
     val current = rememberHomeCarouselLyricLine(
@@ -81,7 +83,7 @@ internal fun HomeHorizontalCarouselLyric(
         albumAccent = albumAccent,
     )
     val fontScale = LocalDensity.current.fontScale
-    val lyricLaneHeight = 88.dp + (24.dp * (fontScale - 1f).coerceAtLeast(0f))
+    val lyricLaneHeight = laneHeightDp.dp + (24.dp * (fontScale - 1f).coerceAtLeast(0f))
     AnimatedContent(
         targetState = current,
         transitionSpec = {
@@ -94,7 +96,7 @@ internal fun HomeHorizontalCarouselLyric(
                     animationSpec = tween(220, easing = HomeLyricMotionEasing)
                 ) + fadeOut(tween(180, easing = HomeLyricMotionEasing))))
         },
-        contentAlignment = Alignment.TopCenter,
+        contentAlignment = contentAlignment,
         label = "home-horizontal-carousel-lyric",
         modifier = modifier.height(lyricLaneHeight)
     ) { lyric ->
@@ -102,7 +104,7 @@ internal fun HomeHorizontalCarouselLyric(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 20.dp, vertical = 2.dp),
-            contentAlignment = Alignment.TopCenter
+            contentAlignment = contentAlignment
         ) {
             if (lyric != null && lyric.primary.isNotBlank()) {
                 Column(

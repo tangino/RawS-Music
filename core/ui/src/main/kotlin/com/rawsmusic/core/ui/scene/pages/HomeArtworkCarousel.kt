@@ -116,7 +116,8 @@ private fun homeArtworkCarouselHorizontalLyricOffset(
 ): androidx.compose.ui.unit.Dp = if (
     showLyrics && style == HomeArtworkCarouselStyle.CurrentCarousel
 ) {
-    28.dp + (40.dp * (fontScale - 1f).coerceAtLeast(0f))
+    // 预留 CoverFlow 上方歌词区及上下呼吸间距，避免封面倒影被裁切
+    50.dp + (40.dp * (fontScale - 1f).coerceAtLeast(0f))
 } else {
     0.dp
 }
@@ -125,11 +126,22 @@ internal fun homeArtworkCarouselHeight(
     style: HomeArtworkCarouselStyle,
     showLyrics: Boolean,
     fontScale: Float,
-): androidx.compose.ui.unit.Dp = 356.dp + homeArtworkCarouselHorizontalLyricOffset(
-    style = style,
-    showLyrics = showLyrics,
-    fontScale = fontScale,
-)
+    reflectionAlpha: Float = 0.85f,
+): androidx.compose.ui.unit.Dp {
+    // 倒影透明度为 0 时扣除倒影所占高度，保持与 HomeOrbitCoverFlow 实际高度一致
+    val reflectionReduction = if (
+        style == HomeArtworkCarouselStyle.CurrentCarousel && reflectionAlpha <= 0.01f
+    ) {
+        if (showLyrics) 88.dp else 78.dp
+    } else {
+        0.dp
+    }
+    return 356.dp - reflectionReduction + homeArtworkCarouselHorizontalLyricOffset(
+        style = style,
+        showLyrics = showLyrics,
+        fontScale = fontScale,
+    )
+}
 
 @Stable
 class HomeArtworkCarouselState internal constructor(
@@ -404,6 +416,7 @@ internal fun HomeArtworkCarousel(
         style = style,
         showLyrics = showLyrics,
         fontScale = fontScale,
+        reflectionAlpha = reflectionAlpha,
     )
     var currentArtworkBounds by remember { mutableStateOf<Rect?>(null) }
     val currentCanvasArtworkBoundsHandle = remember { HomeCanvasArtworkBoundsHandle() }

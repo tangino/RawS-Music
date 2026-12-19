@@ -278,7 +278,9 @@ internal fun HomeOrbitCoverFlow(
     }
 
     val cardSize: Dp = if (isLandscape) 210.dp else 220.dp
-    val reflectionHeight: Dp = cardSize * 0.40f
+    // 倒影透明度为 0 时移除倒影占位高度，避免封面下方留下空白
+    val showReflection = reflectionAlpha > 0.01f
+    val reflectionHeight: Dp = if (showReflection) cardSize * 0.40f else 0.dp
     val cameraDistancePx = 20f * density.density
     val cardWidthPx = with(density) { cardSize.roundToPx().toFloat() }
     val safeCornerRadiusDp = cornerRadiusDp.coerceIn(0f, 30f)
@@ -319,6 +321,25 @@ internal fun HomeOrbitCoverFlow(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth()
         ) {
+            // 当开启歌词时在封面舞台上方居中展示歌词，并保留上下呼吸感
+            if (showLyrics && lyricRenderClock != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                HomeHorizontalCarouselLyric(
+                    renderClock = lyricRenderClock,
+                    song = lyricSong,
+                    positionMs = lyricPositionMs,
+                    fallbackPrimary = currentLyric,
+                    fallbackTranslation = currentLyricTranslation,
+                    albumAccent = lyricAlbumAccent,
+                    contentAlignment = Alignment.Center,
+                    laneHeightDp = 72f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
             // 3D 封面水平轮播舞台（透明无背景，透出全局壁纸）
             Box(
                 modifier = Modifier
@@ -519,31 +540,16 @@ internal fun HomeOrbitCoverFlow(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
             // 独立子组件读取 pagerState.currentPage，隔离重组范围避免带动整个 HorizontalPager 重组
             if (!showLyrics || lyricRenderClock == null) {
+                Spacer(modifier = Modifier.height(4.dp))
                 CoverFlowSelectedSongCaption(
                     displaySongs = displaySongs,
                     pagerState = pagerState,
                 )
-            }
-
-            // 当开启歌词时在倒影下方展示歌词
-            if (showLyrics && lyricRenderClock != null) {
-                HomeHorizontalCarouselLyric(
-                    renderClock = lyricRenderClock,
-                    song = lyricSong,
-                    positionMs = lyricPositionMs,
-                    fallbackPrimary = currentLyric,
-                    fallbackTranslation = currentLyricTranslation,
-                    albumAccent = lyricAlbumAccent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                )
-            } else {
                 Spacer(modifier = Modifier.height(10.dp))
+            } else {
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }

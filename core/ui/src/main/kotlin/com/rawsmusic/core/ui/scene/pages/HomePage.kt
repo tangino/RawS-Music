@@ -79,7 +79,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.key
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -236,10 +238,14 @@ fun HomePage(
     var showHeaderMenuDialog by remember { mutableStateOf(false) }
     var homeCardEditMode by remember { mutableStateOf(false) }
     val cardEditDragHint = stringResource(R.string.home_card_edit_drag_notice)
+    val hapticFeedback = LocalHapticFeedback.current
     fun changeHomeCardEditMode(editing: Boolean) {
         val showHint = shouldShowHomeCardDragHint(homeCardEditMode, editing)
         homeCardEditMode = editing
-        if (showHint) AppNoticeBus.post(cardEditDragHint)
+        if (showHint) {
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            AppNoticeBus.post(cardEditDragHint)
+        }
     }
     var addCardGroup by remember { mutableStateOf<HomeCardGroup?>(null) }
     var showAddCardDialog by remember { mutableStateOf(false) }
@@ -563,7 +569,8 @@ private fun HomePageContent(
     val windowLayoutProfile = LocalRawWindowLayoutProfile.current
     val isLargeScreenHome = windowLayoutProfile.widthClass.ordinal >= RawWindowWidthClass.Medium.ordinal
     val homeCardColumns = windowLayoutProfile.homeCardColumns
-    val homeCardRowMaxWidth = (windowLayoutProfile.homeCardContentMaxWidth - 32.dp)
+    // 以主内容区（CoverFlow 所在容器）宽度为基准，确保每日推荐、分组标题、卡片行与 CoverFlow 左右对齐
+    val homeCardRowMaxWidth = (windowLayoutProfile.libraryContentMaxWidth - 32.dp)
         .coerceAtLeast(1.dp)
     val visibleLibraryScenes = homeCardLayoutState.scenes(HomeCardGroup.LIBRARY)
     val gridLibraryScenes = remember(visibleLibraryScenes) {
@@ -681,6 +688,7 @@ private fun HomePageContent(
                 editMode = homeCardEditMode,
                 currentCoverKey = dailyRecommendData.songs.firstOrNull()?.coverUrl,
                 onRemove = { homeCardLayoutState.hide(NavScene.DAILY_RECOMMEND) },
+                onEnterEdit = { onHomeCardEditModeChange(true) },
                 onClick = { onNavigate(NavScene.DAILY_RECOMMEND) },
                 onPlay = {
                     if (dailyRecommendData.songs.isNotEmpty()) {
@@ -2096,7 +2104,8 @@ internal fun rememberHomeVirtualListProviderSpec(
     val windowLayoutProfile = LocalRawWindowLayoutProfile.current
     val isLargeScreenHome = windowLayoutProfile.widthClass.ordinal >= RawWindowWidthClass.Medium.ordinal
     val homeCardColumns = windowLayoutProfile.homeCardColumns
-    val homeCardRowMaxWidth = (windowLayoutProfile.homeCardContentMaxWidth - 32.dp)
+    // 以主内容区（CoverFlow 所在容器）宽度为基准，确保每日推荐、分组标题、卡片行与 CoverFlow 左右对齐
+    val homeCardRowMaxWidth = (windowLayoutProfile.libraryContentMaxWidth - 32.dp)
         .coerceAtLeast(1.dp)
     val libraryRows = remember(librarySlots, homeCardColumns) {
         librarySlots.chunked(homeCardColumns)
@@ -2113,6 +2122,12 @@ internal fun rememberHomeVirtualListProviderSpec(
     val latestVisibleLibraryScenes by rememberUpdatedState(visibleLibraryScenes)
     val latestVisibleToolScenes by rememberUpdatedState(visibleToolScenes)
     val latestCardCoversVisible by rememberUpdatedState(headerOptions.cardCoversVisible)
+    val latestHomeCardEditMode by rememberUpdatedState(homeCardEditMode)
+    val latestOnHomeCardEditModeChange by rememberUpdatedState(onHomeCardEditModeChange)
+    val latestDailyRecommendData by rememberUpdatedState(dailyRecommendData)
+    val latestHomeContentCounts by rememberUpdatedState(homeContentCounts)
+    val latestSongs by rememberUpdatedState(songs)
+    val latestPlayCounts by rememberUpdatedState(playCounts)
     val fontScale = LocalDensity.current.fontScale
     // HOME cards are square. v15 packed six library rows and two tool rows into two fixed 330dp
     // holders, so their children were forced to overlap/squeeze. Give every physical row its own
@@ -2134,12 +2149,14 @@ internal fun rememberHomeVirtualListProviderSpec(
     val mostPlayedHolderHeight = remember(fontScale) {
         homeMostPlayedHolderHeightDp(fontScale).dp
     }
+    val carouselHasReflection = headerOptions.carouselReflectionAlpha > 0.01f
     val heroHeight = remember(
         headerOptions.weatherVisible,
         headerOptions.searchBarVisible,
         headerOptions.carouselVisible,
         headerOptions.carouselLyricVisible,
         headerOptions.carouselStyle,
+        carouselHasReflection,
         isLargeScreenHome,
         fontScale,
     ) {
@@ -2158,6 +2175,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                 style = headerOptions.carouselStyle,
                 showLyrics = headerOptions.carouselLyricVisible,
                 fontScale = fontScale,
+                reflectionAlpha = if (carouselHasReflection) 1f else 0f,
             )
         }
     }
@@ -2188,17 +2206,13 @@ internal fun rememberHomeVirtualListProviderSpec(
         }
     }
     val mostPlayedById = remember(mostPlayed) { mostPlayed.associateBy { it.id } }
+    val latestMostPlayedById by rememberUpdatedState(mostPlayedById)
+    val latestMostPlayedIndex by rememberUpdatedState(mostPlayedIndex)
 
+    // 仅在行高或结构性布局变化时重建 VirtualListCustomProvider；
+    // 业务数据与编辑态全部通过 Snapshot State 读取，避免触发 ComposeView.setContent 整行重建打断长按手势。
     val provider = remember(
-        songs,
-        playCounts,
-        libraryRows,
-        toolRows,
-        homeContentCounts,
-        homeCardEditMode,
-        homeCardLayoutState.libraryOrder,
-        homeCardLayoutState.toolOrder,
-        homeCardLayoutState.hiddenScenes,
+        homeCardColumns,
         cardRowHeight,
         sectionHeaderHeight,
         mostPlayedContentHeight,
@@ -2206,8 +2220,6 @@ internal fun rememberHomeVirtualListProviderSpec(
         heroHeight,
         dailyRecommendHolderHeight,
         isLargeScreenHome,
-        mostPlayedById,
-        mostPlayedIndex,
         headerOptions.carouselVisible,
         headerOptions.carouselStyle,
         headerOptions.carouselLyricVisible,
@@ -2215,7 +2227,6 @@ internal fun rememberHomeVirtualListProviderSpec(
         headerOptions.searchBarVisible,
         showSettingsShortcut,
         isDailyRecommendVisible,
-        dailyRecommendData,
     ) {
         VirtualListCustomProvider(
             itemHeight = { song, _ ->
@@ -2305,6 +2316,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                     kind == HOME_HOLDER_DAILY_RECOMMEND -> {
                         val coroutineScope = rememberCoroutineScope()
                         val context = LocalContext.current
+                        val currentDailyData = latestDailyRecommendData
                         Box(
                             modifier = modifier
                                 .fillMaxSize()
@@ -2312,20 +2324,21 @@ internal fun rememberHomeVirtualListProviderSpec(
                             contentAlignment = if (isLargeScreenHome) Alignment.TopCenter else Alignment.Center,
                         ) {
                             DailyRecommendCard(
-                                dailyData = dailyRecommendData,
-                                editMode = homeCardEditMode,
-                                currentCoverKey = dailyRecommendData.songs.firstOrNull()?.coverUrl,
+                                dailyData = currentDailyData,
+                                editMode = latestHomeCardEditMode,
+                                currentCoverKey = currentDailyData.songs.firstOrNull()?.coverUrl,
                                 onRemove = { homeCardLayoutState.hide(NavScene.DAILY_RECOMMEND) },
+                                onEnterEdit = { latestOnHomeCardEditModeChange(true) },
                                 onClick = { onNavigate(NavScene.DAILY_RECOMMEND) },
                                 onPlay = {
-                                    if (dailyRecommendData.songs.isNotEmpty()) {
+                                    if (currentDailyData.songs.isNotEmpty()) {
                                         // 每日推荐非歌单，彻底清空当前播放歌单卡片信息
                                         PlayedPlaylistManager.recordNonPlaylistPlayed()
                                         coroutineScope.launch {
                                             OnlinePlaybackLauncher.play(
                                                 context = context,
-                                                item = dailyRecommendData.songs[0],
-                                                queue = dailyRecommendData.songs,
+                                                item = currentDailyData.songs[0],
+                                                queue = currentDailyData.songs,
                                                 index = 0
                                             )
                                         }
@@ -2354,11 +2367,11 @@ internal fun rememberHomeVirtualListProviderSpec(
                                     text = stringResource(R.string.home_library_section),
                                     statistics = stringResource(
                                         R.string.home_library_section_statistics,
-                                        visibleLibraryScenes.size,
-                                        songs.size,
+                                        latestVisibleLibraryScenes.size,
+                                        latestSongs.size,
                                     ),
-                                    editing = homeCardEditMode,
-                                    onDone = { onHomeCardEditModeChange(false) },
+                                    editing = latestHomeCardEditMode,
+                                    onDone = { latestOnHomeCardEditModeChange(false) },
                                 )
                             }
                         }
@@ -2375,12 +2388,12 @@ internal fun rememberHomeVirtualListProviderSpec(
                             HomeCardSlotRow(
                                 row = row,
                                 group = HomeCardGroup.LIBRARY,
-                                editMode = homeCardEditMode,
-                                contentCounts = homeContentCounts,
+                                editMode = latestHomeCardEditMode,
+                                contentCounts = latestHomeContentCounts,
                                 layoutState = homeCardLayoutState,
                                 visibleOrder = latestVisibleLibraryScenes,
                                 dragPreview = libraryCardDragPreview,
-                                onEnterEdit = { onHomeCardEditModeChange(true) },
+                                onEnterEdit = { latestOnHomeCardEditModeChange(true) },
                                 onAdd = { onAddHomeCard(HomeCardGroup.LIBRARY) },
                                 onNavigate = onNavigate,
                                 onNavigatePlaylist = onNavigatePlaylist,
@@ -2408,9 +2421,9 @@ internal fun rememberHomeVirtualListProviderSpec(
                     }
                     kind.startsWith("$HOME_HOLDER_MOST_ROW:") -> {
                         val id = kind.substringAfter(':').toLongOrNull()
-                        val mostSong = id?.let(mostPlayedById::get)
+                        val mostSong = id?.let(latestMostPlayedById::get)
                         if (mostSong != null) {
-                            val sourceIndex = mostPlayedIndex[mostSong.id] ?: 0
+                            val sourceIndex = latestMostPlayedIndex[mostSong.id] ?: 0
                             val isCurrentSong = latestCarouselCurrentSong?.let { current ->
                                 current.path == mostSong.path &&
                                     current.cueOffsetMs == mostSong.cueOffsetMs &&
@@ -2427,7 +2440,7 @@ internal fun rememberHomeVirtualListProviderSpec(
                                 ) {
                                     MostPlayedRow(
                                         song = mostSong,
-                                        playCount = playCounts[mostSong.id] ?: 0,
+                                        playCount = latestPlayCounts[mostSong.id] ?: 0,
                                         isCurrentSong = isCurrentSong,
                                         isPlaying = isCurrentSong && latestPlaying,
                                         onClick = { onSongClick(mostSong, sourceIndex) },
@@ -2453,9 +2466,9 @@ internal fun rememberHomeVirtualListProviderSpec(
                             ) {
                                 HomeSectionTitle(
                                     text = stringResource(R.string.home_tools_section),
-                                    statistics = stringResource(R.string.home_tools_section_statistics, visibleToolScenes.size),
-                                    editing = homeCardEditMode,
-                                    onDone = { onHomeCardEditModeChange(false) },
+                                    statistics = stringResource(R.string.home_tools_section_statistics, latestVisibleToolScenes.size),
+                                    editing = latestHomeCardEditMode,
+                                    onDone = { latestOnHomeCardEditModeChange(false) },
                                 )
                             }
                         }
@@ -2472,12 +2485,12 @@ internal fun rememberHomeVirtualListProviderSpec(
                             HomeCardSlotRow(
                                 row = row,
                                 group = HomeCardGroup.TOOLS,
-                                editMode = homeCardEditMode,
-                                contentCounts = homeContentCounts,
+                                editMode = latestHomeCardEditMode,
+                                contentCounts = latestHomeContentCounts,
                                 layoutState = homeCardLayoutState,
                                 visibleOrder = latestVisibleToolScenes,
                                 dragPreview = toolCardDragPreview,
-                                onEnterEdit = { onHomeCardEditModeChange(true) },
+                                onEnterEdit = { latestOnHomeCardEditModeChange(true) },
                                 onAdd = { onAddHomeCard(HomeCardGroup.TOOLS) },
                                 onNavigate = onNavigate,
                                 columns = homeCardColumns,
