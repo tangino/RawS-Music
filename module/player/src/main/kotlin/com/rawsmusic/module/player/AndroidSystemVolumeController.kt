@@ -31,6 +31,7 @@ internal class AndroidSystemVolumeController(
         private const val TAG = "AndroidSystemVolume"
         private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val PROP_DISABLE_BT_ABS_VOL = "persist.bluetooth.disableabsvol"
     }
 
     private val appContext = context.applicationContext
@@ -248,6 +249,41 @@ internal class AndroidSystemVolumeController(
                 onExternalVolumeChanged(linear)
             }
         }
+    }
+
+    fun getCurrentOutputRouteType(): DvcOutputRouteType = when (currentOutputDeviceType()) {
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> DvcOutputRouteType.BLUETOOTH
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> DvcOutputRouteType.WIRED
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE -> DvcOutputRouteType.USB
+        AudioDeviceInfo.TYPE_HDMI,
+        AudioDeviceInfo.TYPE_HDMI_ARC,
+        AudioDeviceInfo.TYPE_HDMI_EARC -> DvcOutputRouteType.HDMI
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> DvcOutputRouteType.SPEAKER
+        else -> DvcOutputRouteType.OTHER
+    }
+
+    fun detectBluetoothAbsoluteVolumeState(): BluetoothAbsoluteVolumeState {
+        if (getCurrentOutputRouteType() != DvcOutputRouteType.BLUETOOTH) {
+            return BluetoothAbsoluteVolumeState.NOT_BLUETOOTH
+        }
+        val raw = readSystemProperty(PROP_DISABLE_BT_ABS_VOL)?.trim()?.lowercase()
+        return when (raw) {
+            "true", "1" -> BluetoothAbsoluteVolumeState.DISABLED
+            "false", "0" -> BluetoothAbsoluteVolumeState.ENABLED
+            else -> BluetoothAbsoluteVolumeState.UNKNOWN
+        }
+    }
+
+    private fun readSystemProperty(key: String): String? {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val method = clazz.getMethod("get", String::class.java, String::class.java)
+            method.invoke(null, key, "") as? String
+        }.getOrNull()
     }
 
     private fun currentOutputDeviceType(): Int {

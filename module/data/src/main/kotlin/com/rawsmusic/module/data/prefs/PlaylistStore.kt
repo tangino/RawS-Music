@@ -1456,7 +1456,9 @@ class PlaylistStore private constructor(private val context: Context) {
                             matchedLocal = probeDownloadedFile(onlineAudioFile, downloadedFilesSnapshot)
                         }
                         val result = matchedLocal?.let(::inheritMetadataAndCoverIfNeeded) ?: onlineAudioFile
-                        onlineToLocalMatchCache.put(cacheKey, result)
+                        if (hasLocalLibrary || !result.path.startsWith("online://")) {
+                            onlineToLocalMatchCache.put(cacheKey, result)
+                        }
                         result
                     }
                 } else {
@@ -1473,7 +1475,9 @@ class PlaylistStore private constructor(private val context: Context) {
                         matchedLocal = probeDownloadedFile(onlineAudioFile, downloadedFilesSnapshot)
                     }
                     val result = matchedLocal?.let(::inheritMetadataAndCoverIfNeeded) ?: onlineAudioFile
-                    onlineToLocalMatchCache.put(cacheKey, result)
+                    if (hasLocalLibrary || !result.path.startsWith("online://")) {
+                        onlineToLocalMatchCache.put(cacheKey, result)
+                    }
                     result
                 }
             } else {
@@ -1587,7 +1591,7 @@ class PlaylistStore private constructor(private val context: Context) {
                             }
                             artworkFallbackDelegate?.requestArtworkResolution(stored.title, stored.artist, resolveKey)
                         }
-                        if (virtualAudio.path.startsWith("online://")) {
+                        if (hasLocalLibrary && virtualAudio.path.startsWith("online://")) {
                             onlineToLocalMatchCache.put(cacheKey, virtualAudio)
                         }
                         virtualAudio

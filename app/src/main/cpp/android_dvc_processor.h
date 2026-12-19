@@ -15,6 +15,6 @@ private:
     std::atomic<bool> pendingEnabled_{false};
     std::atomic<float> pendingTargetGain_{1.0f};
     std::atomic<float> pendingNoDvcGain_{1.0f};
-    float currentGain_ = 1.0f;
+    std::atomic<float> currentGain_{1.0f};
     int sampleRate_ = 44100;
 };

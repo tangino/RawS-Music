@@ -41,7 +41,10 @@ data class RawWindowLayoutProfile(
     val libraryContentMaxWidth: Dp = 360.dp,
 ) {
     val bottomChromeLayoutClass: BottomChromeLayoutClass
-        get() = if (widthClass == RawWindowWidthClass.Compact) {
+        get() = if (
+            widthClass == RawWindowWidthClass.Compact ||
+            heightClass == RawWindowHeightClass.Compact
+        ) {
             BottomChromeLayoutClass.Compact
         } else {
             BottomChromeLayoutClass.Regular

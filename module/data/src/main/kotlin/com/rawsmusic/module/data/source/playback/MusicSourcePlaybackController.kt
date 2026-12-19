@@ -648,6 +648,44 @@ object MusicSourcePlaybackController {
 
         val origPlatform = resolvePlatformDisplayName(item.sourceId)
 
+        // 0. 混合歌单防误拉取：sourceId == "local" 且物理文件存在时，直接本地起播，绝不进入网络缓存/寻源
+        if (item.sourceId.equals("local", ignoreCase = true) && item.remoteId.isNotBlank()) {
+            val localFile = java.io.File(item.remoteId)
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                AppLogger.i(
+                    TAG,
+                    "${OnlinePlaybackDiagnostics.PREFIX} LOCAL_FILE_DIRECT_HIT title=${item.title} file=${localFile.name}"
+                )
+                val localResolved = RawResolvedAudioSource(
+                    url = localFile.absolutePath,
+                    quality = loadPreferredQuality(),
+                    headers = emptyMap(),
+                    platform = "本地文件",
+                    sourceName = "本地文件",
+                )
+                mutableSnapshot.value = MusicSourcePlaybackSnapshot(
+                    queue = queue,
+                    currentIndex = index,
+                    currentItem = item,
+                    status = MusicSourcePlaybackStatus.Preparing,
+                    requestedQuality = localResolved.quality,
+                    resolvedQuality = localResolved.quality,
+                    originalPlatform = "本地文件",
+                    resolvedPlatform = "本地文件",
+                    sourceTag = "本地文件",
+                    durationMs = item.durationMs,
+                )
+                prepareResolved(
+                    generation = generation,
+                    item = item,
+                    source = localResolved,
+                    startPositionMs = startPositionMs.coerceAtLeast(0L),
+                    autoPlay = autoPlay,
+                )
+                return
+            }
+        }
+
         // 1. 宽容多级检索预加载映射（精确 stableIdentity -> remoteId 后缀 -> title+artist 元数据）
         val preloadedSource = findAndConsumePreloadedSource(item)
         if (preloadedSource != null) {
@@ -907,6 +945,13 @@ object MusicSourcePlaybackController {
 
         if (nextIndex !in queue.indices || nextIndex == state.currentIndex) return
         val nextItem = queue[nextIndex]
+        if (nextItem.sourceId.equals("local", ignoreCase = true) && nextItem.remoteId.isNotBlank()) {
+            val localFile = java.io.File(nextItem.remoteId)
+            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                AppLogger.d(TAG, "下一首【${nextItem.title}】为本地文件，跳过网络预热")
+                return
+            }
+        }
         AppLogger.i(
             TAG,
             "${OnlinePlaybackDiagnostics.PREFIX} SCHEDULE_PRELOAD started. currentIndex=${state.currentIndex} " +

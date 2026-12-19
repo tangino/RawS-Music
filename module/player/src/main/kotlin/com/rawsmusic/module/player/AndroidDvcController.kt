@@ -3,6 +3,33 @@ package com.rawsmusic.module.player
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.module.data.prefs.AppPreferences
 
+enum class DvcOutputRouteType {
+    SPEAKER,
+    WIRED,
+    BLUETOOTH,
+    USB,
+    HDMI,
+    OTHER,
+}
+
+enum class BluetoothAbsoluteVolumeState {
+    NOT_BLUETOOTH,
+    DISABLED,
+    ENABLED,
+    UNKNOWN,
+}
+
+data class AndroidDvcStatus(
+    val requested: Boolean,
+    val active: Boolean,
+    val usbExclusive: Boolean,
+    val outputRouteType: DvcOutputRouteType,
+    val bluetoothAbsoluteVolumeState: BluetoothAbsoluteVolumeState,
+    val disableOnBluetoothAbsoluteVolume: Boolean,
+    val blockedByBluetoothAbsoluteVolume: Boolean,
+    val noDvcHeadroomDb: Float,
+)
+
 internal class AndroidDvcController(
     private val callbacks: Callbacks,
 ) {
@@ -13,17 +40,51 @@ internal class AndroidDvcController(
         val systemVolumeDbAt: (Int) -> Float?,
         val setSystemVolumeStepSilently: (Int, String) -> Unit,
         val setNativeDvc: (enabled: Boolean, gain: Float, noDvcHeadroomDb: Float) -> Unit,
+        val outputRouteType: () -> DvcOutputRouteType = { DvcOutputRouteType.SPEAKER },
+        val bluetoothAbsoluteVolumeState: () -> BluetoothAbsoluteVolumeState = {
+            BluetoothAbsoluteVolumeState.NOT_BLUETOOTH
+        },
     )
 
     private var routeActive = false
-    private var lastBaseNativeGain = 1f
 
     fun isRequested(): Boolean = AppPreferences.Player.androidDvcEnabled
 
-    fun isActive(usbExclusive: Boolean): Boolean = isRequested() && !usbExclusive
+    fun isDisableOnBluetoothAbsoluteVolume(): Boolean =
+        AppPreferences.Player.androidDvcDisableOnBluetoothAbsoluteVolume
 
-    fun logicalVolume(): Float =
-        AppPreferences.Player.androidDvcVolume.coerceIn(0f, 1f)
+    fun isBlockedByBluetoothAbsoluteVolume(): Boolean {
+        if (!isDisableOnBluetoothAbsoluteVolume()) return false
+        val route = callbacks.outputRouteType()
+        if (route != DvcOutputRouteType.BLUETOOTH) return false
+        val btState = callbacks.bluetoothAbsoluteVolumeState()
+        return btState == BluetoothAbsoluteVolumeState.ENABLED ||
+            btState == BluetoothAbsoluteVolumeState.UNKNOWN
+    }
+
+    fun isActive(usbExclusive: Boolean): Boolean =
+        isRequested() && !usbExclusive && !isBlockedByBluetoothAbsoluteVolume()
+
+    fun status(usbExclusive: Boolean): AndroidDvcStatus {
+        val route = callbacks.outputRouteType()
+        val btState = callbacks.bluetoothAbsoluteVolumeState()
+        val disableOnBtAbsVol = isDisableOnBluetoothAbsoluteVolume()
+        val blockedByBtAbsVol = isBlockedByBluetoothAbsoluteVolume()
+        val requested = isRequested()
+        val active = requested && !usbExclusive && !blockedByBtAbsVol
+        return AndroidDvcStatus(
+            requested = requested,
+            active = active,
+            usbExclusive = usbExclusive,
+            outputRouteType = route,
+            bluetoothAbsoluteVolumeState = btState,
+            disableOnBluetoothAbsoluteVolume = disableOnBtAbsVol,
+            blockedByBluetoothAbsoluteVolume = blockedByBtAbsVol,
+            noDvcHeadroomDb = AppPreferences.Player.androidNoDvcHeadroomDb.coerceIn(-24f, 0f),
+        )
+    }
+
+    fun logicalVolume(): Float = callbacks.systemVolume().coerceIn(0f, 1f)
 
     fun setEnabled(enabled: Boolean, usbExclusive: Boolean, reason: String) {
         if (enabled == isRequested()) {
@@ -31,135 +92,101 @@ internal class AndroidDvcController(
             return
         }
 
-        if (enabled) {
-            val systemStep = callbacks.systemVolumeStep()
-            val seed = callbacks.systemVolumeDbAt(systemStep)
-                ?.takeIf(Float::isFinite)
-                ?.let(AndroidDvcVolumeCurve::dbToLinear)
-                ?: callbacks.systemVolume().coerceIn(0f, 1f)
-            AppPreferences.Player.androidDvcVolume = seed
-            AppPreferences.Player.volume = seed
-        }
         AppPreferences.Player.androidDvcEnabled = enabled
+        applyRoute(usbExclusive, reason)
+    }
+
+    fun setDisableOnBluetoothAbsoluteVolume(
+        disable: Boolean,
+        usbExclusive: Boolean,
+        reason: String,
+    ) {
+        AppPreferences.Player.androidDvcDisableOnBluetoothAbsoluteVolume = disable
         applyRoute(usbExclusive, reason)
     }
 
     fun applyRoute(usbExclusive: Boolean, reason: String) {
         val active = isActive(usbExclusive)
+        val blockedByBtAbsVol = isBlockedByBluetoothAbsoluteVolume()
 
         if (active) {
-            if (!routeActive) {
-                // Route acquisition is observational, not a user volume command. Another player,
-                // Bluetooth absolute volume, or a process restart may have changed STREAM_MUSIC
-                // while our cached logical DVC value was stale. Adopt the routed system value
-                // without writing a coarse system step back to Android.
-                syncFromSystemVolume("route_acquire:$reason")
-            } else {
-                val logical = logicalVolume()
-                applyActiveVolume(logical, reason)
-                AppPreferences.Player.volume = logical
-            }
+            // 对齐 Poweramp：DVC 生效时，播放器输出固定保持满刻度（1.0f），
+            // 不再叠加「无 DVC 前置放大器衰减」，也不在软件里做混合残差衰减。
+            syncFromSystemVolume("route_active:$reason")
         } else {
-            applyNative(false, 1f)
+            applyNative(enabled = false)
         }
         routeActive = active
-        if (!active) {
-            AppLogger.i(
-                TAG,
-                "DVC_ROUTE active=false requested=${isRequested()} usb=$usbExclusive reason=$reason"
-            )
-        }
+        AppLogger.i(
+            TAG,
+            "DVC_ROUTE active=$active requested=${isRequested()} usb=$usbExclusive " +
+                "blockedByBtAbsVol=$blockedByBtAbsVol route=${callbacks.outputRouteType()} " +
+                "btAbsVol=${callbacks.bluetoothAbsoluteVolumeState()} reason=$reason"
+        )
     }
 
     fun setLogicalVolume(linear: Float, reason: String) {
         val volume = linear.coerceIn(0f, 1f)
         AppPreferences.Player.androidDvcVolume = volume
         AppPreferences.Player.volume = volume
-        applyActiveVolume(volume, reason)
+        // DVC 模式下保持程序输出满刻度，仅记录镜像值，音量由系统 STREAM_MUSIC 接管。
+        applyNative(enabled = true)
+        AppLogger.i(TAG, "DVC_VOLUME_UNITY mirror=$volume reason=$reason")
     }
 
     fun syncFromSystemVolume(reason: String) {
-        val systemStep = callbacks.systemVolumeStep()
-        val logical = callbacks.systemVolumeDbAt(systemStep)
-            ?.takeIf(Float::isFinite)
-            ?.let(AndroidDvcVolumeCurve::dbToLinear)
-            ?: callbacks.systemVolume().coerceIn(0f, 1f)
-        AppPreferences.Player.androidDvcVolume = logical
-        AppPreferences.Player.volume = logical
-        lastBaseNativeGain = 1f
-        applyNative(true, 1f)
-        val headroomDb = AppPreferences.Player.androidNoDvcHeadroomDb.coerceIn(-24f, 0f)
+        val systemVolume = callbacks.systemVolume().coerceIn(0f, 1f)
+        AppPreferences.Player.androidDvcVolume = systemVolume
+        AppPreferences.Player.volume = systemVolume
+        applyNative(enabled = true)
         AppLogger.i(
             TAG,
-            "DVC_SYSTEM_SYNC systemStep=$systemStep logical=$logical baseGain=1.0 headroomDb=$headroomDb reason=$reason"
+            "DVC_SYSTEM_SYNC systemVolume=$systemVolume nativeGain=1.0 headroomApplied=false reason=$reason"
         )
     }
 
     fun prepareForPlaybackTakeover(usbExclusive: Boolean, reason: String) {
-        if (!isActive(usbExclusive)) return
+        val active = isActive(usbExclusive)
+        if (!active) {
+            applyNative(enabled = false)
+            routeActive = false
+            return
+        }
         syncFromSystemVolume("playback_takeover:$reason")
         routeActive = true
     }
 
     fun adjust(direction: Int, reason: String) {
         if (direction == 0) return
-        val step = AndroidDvcVolumeCurve.linearToStep(logicalVolume())
-        val target = AndroidDvcVolumeCurve.stepToLinear(step + if (direction > 0) 1 else -1)
-        setLogicalVolume(target, reason)
+        AppLogger.i(TAG, "DVC_ADJUST_IGNORED_UNITY direction=$direction reason=$reason")
     }
 
     fun currentStep(): Int = AndroidDvcVolumeCurve.linearToStep(logicalVolume())
 
     fun release(reason: String) {
-        applyNative(false, 1f)
+        applyNative(enabled = false)
         routeActive = false
         AppLogger.i(TAG, "DVC_RELEASE logical=${logicalVolume()} reason=$reason")
     }
 
-    private fun applyActiveVolume(linear: Float, reason: String) {
-        val maxStep = callbacks.systemVolumeMaxStep()
-        val plan = AndroidDvcVolumeCurve.plan(
-            linear = linear,
-            systemMaxStep = maxStep,
-            systemDbAt = callbacks.systemVolumeDbAt,
-        )
-        lastBaseNativeGain = plan.nativeGain
-        applyNative(true, plan.nativeGain)
-        if (callbacks.systemVolumeStep() != plan.systemStep) {
-            callbacks.setSystemVolumeStepSilently(plan.systemStep, "dvc_coarse:$reason")
-        }
-        AppLogger.i(
-            TAG,
-            "DVC_VOLUME linear=$linear targetDb=${plan.targetDb} systemStep=${plan.systemStep}/$maxStep " +
-                "systemDb=${plan.systemDb} nativeGain=${plan.nativeGain} reason=$reason"
-        )
-    }
-
     fun refreshHeadroom(usbExclusive: Boolean, reason: String) {
         val active = isActive(usbExclusive)
-        if (active) {
-            // 仅刷新纯数字入口余量，绝不反向改写系统音量步进，避免蓝牙绝对音量震荡
-            applyNative(true, lastBaseNativeGain)
-        } else {
-            applyNative(false, 1f)
-        }
+        applyNative(enabled = active)
         AppLogger.i(
             TAG,
-            "DVC_HEADROOM_REFRESH active=$active headroomDb=${AppPreferences.Player.androidNoDvcHeadroomDb} reason=$reason"
+            "DVC_HEADROOM_REFRESH active=$active headroomDb=${AppPreferences.Player.androidNoDvcHeadroomDb} " +
+                "headroomApplied=${!active} reason=$reason"
         )
     }
 
-    private fun applyNative(enabled: Boolean, baseGain: Float) {
+    private fun applyNative(enabled: Boolean) {
         val headroomDb = AppPreferences.Player.androidNoDvcHeadroomDb.coerceIn(-24f, 0f)
-        val clampedBaseGain = baseGain.coerceIn(0f, 1f)
-        val effectiveGain = if (enabled) {
-            (clampedBaseGain * AndroidDvcVolumeCurve.dbToGain(headroomDb)).coerceIn(0f, 1f)
-        } else {
-            clampedBaseGain
-        }
+        // 对齐 Poweramp：
+        // - DVC 生效时：程序输出锁定满刻度 1.0f，不应用无 DVC 前置放大器衰减；
+        // - DVC 关闭或自动禁用时：由 C++ AndroidDvcProcessor 应用 noDvcHeadroomDb。
         callbacks.setNativeDvc(
             enabled,
-            effectiveGain,
+            1.0f,
             headroomDb,
         )
     }

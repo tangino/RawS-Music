@@ -45,12 +45,13 @@ internal class PlayerMediaVolumeCoordinator(
                         getSystemMusicVolumeLinear(),
                         "ui_button_system_local delta=$deltaStep",
                     )
-                } else if (dvcIsActive(false)) {
-                    dvcAdjust(deltaStep, "ui_button_dvc")
                 } else {
                     val direction = if (deltaStep > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
                     systemVolumeController().adjustMusicVolume(direction, AudioManager.FLAG_SHOW_UI)
-                    applyVolumeRoute("ui_button_system delta=$deltaStep")
+                    applyVolumeRoute(
+                        if (dvcIsActive(false)) "ui_button_dvc_system delta=$deltaStep"
+                        else "ui_button_system delta=$deltaStep"
+                    )
                 }
             }
         }
@@ -81,11 +82,12 @@ internal class PlayerMediaVolumeCoordinator(
                         getSystemMusicVolumeLinear(),
                         "media_session_set_system_local:$reason",
                     )
-                } else if (dvcIsActive(false)) {
-                    dvcSetLogicalVolume(volume, "media_session_set_dvc:$reason")
                 } else {
                     setSystemMusicVolumeLinear(volume)
-                    applyVolumeRoute("media_session_set_system:$reason")
+                    applyVolumeRoute(
+                        if (dvcIsActive(false)) "media_session_set_dvc_system:$reason"
+                        else "media_session_set_system:$reason"
+                    )
                 }
             }
         }
@@ -111,12 +113,13 @@ internal class PlayerMediaVolumeCoordinator(
                         getSystemMusicVolumeLinear(),
                         "$reason system_local direction=$direction",
                     )
-                } else if (dvcIsActive(false)) {
-                    dvcAdjust(direction, "media_session_adjust_dvc:$reason")
                 } else {
                     val adjust = if (direction > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
                     systemVolumeController().adjustMusicVolume(adjust, AudioManager.FLAG_SHOW_UI)
-                    applyVolumeRoute("$reason system direction=$direction")
+                    applyVolumeRoute(
+                        if (dvcIsActive(false)) "$reason dvc_system direction=$direction"
+                        else "$reason system direction=$direction"
+                    )
                 }
             }
         }

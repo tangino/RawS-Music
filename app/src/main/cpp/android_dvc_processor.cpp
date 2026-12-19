@@ -33,8 +33,11 @@ void AndroidDvcProcessor::setNoDvcHeadroomDb(float gainDb) {
 }
 
 bool AndroidDvcProcessor::isEnabled() const {
-    return pendingEnabled_.load(std::memory_order_acquire) ||
-        pendingNoDvcGain_.load(std::memory_order_acquire) < 0.99999f;
+    const bool enabled = pendingEnabled_.load(std::memory_order_acquire);
+    const float target = enabled
+        ? pendingTargetGain_.load(std::memory_order_acquire)
+        : pendingNoDvcGain_.load(std::memory_order_acquire);
+    return target < 0.99999f || currentGain_.load(std::memory_order_relaxed) < 0.99999f;
 }
 
 void AndroidDvcProcessor::process(float* samples, int sampleCount) {
@@ -49,14 +52,16 @@ void AndroidDvcProcessor::process(float* samples, int sampleCount) {
         static_cast<int>(sampleRate_ * kRampMilliseconds / 1000.0f)
     );
     const float maxStep = 1.0f / static_cast<float>(rampSamples);
+    float gain = currentGain_.load(std::memory_order_relaxed);
 
     for (int i = 0; i < sampleCount; ++i) {
-        const float delta = target - currentGain_;
+        const float delta = target - gain;
         if (std::fabs(delta) <= maxStep) {
-            currentGain_ = target;
+            gain = target;
         } else {
-            currentGain_ += std::copysign(maxStep, delta);
+            gain += std::copysign(maxStep, delta);
         }
-        samples[i] *= currentGain_;
+        samples[i] *= gain;
     }
+    currentGain_.store(gain, std::memory_order_relaxed);
 }

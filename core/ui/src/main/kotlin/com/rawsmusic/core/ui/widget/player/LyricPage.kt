@@ -3941,6 +3941,7 @@ private fun LyricSpectrumSettingsDialog(
                         }
                     }
                 }
+            }
 
             // 通用：转盘封面透明度滑块（实时预览生效）
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4051,7 +4052,6 @@ private fun LyricSpectrumSettingsDialog(
                     selectedIndex = fpsOptions.indexOf(targetFps).coerceAtLeast(0),
                     onSelect = { idx -> onTargetFpsChange(fpsOptions.getOrElse(idx) { 0 }) },
                 )
-            }
             }
             }
 

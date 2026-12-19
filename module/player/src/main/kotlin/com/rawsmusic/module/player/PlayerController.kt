@@ -5750,6 +5750,21 @@ class PlayerController private constructor(context: Context) {
         syncSystemVolumeObserverForRoute("dvc_settings_changed")
     }
 
+    fun setAndroidDvcDisableOnBluetoothAbsoluteVolume(disable: Boolean) {
+        androidDvcController.setDisableOnBluetoothAbsoluteVolume(
+            disable = disable,
+            usbExclusive = _usbExclusiveActive.value,
+            reason = "dvc_bt_abs_vol_policy_changed",
+        )
+        applyComposedVolume()
+        syncUsbRemoteVolumeRoute("dvc_bt_abs_vol_policy_changed", force = true)
+        syncSystemVolumeObserverForRoute("dvc_bt_abs_vol_policy_changed")
+    }
+
+    fun getAndroidDvcStatus(): AndroidDvcStatus {
+        return androidDvcController.status(usbExclusive = _usbExclusiveActive.value)
+    }
+
     fun setAndroidNoDvcHeadroomDb(gainDb: Float) {
         AppPreferences.Player.androidNoDvcHeadroomDb = gainDb.coerceIn(-24f, 0f)
         androidDvcController.refreshHeadroom(

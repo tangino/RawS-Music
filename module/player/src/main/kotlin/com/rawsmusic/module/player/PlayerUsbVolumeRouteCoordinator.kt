@@ -68,6 +68,10 @@ internal class PlayerUsbVolumeRouteCoordinator(
                     )
                 },
                 setNativeDvc = callbacks.setNativeDvc,
+                outputRouteType = { systemVolumeController().getCurrentOutputRouteType() },
+                bluetoothAbsoluteVolumeState = {
+                    systemVolumeController().detectBluetoothAbsoluteVolumeState()
+                },
             )
         )
     }
@@ -339,12 +343,13 @@ internal class PlayerUsbVolumeRouteCoordinator(
                         getSystemMusicVolumeLinear(),
                         "setUserVolume_local_stream",
                     )
-                } else if (androidDvcController.isActive(usbExclusive = false)) {
-                    androidDvcController.setLogicalVolume(v, "setUserVolume")
                 } else {
                     setSystemMusicVolumeLinear(v)
                     val actual = getSystemMusicVolumeLinear()
                     AppPreferences.Player.volume = actual
+                    if (androidDvcController.isActive(usbExclusive = false)) {
+                        androidDvcController.syncFromSystemVolume("setUserVolume_dvc_system")
+                    }
                     if (actual > 0.0001f) callbacks.setExplicitSoftwareMute(false)
                 }
             }

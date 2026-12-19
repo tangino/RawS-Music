@@ -216,16 +216,21 @@ object AppPreferences {
             get() = kv.decodeFloat("player_volume", 1.0f)
             set(value) { kv.encode("player_volume", value.coerceIn(0f, 1f)) }
 
-        /** 普通 Android 输出使用播放器前置 PCM 增益接管用户音量。USB 独占不受影响。 */
+        /** 普通 Android 输出启用 DVC 时，播放器输出保持满刻度并由系统音量控制。USB 独占不受影响。 */
         var androidDvcEnabled: Boolean
             get() = kv.decodeBool("player_android_dvc_enabled", false)
             set(value) { kv.encode("player_android_dvc_enabled", value) }
+
+        /** 检测到蓝牙绝对音量或无法可靠检测时，自动禁用蓝牙 DVC。 */
+        var androidDvcDisableOnBluetoothAbsoluteVolume: Boolean
+            get() = kv.decodeBool("player_android_dvc_disable_bt_abs_vol", true)
+            set(value) { kv.encode("player_android_dvc_disable_bt_abs_vol", value) }
 
         var androidDvcVolume: Float
             get() = kv.decodeFloat("player_android_dvc_volume", volume).coerceIn(0f, 1f)
             set(value) { kv.encode("player_android_dvc_volume", value.coerceIn(0f, 1f)) }
 
-        /** 普通 Android 输出在 DSP 链入口预留的数字峰值余量（DVC 开启与关闭均生效）。 */
+        /** 无 DVC（用户关闭或自动回退）时在 DSP 链入口预留的数字峰值余量。 */
         var androidNoDvcHeadroomDb: Float
             get() = kv.decodeFloat("player_android_no_dvc_headroom_db", -10f).coerceIn(-24f, 0f)
             set(value) { kv.encode("player_android_no_dvc_headroom_db", value.coerceIn(-24f, 0f)) }
