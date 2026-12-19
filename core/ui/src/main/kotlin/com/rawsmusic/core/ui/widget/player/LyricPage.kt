@@ -3794,10 +3794,9 @@ private fun LyricSpectrumSettingsDialog(
                         onCheckedChange = onAudioMotionShowProgressBarChange,
                     )
                 }
-            }
 
-            // 通用：全屏频谱独立纯色背景开关与颜色选择器
-            Row(
+                // 通用（仅频谱参数 Tab）：全屏频谱独立纯色背景开关与颜色选择器
+                Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onAudioMotionSolidBgEnabledChange(!audioMotionSolidBgEnabled) }
@@ -4052,6 +4051,7 @@ private fun LyricSpectrumSettingsDialog(
                     selectedIndex = fpsOptions.indexOf(targetFps).coerceAtLeast(0),
                     onSelect = { idx -> onTargetFpsChange(fpsOptions.getOrElse(idx) { 0 }) },
                 )
+            }
             }
             }
 
@@ -4630,43 +4630,76 @@ private fun LyricVinylDiscOverlay(
 ) {
     val density = LocalDensity.current
     val safeDurationMs = totalDurationMs.coerceAtLeast(1_000L)
-    // 以每圈约 22 秒为基准取最近整数圈数，使 t = totalDurationMs 时恰好转完整数圈回到 0°
-    val totalRotations = remember(safeDurationMs) {
-        kotlin.math.round(safeDurationMs.toDouble() / 22_000.0).toInt().coerceAtLeast(1)
+    // 恒定角速度（约每 22 秒一圈），在 graphicsLayer 绘制阶段直接读取，避免每帧 Compose 重组和异步 positionMs 回拉导致的卡顿/倒转
+    val angularSpeedDegPerSec = 360f / 22f
+    val rawAngleDegState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val isResettingToZero = remember { mutableStateOf(false) }
+    val lastObservedPosMs = remember { androidx.compose.runtime.mutableLongStateOf(positionMs) }
+    val lastObservedCover = remember { mutableStateOf(coverPath) }
+    val resetTrigger = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+
+    LaunchedEffect(coverPath, positionMs, isPlaying, safeDurationMs) {
+        val prevPos = lastObservedPosMs.longValue
+        val prevCover = lastObservedCover.value
+        val trackChanged = prevCover != coverPath
+        val trackEndedToStart = prevPos >= (safeDurationMs - 2_000L).coerceAtLeast(500L) &&
+            positionMs < 1_500L
+        val pausedAtEnd = !isPlaying && positionMs >= (safeDurationMs - 500L).coerceAtLeast(0L)
+        if ((trackChanged || trackEndedToStart || pausedAtEnd) &&
+            kotlin.math.abs(rawAngleDegState.floatValue % 360f) > 0.5f
+        ) {
+            resetTrigger.intValue += 1
+        }
+        lastObservedPosMs.longValue = positionMs
+        lastObservedCover.value = coverPath
     }
 
-    // 高帧率时间插值器：在外部 positionMs 回调之间按实际帧间隔平滑推进，暂停或拖动进度条时立即同步
-    var anchorPositionMs by remember(safeDurationMs) { mutableStateOf(positionMs.coerceIn(0L, safeDurationMs)) }
-    var anchorNanoTime by remember(safeDurationMs) { mutableStateOf(System.nanoTime()) }
-    var livePositionMs by remember(safeDurationMs) { mutableStateOf(positionMs.coerceIn(0L, safeDurationMs)) }
-
-    LaunchedEffect(positionMs, isPlaying, safeDurationMs) {
-        val clamped = positionMs.coerceIn(0L, safeDurationMs)
-        anchorPositionMs = clamped
-        anchorNanoTime = System.nanoTime()
-        livePositionMs = clamped
+    LaunchedEffect(resetTrigger.intValue) {
+        if (resetTrigger.intValue == 0) return@LaunchedEffect
+        val start = ((rawAngleDegState.floatValue % 360f) + 360f) % 360f
+        if (start <= 0.5f || start >= 359.5f) {
+            rawAngleDegState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        val target = if (start > 180f) 360f else 0f
+        isResettingToZero.value = true
+        try {
+            androidx.compose.animation.core.animate(
+                initialValue = start,
+                targetValue = target,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 480,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+            ) { value, _ ->
+                rawAngleDegState.floatValue = value % 360f
+            }
+            rawAngleDegState.floatValue = 0f
+        } finally {
+            isResettingToZero.value = false
+        }
     }
 
-    LaunchedEffect(isPlaying, safeDurationMs) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying, isResettingToZero.value) {
+        if (!isPlaying || isResettingToZero.value) return@LaunchedEffect
+        var lastFrameNanos = 0L
         while (true) {
             androidx.compose.runtime.withFrameNanos { now ->
-                val elapsedMs = ((now - anchorNanoTime) / 1_000_000L).coerceAtLeast(0L)
-                livePositionMs = (anchorPositionMs + elapsedMs).coerceIn(0L, safeDurationMs)
+                if (lastFrameNanos != 0L) {
+                    val dtSec = ((now - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.08).toFloat()
+                    rawAngleDegState.floatValue = (rawAngleDegState.floatValue + dtSec * angularSpeedDegPerSec) % 360f
+                }
+                lastFrameNanos = now
             }
         }
     }
 
-    val rawDegrees = remember(livePositionMs, safeDurationMs, totalRotations) {
-        val fraction = (livePositionMs.toDouble() / safeDurationMs.toDouble()).coerceIn(0.0, 1.0)
-        ((fraction * totalRotations * 360.0) % 360.0).toFloat()
-    }
-    // 展开/收起过渡时沿最短角路径平滑回正到 0°（例如 350° 回正走 +10° 而非倒转 350°）
-    val displayRotationDeg = remember(rawDegrees, vinylProgress) {
+    val currentRotationDeg = {
+        val raw = rawAngleDegState.floatValue
         if (vinylProgress >= 0.999f) {
-            rawDegrees
+            raw
         } else {
-            val shortestFromZero = if (rawDegrees > 180f) rawDegrees - 360f else rawDegrees
+            val shortestFromZero = if (raw > 180f) raw - 360f else raw
             shortestFromZero * vinylProgress
         }
     }
@@ -4745,7 +4778,7 @@ private fun LyricVinylDiscOverlay(
                     .graphicsLayer {
                         translationX = currentCenterX - currentDiscDiameterPx * 0.5f
                         translationY = currentCenterY - currentDiscDiameterPx * 0.5f
-                        rotationZ = displayRotationDeg
+                        rotationZ = currentRotationDeg()
                         alpha = discReveal * resolvedCoverAlpha
                         shadowElevation = 24f * discReveal * resolvedCoverAlpha
                         shape = androidx.compose.foundation.shape.CircleShape
@@ -4774,7 +4807,7 @@ private fun LyricVinylDiscOverlay(
                 .graphicsLayer {
                     translationX = currentCenterX - currentCoverSizePx * 0.5f
                     translationY = currentCenterY - currentCoverSizePx * 0.5f
-                    rotationZ = displayRotationDeg
+                    rotationZ = currentRotationDeg()
                     alpha = animatedCoverAlpha
                 }
                 .clip(RoundedCornerShape(currentCornerDp))
