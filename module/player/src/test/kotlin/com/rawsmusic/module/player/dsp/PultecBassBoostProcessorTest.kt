@@ -13,7 +13,7 @@ class PultecBassBoostProcessorTest {
 
     @After
     fun tearDown() {
-        PultecBassBoostProcessor.updateParams(enabled = false, gainDB = 0f, frequency = 125f)
+        PultecBassBoostProcessor.updateParams(enabled = false, gainDB = 0f, frequency = 169f)
         PultecBassBoostProcessor.resetState()
     }
 
@@ -44,23 +44,25 @@ class PultecBassBoostProcessorTest {
     }
 
     @Test
-    fun `positive boost lifts sub-bass and carves 200Hz mud region like Poweramp`() {
-        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = 12f, frequency = 125f)
+    fun `positive boost lifts sub-bass and carves 250Hz mud region like Poweramp`() {
+        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = 12f, frequency = 169f)
 
         val g40 = measureGainDb(40.0)
         val g80 = measureGainDb(80.0)
-        val g200 = measureGainDb(200.0)
+        val g125 = measureGainDb(125.0)
+        val g250 = measureGainDb(250.0)
         val g2000 = measureGainDb(2000.0)
 
-        assertTrue("40Hz 应满额提升，实际=$g40", g40 in 11.4..12.8)
-        assertTrue("80Hz 应保持高冲击力，实际=$g80", g80 in 9.5..11.5)
-        assertTrue("200Hz 浑浊区应有明显反向避让，实际=$g200", g200 in -5.2..-3.4)
+        assertTrue("40Hz 应满额提升约 +13.7dB，实际=$g40", g40 in 13.0..14.4)
+        assertTrue("80Hz 应保持高冲击力约 +13.6dB，实际=$g80", g80 in 12.9..14.3)
+        assertTrue("125Hz 应保持饱满厚度约 +10.1dB，实际=$g125", g125 in 9.4..10.8)
+        assertTrue("250Hz 浑浊区应精确反向避让约 -6.7dB，实际=$g250", g250 in -7.4..-5.9)
         assertEquals(0.0, g2000, 0.35)
     }
 
     @Test
     fun `negative bass cut does not boost mud region`() {
-        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = -6f, frequency = 125f)
+        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = -6f, frequency = 169f)
 
         val g40 = measureGainDb(40.0)
         val g200 = measureGainDb(200.0)

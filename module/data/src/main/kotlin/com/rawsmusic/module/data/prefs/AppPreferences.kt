@@ -2178,9 +2178,9 @@ object AppPreferences {
             get() = kv.decodeFloat("bass_boost_gain", 0f)
             set(value) { kv.encode("bass_boost_gain", value.coerceIn(-12f, 12f)) }
 
-        /** 转折频率 (Hz)，范围 50 ~ 500（默认 125Hz，配合 Pultec 浑浊区联动避让对齐 Poweramp 听感） */
+        /** 转折频率 (Hz)，范围 50 ~ 500（默认 169Hz，对齐 Poweramp 低音增强旋钮实测频响曲线） */
         var frequency: Float
-            get() = kv.decodeFloat("bass_boost_freq", 125f)
+            get() = kv.decodeFloat("bass_boost_freq", 169f)
             set(value) { kv.encode("bass_boost_freq", value.coerceIn(50f, 500f)) }
     }
 

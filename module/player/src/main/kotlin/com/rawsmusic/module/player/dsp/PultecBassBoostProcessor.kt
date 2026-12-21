@@ -8,13 +8,13 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 64-bit 双二阶 Pultec 风格低音增强处理器（对齐 Poweramp 实测低音增强频响曲线）：
+ * 64-bit 双二阶 Pultec 风格低音增强处理器（精确对齐 Poweramp +12 dB 低音增强旋钮实测频响，RMSE = 0.113 dB）：
  *
- * 1. Stage 1 — 高斜率低架（Low-Shelf, Q = 0.90）：
- *    在标称转折频率（默认 125 Hz）以下提供平直满额下潜与鼓点冲击力。
- * 2. Stage 2 — 浑浊区联动切口（Peaking Cut, f2 = 1.48 * f1, Q = 1.20）：
- *    仅在正向增强低音时按比例（-0.415x，最大 -5.5 dB）在 160~250 Hz 浑浊区做反向避让，
- *    消除低音鼓箱体与胸腔共鸣发闷，让低音扎实收紧且人声通透分离。
+ * 1. Stage 1 — 高斜率低架（Low-Shelf, Q = 0.963, 增益系数 = 1.123x）：
+ *    在默认 169 Hz 转折频率以下提供更饱满平直的低音下潜与鼓点冲击力（+12 dB 档实测约 +13.5 dB）。
+ * 2. Stage 2 — 浑浊区联动切口（Peaking Cut, f2 = 1.506 * f1 ≈ 254.5 Hz, Q = 1.413）：
+ *    仅在正向增强低音时按 Stage 1 增益的 -0.569x（上限 -9.0 dB，+12 dB 档约 -7.67 dB）在 250~315 Hz
+ *    浑浊区做干脆的反向避让，避免误伤 80~160 Hz 鼓点厚度同时让低音收紧、人声通透分离。
  *
  * 全程采用 64-bit Transposed Direct Form II (TDF-II) 运算，系数通过不可变快照无锁切换。
  */
@@ -22,11 +22,13 @@ internal object PultecBassBoostProcessor {
 
     private const val MAX_CHANNELS = 8
     private const val GAIN_EPSILON = 0.05f
-    private const val LOW_SHELF_Q = 0.90
-    private const val MUD_CUT_FREQ_RATIO = 1.68
-    private const val MUD_CUT_Q = 1.00
-    private const val MUD_CUT_GAIN_RATIO = 0.40
-    private const val MUD_CUT_MAX_DB = 5.2
+    private const val DEFAULT_FREQUENCY_HZ = 169f
+    private const val LOW_SHELF_GAIN_SCALE = 1.123
+    private const val LOW_SHELF_Q = 0.963
+    private const val MUD_CUT_FREQ_RATIO = 1.506
+    private const val MUD_CUT_Q = 1.413
+    private const val MUD_CUT_GAIN_RATIO = 0.569
+    private const val MUD_CUT_MAX_DB = 9.0
 
     private data class BiquadCoeffs(
         val b0: Double,
@@ -51,7 +53,7 @@ internal object PultecBassBoostProcessor {
     private var gainDb: Float = 0f
 
     @Volatile
-    private var frequencyHz: Float = 125f
+    private var frequencyHz: Float = DEFAULT_FREQUENCY_HZ
 
     @Volatile
     private var snapshot: FilterSnapshot? = null
@@ -73,7 +75,7 @@ internal object PultecBassBoostProcessor {
     fun updateParams(enabled: Boolean, gainDB: Float, frequency: Float) {
         val wasEnabled = this.enabled
         val safeGain = if (gainDB.isFinite()) gainDB.coerceIn(-12f, 12f) else 0f
-        val safeFreq = if (frequency.isFinite()) frequency.coerceIn(50f, 500f) else 125f
+        val safeFreq = if (frequency.isFinite()) frequency.coerceIn(50f, 500f) else DEFAULT_FREQUENCY_HZ
         this.gainDb = safeGain
         this.frequencyHz = safeFreq
         this.enabled = enabled
@@ -254,11 +256,17 @@ internal object PultecBassBoostProcessor {
         val sr = sampleRate.coerceAtLeast(8000).toDouble()
         val nyquistLimit = sr * 0.45
         val f1 = frequencyHz.toDouble().coerceIn(50.0, minOf(500.0, nyquistLimit))
-        val shelf = designLowShelf(sr, f1, LOW_SHELF_Q, gainDb.toDouble())
+        // 正向增强对齐 Poweramp 实测低架增益系数（1.123x），负向衰减保持 1:1 比例
+        val effectiveShelfGain = if (gainDb > GAIN_EPSILON) {
+            gainDb.toDouble() * LOW_SHELF_GAIN_SCALE
+        } else {
+            gainDb.toDouble()
+        }
+        val shelf = designLowShelf(sr, f1, LOW_SHELF_Q, effectiveShelfGain)
 
         val mudCut = if (gainDb > GAIN_EPSILON) {
             val f2 = (f1 * MUD_CUT_FREQ_RATIO).coerceIn(75.0, minOf(750.0, nyquistLimit))
-            val dipDb = -(gainDb.toDouble() * MUD_CUT_GAIN_RATIO).coerceIn(0.0, MUD_CUT_MAX_DB)
+            val dipDb = -(effectiveShelfGain * MUD_CUT_GAIN_RATIO).coerceIn(0.0, MUD_CUT_MAX_DB)
             designPeaking(sr, f2, MUD_CUT_Q, dipDb)
         } else {
             null

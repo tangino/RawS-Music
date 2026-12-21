@@ -34,6 +34,8 @@ import com.rawsmusic.module.player.usb.UsbExclusiveCutoverCoordinator
 import com.rawsmusic.module.player.usb.UsbSilentKind
 import com.rawsmusic.module.player.usb.buildSupportedUsbDsdModeConfig
 import com.rawsmusic.module.player.dsp.FfmpegDspCoordinator
+import com.rawsmusic.module.player.dsp.PultecBassBoostProcessor
+import com.rawsmusic.module.player.dsp.TransparentLookaheadLimiter
 import com.rawsmusic.module.player.transition.FfmpegTransitionTraceCoordinator
 import com.rawsmusic.module.player.transition.NativeHandoffCoordinator
 import com.rawsmusic.module.player.transition.NativeRenderHandoffBarrier
@@ -1462,14 +1464,16 @@ class FfmpegAudioPlayer(private val context: Context) {
 
     fun hasActiveExternalDspEffects(): Boolean {
         val engineActive = playbackDspProcessor.engine?.hasActiveEffects() == true
+        val pultecBassActive = PultecBassBoostProcessor.isActive()
+        val limiterActive = TransparentLookaheadLimiter.isActive()
         val dvcActive = externalAndroidDvcEnabled && !usbExclusiveMode
         val boostActive = externalReplayGainBoost > 1.0001f
-        return engineActive || dvcActive || boostActive
+        return engineActive || pultecBassActive || limiterActive || dvcActive || boostActive
     }
 
     /**
      * 对外部 32-bit Float PCM 帧执行**单次**原地原生 DSP 处理：
-     * - 直接调用 `NativeDSPEngine.processFloat` / `processDouble`，同时覆盖 DVC 增益与 No-DVC Headroom；
+     * - 顺序与本地 FFmpeg 管线保持一致：Pultec 低音增强 → NativeDSPEngine（含 DVC/No-DVC Headroom）→ Look-ahead 前瞻压限；
      * - 支持正 dB ReplayGain 浮点补偿并带防削波软限幅；
      * - 未开启任何音效/均衡器/DVC/正增益时零开销直通。
      */
@@ -1487,11 +1491,13 @@ class FfmpegAudioPlayer(private val context: Context) {
             configureExternalDsp(sampleRate, channels)
         }
         val engine = playbackDspProcessor.engine
+        val hasPultecBass = PultecBassBoostProcessor.isActive()
+        val hasLimiter = TransparentLookaheadLimiter.isActive()
         val runNativeEngine = engine != null && (
             engine.hasActiveEffects() ||
                 (externalAndroidDvcEnabled && !usbExclusiveMode)
             )
-        if (runNativeEngine && engine != null) {
+        if (runNativeEngine || hasPultecBass || hasLimiter) {
             if (playbackDspProcessor.internalDoublePrecisionProcessing) {
                 if (externalDspDoubleScratch.size < sampleCount) {
                     externalDspDoubleScratch = DoubleArray(sampleCount)
@@ -1499,14 +1505,34 @@ class FfmpegAudioPlayer(private val context: Context) {
                 for (i in 0 until sampleCount) {
                     externalDspDoubleScratch[i] = samples[i].toDouble()
                 }
-                val rc = engine.processDouble(externalDspDoubleScratch, sampleCount, channels)
+                if (hasPultecBass) {
+                    PultecBassBoostProcessor.processDouble(externalDspDoubleScratch, sampleCount, channels, sampleRate)
+                }
+                val rc = if (runNativeEngine && engine != null) {
+                    engine.processDouble(externalDspDoubleScratch, sampleCount, channels)
+                } else {
+                    0
+                }
                 if (rc == 0) {
+                    if (hasLimiter) {
+                        TransparentLookaheadLimiter.processDouble(externalDspDoubleScratch, sampleCount, channels, sampleRate)
+                    }
                     for (i in 0 until sampleCount) {
                         samples[i] = externalDspDoubleScratch[i].toFloat()
                     }
                 }
             } else {
-                engine.processFloat(samples, sampleCount, channels)
+                if (hasPultecBass) {
+                    PultecBassBoostProcessor.processFloat(samples, sampleCount, channels, sampleRate)
+                }
+                val rc = if (runNativeEngine && engine != null) {
+                    engine.processFloat(samples, sampleCount, channels)
+                } else {
+                    0
+                }
+                if (rc == 0 && hasLimiter) {
+                    TransparentLookaheadLimiter.processFloat(samples, sampleCount, channels, sampleRate)
+                }
             }
         }
 
