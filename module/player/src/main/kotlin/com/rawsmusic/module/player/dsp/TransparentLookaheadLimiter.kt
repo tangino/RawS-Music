@@ -29,16 +29,19 @@ internal object TransparentLookaheadLimiter {
     private const val SPLIT_FREQ_HZ = 180.0
     private const val CEILING_DB = -0.3
     private const val CEILING_LINEAR = 0.9660508789898134 // 10^(-0.3/20)
-    private const val LOW_BAND_CEILING_DB = -3.6 // 稳稳收住极端超低频，消除“差点炸”并对齐 Poweramp RMS/Crest
-    private const val HIGH_BAND_CEILING_DB = -0.6
-    private const val KNEE_WIDTH_DB = 2.0
+    private const val LOW_BAND_CEILING_DB = -1.8 // 保留饱满低音下潜与动态
+    private const val HIGH_BAND_CEILING_DB = -1.0
+    private const val SUM_BAND_CEILING_DB = -0.6 // 合并总线前瞻天花板：阻止两段相加后撞击 tanh 软削波产生毛刺
+    private const val KNEE_WIDTH_DB = 4.0 // 更圆润的软拐点，显著降低压缩瞬间的奇次谐波毛刺
     private const val KNEE_HALF_DB = KNEE_WIDTH_DB * 0.5
     private const val MIN_LIN = 1.0e-12
 
-    private const val LOW_ATTACK_MS = 1.0
-    private const val LOW_RELEASE_MS = 75.0
-    private const val HIGH_ATTACK_MS = 1.2
-    private const val HIGH_RELEASE_MS = 28.0
+    private const val LOW_ATTACK_MS = 1.5
+    private const val LOW_RELEASE_MS = 95.0 // 抑制 50~80Hz 波形周期内的包络纹波失真
+    private const val HIGH_ATTACK_MS = 2.0
+    private const val HIGH_RELEASE_MS = 65.0 // 消除高频齿音快速抽动带来的粗糙毛刺感
+    private const val SUM_ATTACK_MS = 1.0
+    private const val SUM_RELEASE_MS = 80.0
 
     @Volatile
     private var enabled: Boolean = false
@@ -73,6 +76,12 @@ internal object TransparentLookaheadLimiter {
     private var highHead: Int = 0
     private var highTail: Int = 0
 
+    // 合并总线前瞻单调队列：在两段相加前用平滑增益控制总峰值，避免频繁撞进 tanh 软削波产生毛刺
+    private var sumDequeFrames: LongArray = LongArray(0)
+    private var sumDequePeaks: DoubleArray = DoubleArray(0)
+    private var sumHead: Int = 0
+    private var sumTail: Int = 0
+
     private var dequeCap: Int = 0
     private var frameCounter: Long = 0L
 
@@ -83,11 +92,14 @@ internal object TransparentLookaheadLimiter {
     // 独立对数域包络（单位 dB，<= 0.0）
     private var lowEnvDb: Double = 0.0
     private var highEnvDb: Double = 0.0
+    private var sumEnvDb: Double = 0.0
 
     private var lowAttackCoeff: Double = 0.0
     private var lowReleaseCoeff: Double = 0.0
     private var highAttackCoeff: Double = 0.0
     private var highReleaseCoeff: Double = 0.0
+    private var sumAttackCoeff: Double = 0.0
+    private var sumReleaseCoeff: Double = 0.0
 
     fun isActive(): Boolean = enabled
 
@@ -201,6 +213,7 @@ internal object TransparentLookaheadLimiter {
         var writePos = delayWritePos
         var lEnv = lowEnvDb
         var hEnv = highEnvDb
+        var sEnv = sumEnvDb
         var maxGrThisBlock = 0.0
         val tmpLow = scratchLow
         val tmpHigh = scratchHigh
@@ -211,6 +224,7 @@ internal object TransparentLookaheadLimiter {
             val minValidIdx = idx - la + 1L
             var lowPeak = 0.0
             var highPeak = 0.0
+            var sumPeak = 0.0
 
             for (ch in 0 until chCount) {
                 val raw = samples[base + ch]
@@ -223,12 +237,15 @@ internal object TransparentLookaheadLimiter {
                 tmpHigh[ch] = hp
                 val al = abs(cleanLp)
                 val ah = abs(hp)
+                val aSum = abs(safe)
                 if (al > lowPeak) lowPeak = al
                 if (ah > highPeak) highPeak = ah
+                if (aSum > sumPeak) sumPeak = aSum
             }
 
             val lowWinPeak = pushLowPeak(idx, minValidIdx, lowPeak)
             val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
+            val sumWinPeak = pushSumPeak(idx, minValidIdx, sumPeak)
 
             val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB)
             val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB)
@@ -246,7 +263,17 @@ internal object TransparentLookaheadLimiter {
 
             val gLow = if (lEnv < -0.001) 10.0.pow(lEnv / 20.0) else 1.0
             val gHigh = if (hEnv < -0.001) 10.0.pow(hEnv / 20.0) else 1.0
-            val reportGr = max(-lEnv, -hEnv)
+            // 结合当前两段各自增益估算合并后的最坏前瞻峰值，提前用线性包络平滑拉回，避免撞击 tanh 产生谐波毛刺
+            val estCombinedPeak = min(sumWinPeak, lowWinPeak * gLow + highWinPeak * gHigh)
+            val targetSumGr = computeTargetGrDb(estCombinedPeak, SUM_BAND_CEILING_DB)
+            sEnv = if (targetSumGr < sEnv) {
+                targetSumGr + sumAttackCoeff * (sEnv - targetSumGr)
+            } else {
+                targetSumGr + sumReleaseCoeff * (sEnv - targetSumGr)
+            }
+            val gSum = if (sEnv < -0.001) 10.0.pow(sEnv / 20.0) else 1.0
+
+            val reportGr = max(-sEnv, max(-lEnv, -hEnv))
             if (reportGr > maxGrThisBlock) maxGrThisBlock = reportGr
 
             val ringOffset = writePos * chCount
@@ -255,7 +282,7 @@ internal object TransparentLookaheadLimiter {
                 val outH = hLine[ringOffset + ch]
                 lLine[ringOffset + ch] = tmpLow[ch]
                 hLine[ringOffset + ch] = tmpHigh[ch]
-                samples[base + ch] = softSafetyClamp(outL * gLow + outH * gHigh).toFloat()
+                samples[base + ch] = softSafetyClamp((outL * gLow + outH * gHigh) * gSum).toFloat()
             }
             writePos++
             if (writePos >= la) writePos = 0
@@ -264,6 +291,7 @@ internal object TransparentLookaheadLimiter {
         delayWritePos = writePos
         lowEnvDb = if (lEnv.isFinite() && abs(lEnv) > 1e-9) lEnv else 0.0
         highEnvDb = if (hEnv.isFinite() && abs(hEnv) > 1e-9) hEnv else 0.0
+        sumEnvDb = if (sEnv.isFinite() && abs(sEnv) > 1e-9) sEnv else 0.0
         currentGrDb = maxGrThisBlock.toFloat().coerceIn(0f, 36f)
     }
 
@@ -321,6 +349,23 @@ internal object TransparentLookaheadLimiter {
         return highDequePeaks[highHead]
     }
 
+    private fun pushSumPeak(idx: Long, minValidIdx: Long, peak: Double): Double {
+        val cap = dequeCap
+        while (sumHead != sumTail && sumDequeFrames[sumHead] < minValidIdx) {
+            sumHead++
+            if (sumHead == cap) sumHead = 0
+        }
+        while (sumHead != sumTail) {
+            val lastPos = if (sumTail == 0) cap - 1 else sumTail - 1
+            if (sumDequePeaks[lastPos] <= peak) sumTail = lastPos else break
+        }
+        sumDequeFrames[sumTail] = idx
+        sumDequePeaks[sumTail] = peak
+        sumTail++
+        if (sumTail == cap) sumTail = 0
+        return sumDequePeaks[sumHead]
+    }
+
     private fun prepareForAudioThread(sampleRate: Int, channels: Int) {
         if (!pendingReset && sampleRate == activeSampleRate && channels == activeChannels && lowDelayLine.isNotEmpty()) {
             return
@@ -351,19 +396,26 @@ internal object TransparentLookaheadLimiter {
             lowDequePeaks = DoubleArray(neededCap)
             highDequeFrames = LongArray(neededCap)
             highDequePeaks = DoubleArray(neededCap)
+            sumDequeFrames = LongArray(neededCap)
+            sumDequePeaks = DoubleArray(neededCap)
         }
         lowHead = 0
         lowTail = 0
         highHead = 0
         highTail = 0
+        sumHead = 0
+        sumTail = 0
         frameCounter = 0L
 
         lowEnvDb = 0.0
         highEnvDb = 0.0
+        sumEnvDb = 0.0
         lowAttackCoeff = timeConstantCoeff(LOW_ATTACK_MS, safeSr)
         lowReleaseCoeff = timeConstantCoeff(LOW_RELEASE_MS, safeSr)
         highAttackCoeff = timeConstantCoeff(HIGH_ATTACK_MS, safeSr)
         highReleaseCoeff = timeConstantCoeff(HIGH_RELEASE_MS, safeSr)
+        sumAttackCoeff = timeConstantCoeff(SUM_ATTACK_MS, safeSr)
+        sumReleaseCoeff = timeConstantCoeff(SUM_RELEASE_MS, safeSr)
         pendingReset = false
     }
 
