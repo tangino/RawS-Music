@@ -91,13 +91,23 @@ class BassBoostController(private var nativeEngine: NativeDSPEngine) {
     }
 
     /**
-     * 同步参数到 64-bit Pultec 低音增强处理器
+     * 同步参数到 64-bit Pultec 低音增强处理器（含源头自动余量收敛策略）
      */
     private fun syncParamsToNative() {
         PultecBassBoostProcessor.updateParams(
             enabled = _isEnabled.value,
             gainDB = _gainDB.value,
             frequency = _frequency.value,
+            autoHeadroom = AppPreferences.Player.androidDvcAutoHeadroomEnabled,
+        )
+    }
+
+    /**
+     * DVC 过载自动收敛开关变化时即时刷新处理器
+     */
+    fun refreshAutoHeadroom() {
+        PultecBassBoostProcessor.setAutoHeadroomEnabled(
+            AppPreferences.Player.androidDvcAutoHeadroomEnabled
         )
     }
 

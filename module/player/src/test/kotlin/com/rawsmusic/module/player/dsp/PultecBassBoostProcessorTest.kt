@@ -45,7 +45,7 @@ class PultecBassBoostProcessorTest {
 
     @Test
     fun `positive boost lifts sub-bass and carves 250Hz mud region like Poweramp`() {
-        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = 12f, frequency = 169f)
+        PultecBassBoostProcessor.updateParams(enabled = true, gainDB = 12f, frequency = 169f, autoHeadroom = false)
 
         val g40 = measureGainDb(40.0)
         val g80 = measureGainDb(80.0)

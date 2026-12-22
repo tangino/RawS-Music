@@ -1,8 +1,8 @@
 package com.rawsmusic.module.player.dsp
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -11,32 +11,34 @@ import kotlin.math.roundToInt
 import kotlin.math.tanh
 
 /**
- * 64-bit / 32-bit 浮点 Look-ahead 透明双阶段自动压限器（接管旧版无前瞻硬压限器）：
+ * 64-bit / 32-bit 浮点双频段互补分频 Look-ahead 透明压限器：
  *
- * 1. 3 ms 短前瞻缓冲（Look-ahead）+ O(1) 单调递减队列峰值窗口：
- *    提前 3 ms 预判鼓点前沿并平滑下压增益，既杜绝削波破音，又保留瞬态圆润清晰度。
- * 2. 柔和软拐点（Soft-Knee 2.4 dB）+ -0.3 dBFS 天花板：
- *    -1.5 dBFS 以下 100% 无损直通；接近满幅柔和过渡，留出 0.3 dB 防止 DAC 间采样削波（ISP）。
- * 3. 双阶段节目自适应释放（Dual-Stage Program-Dependent Release）：
- *    - 短促鼓点尖峰走快速释放（38 ms），鼓点过后迅速弹回，绝不把人声和中高频拖暗；
- *    - 持续大动态过载由慢速包络（35 ms 启动 / 180 ms 释放）稳住底盘，避免低频泵浦抽搐。
+ * 解决重低音叠加时「宽带压限器一开就把整首歌和人声拖暗」的根本矛盾：
+ * 1. **180 Hz 互补分频（Low + High = Original，零相位失真相加）**：
+ *    - Low 频段（< 180 Hz）独立做 3 ms 前瞻峰值压限，稳稳压住过量超低音，绝不发炸；
+ *    - High 频段（≥ 180 Hz，含全部人声与中高频细节）独立监测包络，**完全不被低频鼓点拽暗**。
+ * 2. **最终相加安全锁（-0.3 dBFS）**：
+ *    两段重新相加后仅对极端偶发叠峰做柔和 tanh 软封顶，保证零数字削波破音。
+ * 3. **双阶段节目自适应释放**：
+ *    快速释放迅速弹回瞬态，慢速释放稳住持续过载底盘，既清亮浑厚又干净耐听。
  */
 internal object TransparentLookaheadLimiter {
 
     private const val MAX_CHANNELS = 8
     private const val LOOKAHEAD_SEC = 0.003
+    private const val SPLIT_FREQ_HZ = 180.0
     private const val CEILING_DB = -0.3
     private const val CEILING_LINEAR = 0.9660508789898134 // 10^(-0.3/20)
-    private const val KNEE_WIDTH_DB = 2.4
+    private const val LOW_BAND_CEILING_DB = -3.6 // 稳稳收住极端超低频，消除“差点炸”并对齐 Poweramp RMS/Crest
+    private const val HIGH_BAND_CEILING_DB = -0.6
+    private const val KNEE_WIDTH_DB = 2.0
     private const val KNEE_HALF_DB = KNEE_WIDTH_DB * 0.5
-    private const val KNEE_START_DB = CEILING_DB - KNEE_HALF_DB // -1.5 dBFS
-    private const val KNEE_END_DB = CEILING_DB + KNEE_HALF_DB   // +0.9 dBFS
-
-    private const val FAST_ATTACK_MS = 1.2
-    private const val FAST_RELEASE_MS = 38.0
-    private const val SLOW_ATTACK_MS = 35.0
-    private const val SLOW_RELEASE_MS = 180.0
     private const val MIN_LIN = 1.0e-12
+
+    private const val LOW_ATTACK_MS = 1.0
+    private const val LOW_RELEASE_MS = 75.0
+    private const val HIGH_ATTACK_MS = 1.2
+    private const val HIGH_RELEASE_MS = 28.0
 
     @Volatile
     private var enabled: Boolean = false
@@ -51,27 +53,41 @@ internal object TransparentLookaheadLimiter {
     private var activeChannels: Int = 0
     private var lookaheadFrames: Int = 144
 
-    // 环形延迟线（交错存储，大小 = lookaheadFrames * activeChannels）
-    private var delayLine: DoubleArray = DoubleArray(0)
+    // 一阶低通互补分频系数：low = lp(x), high = x - low，相加恒等于原信号
+    private var splitLpCoeff: Double = 0.0
+    private val splitLowState = DoubleArray(MAX_CHANNELS)
+
+    // 低频与高频各自独立的环形延迟线（交错存储）
+    private var lowDelayLine: DoubleArray = DoubleArray(0)
+    private var highDelayLine: DoubleArray = DoubleArray(0)
     private var delayWritePos: Int = 0
 
-    // O(1) 单调递减队列，用于实时维护 lookaheadFrames 窗口内的最大帧峰值
-    private var dequeFrames: LongArray = LongArray(0)
-    private var dequePeaks: DoubleArray = DoubleArray(0)
-    private var dequeHead: Int = 0
-    private var dequeTail: Int = 0
+    // O(1) 单调递减队列：独立维护 low / high 两个频段的 lookahead 最大峰值
+    private var lowDequeFrames: LongArray = LongArray(0)
+    private var lowDequePeaks: DoubleArray = DoubleArray(0)
+    private var lowHead: Int = 0
+    private var lowTail: Int = 0
+
+    private var highDequeFrames: LongArray = LongArray(0)
+    private var highDequePeaks: DoubleArray = DoubleArray(0)
+    private var highHead: Int = 0
+    private var highTail: Int = 0
+
     private var dequeCap: Int = 0
     private var frameCounter: Long = 0L
 
-    // 双阶段对数域包络状态（单位 dB，<= 0.0）
-    private var fastEnvDb: Double = 0.0
-    private var slowEnvDb: Double = 0.0
+    // 音频线程复用临时数组（零 GC 分配）
+    private val scratchLow = DoubleArray(MAX_CHANNELS)
+    private val scratchHigh = DoubleArray(MAX_CHANNELS)
 
-    // 指数平滑系数
-    private var fastAttackCoeff: Double = 0.0
-    private var fastReleaseCoeff: Double = 0.0
-    private var slowAttackCoeff: Double = 0.0
-    private var slowReleaseCoeff: Double = 0.0
+    // 独立对数域包络（单位 dB，<= 0.0）
+    private var lowEnvDb: Double = 0.0
+    private var highEnvDb: Double = 0.0
+
+    private var lowAttackCoeff: Double = 0.0
+    private var lowReleaseCoeff: Double = 0.0
+    private var highAttackCoeff: Double = 0.0
+    private var highReleaseCoeff: Double = 0.0
 
     fun isActive(): Boolean = enabled
 
@@ -100,62 +116,75 @@ internal object TransparentLookaheadLimiter {
 
         val frames = sampleCount / channels
         val la = lookaheadFrames
-        val dLine = delayLine
+        val lLine = lowDelayLine
+        val hLine = highDelayLine
+        val lpA = splitLpCoeff
+        val tmpLow = scratchLow
+        val tmpHigh = scratchHigh
         var writePos = delayWritePos
-        var fEnv = fastEnvDb
-        var sEnv = slowEnvDb
+        var lEnv = lowEnvDb
+        var hEnv = highEnvDb
         var maxGrThisBlock = 0.0
 
         for (f in 0 until frames) {
             val base = f * channels
-            var framePeak = 0.0
+            val idx = frameCounter++
+            val minValidIdx = idx - la + 1L
+            var lowPeak = 0.0
+            var highPeak = 0.0
+
             for (ch in 0 until chCount) {
                 val raw = samples[base + ch]
                 val safe = if (raw.isFinite()) raw else 0.0
-                val a = abs(safe)
-                if (a > framePeak) framePeak = a
+                val lp = splitLowState[ch] + lpA * (safe - splitLowState[ch])
+                val cleanLp = if (lp.isFinite() && abs(lp) > 1e-24) lp else 0.0
+                splitLowState[ch] = cleanLp
+                val hp = safe - cleanLp
+                tmpLow[ch] = cleanLp
+                tmpHigh[ch] = hp
+                val al = abs(cleanLp)
+                val ah = abs(hp)
+                if (al > lowPeak) lowPeak = al
+                if (ah > highPeak) highPeak = ah
             }
 
-            // 推入前瞻峰值窗口，获取未来 lookahead 窗口内的最大峰值
-            val windowPeak = pushWindowPeak(framePeak, la)
-            val targetGrDb = computeTargetGrDb(windowPeak)
+            val lowWinPeak = pushLowPeak(idx, minValidIdx, lowPeak)
+            val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
 
-            // 快速瞬态包络（处理短促鼓点，鼓点过后快速释放不拖累人声）
-            fEnv = if (targetGrDb < fEnv) {
-                targetGrDb + fastAttackCoeff * (fEnv - targetGrDb)
+            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB)
+            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB)
+
+            lEnv = if (targetLowGr < lEnv) {
+                targetLowGr + lowAttackCoeff * (lEnv - targetLowGr)
             } else {
-                targetGrDb + fastReleaseCoeff * (fEnv - targetGrDb)
+                targetLowGr + lowReleaseCoeff * (lEnv - targetLowGr)
+            }
+            hEnv = if (targetHighGr < hEnv) {
+                targetHighGr + highAttackCoeff * (hEnv - targetHighGr)
+            } else {
+                targetHighGr + highReleaseCoeff * (hEnv - targetHighGr)
             }
 
-            // 慢速底盘包络（仅持续过载时平滑下沉，防止低频泵浦）
-            sEnv = if (targetGrDb < sEnv) {
-                targetGrDb + slowAttackCoeff * (sEnv - targetGrDb)
-            } else {
-                targetGrDb + slowReleaseCoeff * (sEnv - targetGrDb)
-            }
-
-            val appliedGrDb = min(fEnv, sEnv)
-            if (-appliedGrDb > maxGrThisBlock) maxGrThisBlock = -appliedGrDb
-            val gainLinear = if (appliedGrDb < -0.001) {
-                10.0.pow(appliedGrDb / 20.0)
-            } else {
-                1.0
-            }
+            val gLow = if (lEnv < -0.001) 10.0.pow(lEnv / 20.0) else 1.0
+            val gHigh = if (hEnv < -0.001) 10.0.pow(hEnv / 20.0) else 1.0
+            val reportGr = max(-lEnv, -hEnv)
+            if (reportGr > maxGrThisBlock) maxGrThisBlock = reportGr
 
             val ringOffset = writePos * chCount
             for (ch in 0 until chCount) {
-                val delayed = dLine[ringOffset + ch]
-                val incoming = samples[base + ch]
-                dLine[ringOffset + ch] = if (incoming.isFinite()) incoming else 0.0
-                samples[base + ch] = softSafetyClamp(delayed * gainLinear)
+                val outL = lLine[ringOffset + ch]
+                val outH = hLine[ringOffset + ch]
+                lLine[ringOffset + ch] = tmpLow[ch]
+                hLine[ringOffset + ch] = tmpHigh[ch]
+                samples[base + ch] = softSafetyClamp(outL * gLow + outH * gHigh)
             }
             writePos++
             if (writePos >= la) writePos = 0
         }
 
         delayWritePos = writePos
-        fastEnvDb = if (fEnv.isFinite() && abs(fEnv) > 1e-9) fEnv else 0.0
-        slowEnvDb = if (sEnv.isFinite() && abs(sEnv) > 1e-9) sEnv else 0.0
+        lowEnvDb = if (lEnv.isFinite() && abs(lEnv) > 1e-9) lEnv else 0.0
+        highEnvDb = if (hEnv.isFinite() && abs(hEnv) > 1e-9) hEnv else 0.0
         currentGrDb = maxGrThisBlock.toFloat().coerceIn(0f, 36f)
     }
 
@@ -166,112 +195,134 @@ internal object TransparentLookaheadLimiter {
 
         val frames = sampleCount / channels
         val la = lookaheadFrames
-        val dLine = delayLine
+        val lLine = lowDelayLine
+        val hLine = highDelayLine
+        val lpA = splitLpCoeff
         var writePos = delayWritePos
-        var fEnv = fastEnvDb
-        var sEnv = slowEnvDb
+        var lEnv = lowEnvDb
+        var hEnv = highEnvDb
         var maxGrThisBlock = 0.0
+        val tmpLow = scratchLow
+        val tmpHigh = scratchHigh
 
         for (f in 0 until frames) {
             val base = f * channels
-            var framePeak = 0.0
+            val idx = frameCounter++
+            val minValidIdx = idx - la + 1L
+            var lowPeak = 0.0
+            var highPeak = 0.0
+
             for (ch in 0 until chCount) {
                 val raw = samples[base + ch]
                 val safe = if (raw.isFinite()) raw.toDouble() else 0.0
-                val a = abs(safe)
-                if (a > framePeak) framePeak = a
+                val lp = splitLowState[ch] + lpA * (safe - splitLowState[ch])
+                val cleanLp = if (lp.isFinite() && abs(lp) > 1e-24) lp else 0.0
+                splitLowState[ch] = cleanLp
+                val hp = safe - cleanLp
+                tmpLow[ch] = cleanLp
+                tmpHigh[ch] = hp
+                val al = abs(cleanLp)
+                val ah = abs(hp)
+                if (al > lowPeak) lowPeak = al
+                if (ah > highPeak) highPeak = ah
             }
 
-            val windowPeak = pushWindowPeak(framePeak, la)
-            val targetGrDb = computeTargetGrDb(windowPeak)
+            val lowWinPeak = pushLowPeak(idx, minValidIdx, lowPeak)
+            val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
 
-            fEnv = if (targetGrDb < fEnv) {
-                targetGrDb + fastAttackCoeff * (fEnv - targetGrDb)
+            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB)
+            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB)
+
+            lEnv = if (targetLowGr < lEnv) {
+                targetLowGr + lowAttackCoeff * (lEnv - targetLowGr)
             } else {
-                targetGrDb + fastReleaseCoeff * (fEnv - targetGrDb)
+                targetLowGr + lowReleaseCoeff * (lEnv - targetLowGr)
+            }
+            hEnv = if (targetHighGr < hEnv) {
+                targetHighGr + highAttackCoeff * (hEnv - targetHighGr)
+            } else {
+                targetHighGr + highReleaseCoeff * (hEnv - targetHighGr)
             }
 
-            sEnv = if (targetGrDb < sEnv) {
-                targetGrDb + slowAttackCoeff * (sEnv - targetGrDb)
-            } else {
-                targetGrDb + slowReleaseCoeff * (sEnv - targetGrDb)
-            }
-
-            val appliedGrDb = min(fEnv, sEnv)
-            if (-appliedGrDb > maxGrThisBlock) maxGrThisBlock = -appliedGrDb
-            val gainLinear = if (appliedGrDb < -0.001) {
-                10.0.pow(appliedGrDb / 20.0)
-            } else {
-                1.0
-            }
+            val gLow = if (lEnv < -0.001) 10.0.pow(lEnv / 20.0) else 1.0
+            val gHigh = if (hEnv < -0.001) 10.0.pow(hEnv / 20.0) else 1.0
+            val reportGr = max(-lEnv, -hEnv)
+            if (reportGr > maxGrThisBlock) maxGrThisBlock = reportGr
 
             val ringOffset = writePos * chCount
             for (ch in 0 until chCount) {
-                val delayed = dLine[ringOffset + ch]
-                val incoming = samples[base + ch]
-                dLine[ringOffset + ch] = if (incoming.isFinite()) incoming.toDouble() else 0.0
-                samples[base + ch] = softSafetyClamp(delayed * gainLinear).toFloat()
+                val outL = lLine[ringOffset + ch]
+                val outH = hLine[ringOffset + ch]
+                lLine[ringOffset + ch] = tmpLow[ch]
+                hLine[ringOffset + ch] = tmpHigh[ch]
+                samples[base + ch] = softSafetyClamp(outL * gLow + outH * gHigh).toFloat()
             }
             writePos++
             if (writePos >= la) writePos = 0
         }
 
         delayWritePos = writePos
-        fastEnvDb = if (fEnv.isFinite() && abs(fEnv) > 1e-9) fEnv else 0.0
-        slowEnvDb = if (sEnv.isFinite() && abs(sEnv) > 1e-9) sEnv else 0.0
+        lowEnvDb = if (lEnv.isFinite() && abs(lEnv) > 1e-9) lEnv else 0.0
+        highEnvDb = if (hEnv.isFinite() && abs(hEnv) > 1e-9) hEnv else 0.0
         currentGrDb = maxGrThisBlock.toFloat().coerceIn(0f, 36f)
     }
 
-    /** 计算软拐点目标衰减量（<= 0.0 dB）。 */
-    private fun computeTargetGrDb(peakLinear: Double): Double {
+    private fun computeTargetGrDb(peakLinear: Double, ceilingDb: Double): Double {
         if (peakLinear <= MIN_LIN) return 0.0
         val peakDb = 20.0 * log10(peakLinear)
-        if (peakDb <= KNEE_START_DB) return 0.0
-        if (peakDb >= KNEE_END_DB) return CEILING_DB - peakDb
-        val over = peakDb - KNEE_START_DB
+        val kneeStart = ceilingDb - KNEE_HALF_DB
+        val kneeEnd = ceilingDb + KNEE_HALF_DB
+        if (peakDb <= kneeStart) return 0.0
+        if (peakDb >= kneeEnd) return ceilingDb - peakDb
+        val over = peakDb - kneeStart
         return -(over * over) / (2.0 * KNEE_WIDTH_DB)
     }
 
-    /** 仅对极端未预料残余尖峰做柔和 tanh 封顶，平时 <= -0.3 dBFS 100% 线性无损直通。 */
     private fun softSafetyClamp(sample: Double): Double {
         val a = abs(sample)
         if (a <= CEILING_LINEAR) return sample
-        val headroom = 1.0 - CEILING_LINEAR // ~0.03395
+        val headroom = 1.0 - CEILING_LINEAR
         val excess = a - CEILING_LINEAR
         val limited = CEILING_LINEAR + headroom * tanh(excess / headroom)
         return if (sample >= 0.0) limited else -limited
     }
 
-    /** O(1) 单调递减队列维护 lookahead 滑动窗口内的最大峰值。 */
-    private fun pushWindowPeak(peak: Double, windowLen: Int): Double {
-        val idx = frameCounter++
-        val minValidIdx = idx - windowLen + 1L
+    private fun pushLowPeak(idx: Long, minValidIdx: Long, peak: Double): Double {
         val cap = dequeCap
-
-        while (dequeHead != dequeTail && dequeFrames[dequeHead] < minValidIdx) {
-            dequeHead++
-            if (dequeHead == cap) dequeHead = 0
+        while (lowHead != lowTail && lowDequeFrames[lowHead] < minValidIdx) {
+            lowHead++
+            if (lowHead == cap) lowHead = 0
         }
-
-        while (dequeHead != dequeTail) {
-            val lastPos = if (dequeTail == 0) cap - 1 else dequeTail - 1
-            if (dequePeaks[lastPos] <= peak) {
-                dequeTail = lastPos
-            } else {
-                break
-            }
+        while (lowHead != lowTail) {
+            val lastPos = if (lowTail == 0) cap - 1 else lowTail - 1
+            if (lowDequePeaks[lastPos] <= peak) lowTail = lastPos else break
         }
+        lowDequeFrames[lowTail] = idx
+        lowDequePeaks[lowTail] = peak
+        lowTail++
+        if (lowTail == cap) lowTail = 0
+        return lowDequePeaks[lowHead]
+    }
 
-        dequeFrames[dequeTail] = idx
-        dequePeaks[dequeTail] = peak
-        dequeTail++
-        if (dequeTail == cap) dequeTail = 0
-
-        return dequePeaks[dequeHead]
+    private fun pushHighPeak(idx: Long, minValidIdx: Long, peak: Double): Double {
+        val cap = dequeCap
+        while (highHead != highTail && highDequeFrames[highHead] < minValidIdx) {
+            highHead++
+            if (highHead == cap) highHead = 0
+        }
+        while (highHead != highTail) {
+            val lastPos = if (highTail == 0) cap - 1 else highTail - 1
+            if (highDequePeaks[lastPos] <= peak) highTail = lastPos else break
+        }
+        highDequeFrames[highTail] = idx
+        highDequePeaks[highTail] = peak
+        highTail++
+        if (highTail == cap) highTail = 0
+        return highDequePeaks[highHead]
     }
 
     private fun prepareForAudioThread(sampleRate: Int, channels: Int) {
-        if (!pendingReset && sampleRate == activeSampleRate && channels == activeChannels && delayLine.isNotEmpty()) {
+        if (!pendingReset && sampleRate == activeSampleRate && channels == activeChannels && lowDelayLine.isNotEmpty()) {
             return
         }
         val safeSr = sampleRate.coerceAtLeast(8000)
@@ -280,30 +331,39 @@ internal object TransparentLookaheadLimiter {
         activeChannels = channels
         lookaheadFrames = la
 
+        splitLpCoeff = (1.0 - exp(-2.0 * PI * SPLIT_FREQ_HZ / safeSr.toDouble())).coerceIn(0.001, 0.5)
+        splitLowState.fill(0.0)
+
         val neededDelay = la * channels
-        if (delayLine.size != neededDelay) {
-            delayLine = DoubleArray(neededDelay)
+        if (lowDelayLine.size != neededDelay) {
+            lowDelayLine = DoubleArray(neededDelay)
+            highDelayLine = DoubleArray(neededDelay)
         } else {
-            delayLine.fill(0.0)
+            lowDelayLine.fill(0.0)
+            highDelayLine.fill(0.0)
         }
         delayWritePos = 0
 
         val neededCap = la + 2
         if (dequeCap != neededCap) {
             dequeCap = neededCap
-            dequeFrames = LongArray(neededCap)
-            dequePeaks = DoubleArray(neededCap)
+            lowDequeFrames = LongArray(neededCap)
+            lowDequePeaks = DoubleArray(neededCap)
+            highDequeFrames = LongArray(neededCap)
+            highDequePeaks = DoubleArray(neededCap)
         }
-        dequeHead = 0
-        dequeTail = 0
+        lowHead = 0
+        lowTail = 0
+        highHead = 0
+        highTail = 0
         frameCounter = 0L
 
-        fastEnvDb = 0.0
-        slowEnvDb = 0.0
-        fastAttackCoeff = timeConstantCoeff(FAST_ATTACK_MS, safeSr)
-        fastReleaseCoeff = timeConstantCoeff(FAST_RELEASE_MS, safeSr)
-        slowAttackCoeff = timeConstantCoeff(SLOW_ATTACK_MS, safeSr)
-        slowReleaseCoeff = timeConstantCoeff(SLOW_RELEASE_MS, safeSr)
+        lowEnvDb = 0.0
+        highEnvDb = 0.0
+        lowAttackCoeff = timeConstantCoeff(LOW_ATTACK_MS, safeSr)
+        lowReleaseCoeff = timeConstantCoeff(LOW_RELEASE_MS, safeSr)
+        highAttackCoeff = timeConstantCoeff(HIGH_ATTACK_MS, safeSr)
+        highReleaseCoeff = timeConstantCoeff(HIGH_RELEASE_MS, safeSr)
         pendingReset = false
     }
 

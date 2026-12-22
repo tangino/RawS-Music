@@ -235,6 +235,11 @@ object AppPreferences {
             get() = kv.decodeFloat("player_android_no_dvc_headroom_db", -10f).coerceIn(-24f, 0f)
             set(value) { kv.encode("player_android_no_dvc_headroom_db", value.coerceIn(-24f, 0f)) }
 
+        /** DVC / 重低音过载时自动在源头平滑收敛前置余量（对齐 Poweramp 耐听度与瞬态弹性），默认开启。 */
+        var androidDvcAutoHeadroomEnabled: Boolean
+            get() = kv.decodeBool("player_android_dvc_auto_headroom_enabled", true)
+            set(value) { kv.encode("player_android_dvc_auto_headroom_enabled", value) }
+
         var playQueueJson: String
             get() = kv.decodeString("player_queue_json", "") ?: ""
             set(value) { kv.encode("player_queue_json", value) }
@@ -1123,6 +1128,163 @@ object AppPreferences {
             var cleanHideControls: Boolean
                 get() = kv.decodeBool("ui_audiomotion_clean_hide_controls", true)
                 set(value) { kv.encode("ui_audiomotion_clean_hide_controls", value) }
+
+            /** 全屏频谱区域分屏模式：0=关闭（单屏），1=上下分屏，2=左右分屏。 */
+            var splitMode: Int
+                get() = kv.decodeInt("ui_audiomotion_split_mode", 0).coerceIn(0, 2)
+                set(value) { kv.encode("ui_audiomotion_split_mode", value.coerceIn(0, 2)) }
+
+            /** 分屏模式下副屏（下/右）显示内容：0=频谱，1=歌词（开启后顶部歌词自动关闭）。 */
+            var splitSecondaryContent: Int
+                get() = kv.decodeInt("ui_audiomotion_split_secondary_content", 0).coerceIn(0, 1)
+                set(value) { kv.encode("ui_audiomotion_split_secondary_content", value.coerceIn(0, 1)) }
+
+            /** 全屏频谱页封面墙（移植自 Halcyon 海报墙）：是否开启。 */
+            var coverWallEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_enabled", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_enabled", value) }
+
+            /** 封面墙布局样式：false=6×4 拼贴网格，true=堆叠书册（带随机倾角）。 */
+            var coverWallStacked: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_stacked", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_stacked", value) }
+
+            /** 封面墙封面来源：0=媒体库，1=本地歌单歌曲，2=两者。 */
+            var coverWallSource: Int
+                get() = kv.decodeInt("ui_audiomotion_cover_wall_source", 0).coerceIn(0, 2)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_source", value.coerceIn(0, 2)) }
+
+            /** 封面墙透明度（0.15f..1.0f，默认 0.55f）。 */
+            var coverWallOpacity: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_opacity", 0.55f).coerceIn(0.15f, 1.0f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_opacity", value.coerceIn(0.15f, 1.0f)) }
+
+            /** 封面墙自动漂移速度倍率（0.0f..2.0f，默认 0.6f，0 为静止）。 */
+            var coverWallDriftSpeed: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_drift_speed", 0.6f).coerceIn(0f, 2.0f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_drift_speed", value.coerceIn(0f, 2.0f)) }
+
+            /** 封面墙单元尺寸（dp，范围 72f..160f，默认 112f）。 */
+            var coverWallCellDp: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_cell_dp", 112f).coerceIn(72f, 160f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_cell_dp", value.coerceIn(72f, 160f)) }
+
+            /** 封面墙背景模糊半径（dp，范围 0f..24f，默认 2f）。 */
+            var coverWallBlurDp: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_blur_dp", 2f).coerceIn(0f, 24f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_blur_dp", value.coerceIn(0f, 24f)) }
+
+            /** 封面墙“只显示封面”模式：隐藏频谱与其他元素，单击封面直接播放对应歌曲，长按退出。 */
+            var coverWallOnly: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_only", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_only", value) }
+
+            /** 封面墙遮罩：是否开启（包括「只显示封面」模式下同样生效）。 */
+            var coverWallMaskEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_mask_enabled", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_mask_enabled", value) }
+
+            /** 封面墙遮罩透明度（0.0f..0.9f，默认 0.35f）。 */
+            var coverWallMaskOpacity: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_mask_opacity", 0.35f).coerceIn(0f, 0.9f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_mask_opacity", value.coerceIn(0f, 0.9f)) }
+
+            /** 封面墙遮罩亮度（0.0f=纯黑压暗，1.0f=纯白提亮，默认 0.0f）。 */
+            var coverWallMaskBrightness: Float
+                get() = kv.decodeFloat("ui_audiomotion_cover_wall_mask_brightness", 0f).coerceIn(0f, 1f)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_mask_brightness", value.coerceIn(0f, 1f)) }
+
+            /** 封面墙随机翻转：开启后随机选取视口 1/3 封面沿自身 X/Y 轴翻滚。 */
+            var coverWallFlipEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_flip_enabled", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_flip_enabled", value) }
+
+            /** 封面墙定时随机换批间隔（秒）：0=关闭（固定），可选 15/30/60/120。 */
+            var coverWallRefreshIntervalSec: Int
+                get() = kv.decodeInt("ui_audiomotion_cover_wall_refresh_interval_sec", 0).coerceIn(0, 300)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_refresh_interval_sec", value.coerceIn(0, 300)) }
+
+            /**
+             * 分屏模式下副屏（下/右）的独立频谱绘制参数。
+             * 封面、背景色、清屏选项与目标帧率由全局统一控制，不在此拆分。
+             */
+            object Secondary {
+                var mode: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_mode", 2) // 默认 Graph 曲线，方便一眼区分双屏
+                    set(value) { kv.encode("ui_audiomotion_sec_mode", value) }
+
+                var barColorMode: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_bar_color_mode", 0)
+                    set(value) { kv.encode("ui_audiomotion_sec_bar_color_mode", value) }
+
+                var sensitivity: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_sensitivity", 1)
+                    set(value) { kv.encode("ui_audiomotion_sec_sensitivity", value) }
+
+                var gradient: String
+                    get() = kv.decodeString("ui_audiomotion_sec_gradient", "prism") ?: "prism"
+                    set(value) { kv.encode("ui_audiomotion_sec_gradient", value) }
+
+                var ledBars: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_led_bars", false)
+                    set(value) { kv.encode("ui_audiomotion_sec_led_bars", value) }
+
+                var roundBars: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_round_bars", false)
+                    set(value) { kv.encode("ui_audiomotion_sec_round_bars", value) }
+
+                var mirrorMode: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_mirror_mode", 0).coerceIn(-1, 1)
+                    set(value) { kv.encode("ui_audiomotion_sec_mirror_mode", value.coerceIn(-1, 1)) }
+
+                var smoothing: Float
+                    get() = kv.decodeFloat("ui_audiomotion_sec_smoothing", 0.70f)
+                    set(value) { kv.encode("ui_audiomotion_sec_smoothing", value) }
+
+                var minFreq: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_min_freq", 20)
+                    set(value) { kv.encode("ui_audiomotion_sec_min_freq", value) }
+
+                var maxFreq: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_max_freq", 20000)
+                    set(value) { kv.encode("ui_audiomotion_sec_max_freq", value) }
+
+                var frequencyScale: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_frequency_scale", 2)
+                    set(value) { kv.encode("ui_audiomotion_sec_frequency_scale", value) }
+
+                var linearAmplitude: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_linear_amplitude", true)
+                    set(value) { kv.encode("ui_audiomotion_sec_linear_amplitude", value) }
+
+                var fftSize: Int
+                    get() = kv.decodeInt("ui_audiomotion_sec_fft_size", 4096)
+                    set(value) { kv.encode("ui_audiomotion_sec_fft_size", value) }
+
+                var showScaleX: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_show_scale_x", true)
+                    set(value) { kv.encode("ui_audiomotion_sec_show_scale_x", value) }
+
+                var showScaleY: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_show_scale_y", true)
+                    set(value) { kv.encode("ui_audiomotion_sec_show_scale_y", value) }
+
+                var showProgressBar: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_show_progress_bar", false)
+                    set(value) { kv.encode("ui_audiomotion_sec_show_progress_bar", value) }
+
+                var barWidthDp: Float
+                    get() = kv.decodeFloat("ui_audiomotion_sec_bar_width_dp", 7.5f).coerceIn(3f, 16f)
+                    set(value) { kv.encode("ui_audiomotion_sec_bar_width_dp", value.coerceIn(3f, 16f)) }
+
+                var showPeaks: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_show_peaks", true)
+                    set(value) { kv.encode("ui_audiomotion_sec_show_peaks", value) }
+
+                var reflexEnabled: Boolean
+                    get() = kv.decodeBool("ui_audiomotion_sec_reflex_enabled", true)
+                    set(value) { kv.encode("ui_audiomotion_sec_reflex_enabled", value) }
+            }
         }
 
         /** Only disables player artwork track swipes; buttons and the home carousel remain active. */

@@ -50,6 +50,7 @@ fun BitmapImage(
     exactTarget: Boolean = false,
     onSuccess: (() -> Unit)? = null,
     onBitmapReady: ((Bitmap) -> Unit)? = null,
+    onFailure: (() -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE")
     val context = LocalContext.current
@@ -73,6 +74,7 @@ fun BitmapImage(
         )
     }
     val freezeUpdates by rememberUpdatedState(freezeBitmapUpdates)
+    val latestOnFailure by rememberUpdatedState(onFailure)
     // Artwork can become available after the first request already answered "no art" (embedded
     // cover extraction, folder artwork scan, remote artwork download). The provider bumps this
     // revision on invalidation; restart only the request lifetime so the accepted wrapper stays
@@ -115,6 +117,9 @@ fun BitmapImage(
                 if (delivered !== handle) {
                     handle?.release()
                     handle = delivered
+                }
+                if (delivered == null || delivered.bitmap == null || delivered.bitmap?.isRecycled == true) {
+                    latestOnFailure?.invoke()
                 }
             }
         } else {

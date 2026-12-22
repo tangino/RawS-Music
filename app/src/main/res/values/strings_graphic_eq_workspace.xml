@@ -35,4 +35,7 @@
     <string name="settings_eq_dialog_cancel">Cancel</string>
     <string name="settings_eq_dialog_close">Close</string>
     <string name="settings_eq_dialog_delete">Delete</string>
+    <string name="settings_eq_numeric_input_range">Range: %1$s ~ %2$s %3$s (double-tap value to edit)</string>
+    <string name="settings_eq_numeric_input_invalid">Enter a valid number</string>
+    <string name="settings_eq_numeric_input_confirm">OK</string>
 </resources>

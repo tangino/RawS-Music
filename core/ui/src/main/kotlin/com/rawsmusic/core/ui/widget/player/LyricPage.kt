@@ -215,6 +215,43 @@ fun LyricPage(
     var cleanHideSongInfo by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideSongInfo) }
     var cleanHideLyrics by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideLyrics) }
     var cleanHideControls by remember { mutableStateOf(AppPreferences.UI.AudioMotion.cleanHideControls) }
+    // 封面墙状态（迁移自 Halcyon 海报墙）
+    var coverWallEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallEnabled) }
+    var coverWallStacked by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallStacked) }
+    var coverWallSource by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallSource) }
+    var coverWallOpacity by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallOpacity) }
+    var coverWallDriftSpeed by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallDriftSpeed) }
+    var coverWallCellDp by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallCellDp) }
+    var coverWallBlurDp by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallBlurDp) }
+    var coverWallOnly by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallOnly) }
+    var coverWallMaskEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskEnabled) }
+    var coverWallMaskOpacity by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskOpacity) }
+    var coverWallMaskBrightness by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskBrightness) }
+    var coverWallFlipEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallFlipEnabled) }
+    var coverWallRefreshIntervalSec by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec) }
+    // 分屏模式：0=关闭（单屏），1=上下分屏，2=左右分屏；splitSecondaryContent：0=频谱，1=歌词
+    var spectrumSplitMode by remember { mutableStateOf(AppPreferences.UI.AudioMotion.splitMode) }
+    var splitSecondaryContent by remember { mutableStateOf(AppPreferences.UI.AudioMotion.splitSecondaryContent) }
+    var editingSecondaryPane by remember { mutableStateOf(false) }
+    var secMode by remember { mutableStateOf(AudioMotionDrawMode.from(AppPreferences.UI.AudioMotion.Secondary.mode)) }
+    var secBarColorMode by remember { mutableStateOf(AudioMotionBarColorMode.from(AppPreferences.UI.AudioMotion.Secondary.barColorMode)) }
+    var secSensitivity by remember { mutableStateOf(AudioMotionSensitivity.from(AppPreferences.UI.AudioMotion.Secondary.sensitivity)) }
+    var secGradient by remember { mutableStateOf(AudioMotionGradient.fromId(AppPreferences.UI.AudioMotion.Secondary.gradient)) }
+    var secLedBars by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.ledBars) }
+    var secRoundBars by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.roundBars) }
+    var secMirrorMode by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.mirrorMode) }
+    var secSmoothing by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.smoothing.coerceIn(0.0f, 0.95f)) }
+    var secMinFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.minFreq) }
+    var secMaxFreq by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.maxFreq) }
+    var secFrequencyScale by remember { mutableStateOf(AudioMotionFrequencyScale.from(AppPreferences.UI.AudioMotion.Secondary.frequencyScale)) }
+    var secLinearAmplitude by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.linearAmplitude) }
+    var secFftSize by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.fftSize) }
+    var secShowScaleX by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.showScaleX) }
+    var secShowScaleY by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.showScaleY) }
+    var secShowProgressBar by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.showProgressBar) }
+    var secBarWidthDp by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.barWidthDp) }
+    var secShowPeakCaps by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.showPeaks) }
+    var secShowReflection by remember { mutableStateOf(AppPreferences.UI.AudioMotion.Secondary.reflexEnabled) }
     LaunchedEffect(showBarSpectrum) {
         if (!showBarSpectrum && spectrumCleanScreen) {
             spectrumCleanScreen = false
@@ -461,8 +498,10 @@ fun LyricPage(
             onModalVisibleChange(false)
         }
     }
-    DisposableEffect(showBarSpectrum, interactionEnabled) {
-        LyricPageSpectrumState.active = showBarSpectrum && interactionEnabled
+    val isOnlyCoverWallActive = showBarSpectrum && coverWallEnabled && coverWallOnly
+    DisposableEffect(showBarSpectrum, interactionEnabled, isOnlyCoverWallActive) {
+        // 「只显示封面」模式下无需绘制频谱，主动关闭 LyricPageSpectrumState 跳过后台 FFT UI 帧刷新
+        LyricPageSpectrumState.active = showBarSpectrum && interactionEnabled && !isOnlyCoverWallActive
         onDispose {
             LyricPageSpectrumState.active = false
         }
@@ -512,6 +551,39 @@ fun LyricPage(
                     .fillMaxSize()
                     .graphicsLayer { alpha = spectrumSolidBgAlpha * contentAlpha.coerceIn(0f, 1f) }
                     .background(Color((audioMotionSolidBgColorArgb or 0xFF000000L).toInt()))
+            )
+        }
+
+        val onlyCoverWall = showBarSpectrum && coverWallEnabled && coverWallOnly
+        val spectrumCoverWallAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (showBarSpectrum && coverWallEnabled) 1f else 0f,
+            animationSpec = androidx.compose.animation.core.tween(280),
+            label = "lyric-spectrum-cover-wall",
+        )
+        if (spectrumCoverWallAlpha > 0.001f) {
+            val wallFallbackKey = remember(currentSong, coverPath) {
+                currentSong?.resolvePlaybackArtworkKey(coverPath) ?: coverPath
+            }.orEmpty()
+            SpectrumCoverWall(
+                fallbackCoverKey = wallFallbackKey,
+                isPlaying = isPlaying,
+                stacked = coverWallStacked,
+                sourceMode = coverWallSource,
+                opacity = (if (onlyCoverWall) 1f else coverWallOpacity) * spectrumCoverWallAlpha * contentAlpha.coerceIn(0f, 1f),
+                driftSpeed = coverWallDriftSpeed,
+                cellDp = coverWallCellDp,
+                blurDp = coverWallBlurDp,
+                maskEnabled = coverWallMaskEnabled,
+                maskOpacity = coverWallMaskOpacity,
+                maskBrightness = coverWallMaskBrightness,
+                flipEnabled = coverWallFlipEnabled,
+                refreshIntervalSec = coverWallRefreshIntervalSec,
+                interactive = onlyCoverWall,
+                onLongPress = {
+                    coverWallOnly = false
+                    AppPreferences.UI.AudioMotion.coverWallOnly = false
+                },
+                modifier = Modifier.fillMaxSize(),
             )
         }
 
@@ -600,48 +672,266 @@ fun LyricPage(
                 modifier = Modifier.fillMaxSize(),
             ) { spectrumMode ->
                 if (spectrumMode) {
+                    if (!onlyCoverWall) {
                     val spectrumCoverKey = remember(currentSong, coverPath) {
                         currentSong?.resolvePlaybackArtworkKey(coverPath) ?: coverPath
                     }
                     val brightestColor = rememberBrightestCoverColor(spectrumCoverKey)
                     val spectrumTopPadding = if (lyricTopLayoutStyle == LyricTopLayoutStyle.TitleOnly) 66.dp else 90.dp
-                    FullScreenAudioMotionSpectrumView(
-                        audioSpectrum = audioSpectrum,
-                        audioSpectrumState = audioSpectrumState,
-                        isPlaying = isPlaying,
-                        brightColor = brightestColor,
-                        accentColor = accent,
-                        topPadding = spectrumTopPadding,
-                        drawMode = audioMotionMode,
-                        barColorMode = audioMotionBarColorMode,
-                        sensitivity = audioMotionSensitivity,
-                        gradient = audioMotionGradient,
-                        minFreqHz = audioMotionMinFreq,
-                        maxFreqHz = audioMotionMaxFreq,
-                        frequencyScale = audioMotionFrequencyScale,
-                        linearAmplitude = audioMotionLinearAmplitude,
-                        fftSize = audioMotionFftSize,
-                        ledBars = audioMotionLedBars,
-                        roundBars = audioMotionRoundBars,
-                        barWidthDp = spectrumBarWidthDp,
-                        showPeakCaps = spectrumShowPeakCaps,
-                        showReflection = spectrumShowReflection,
-                        showScaleX = audioMotionShowScaleX,
-                        showScaleY = audioMotionShowScaleY,
-                        showProgressBar = audioMotionShowProgressBar,
-                        playbackProgress = run {
-                            val durationMs = currentSong?.duration ?: 0L
-                            if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                        },
-                        mirrorMode = audioMotionMirrorMode,
-                        smoothing = audioMotionSmoothing,
-                        targetFps = spectrumTargetFps,
-                        vinylProgress = 0f,
-                        resetTrigger = currentSong?.path,
-                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    val currentPlaybackProgress = run {
+                        val durationMs = currentSong?.duration ?: 0L
+                        if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                    }
+                    val showSplitLyrics = spectrumSplitMode != 0 && splitSecondaryContent == 1
+                    val cleanHideSplitLyrics = spectrumCleanScreen && cleanHideLyrics
+                    val secondaryPaneIsLyrics = showSplitLyrics && !cleanHideSplitLyrics
+                    when (spectrumSplitMode) {
+                        1 -> {
+                            // 上下分屏：上屏使用主屏参数，下屏可切换为副屏频谱或完整滚动歌词；封面/背景/帧率统一控制
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                FullScreenAudioMotionSpectrumView(
+                                    audioSpectrum = audioSpectrum,
+                                    audioSpectrumState = audioSpectrumState,
+                                    isPlaying = isPlaying,
+                                    brightColor = brightestColor,
+                                    accentColor = accent,
+                                    topPadding = spectrumTopPadding,
+                                    drawMode = audioMotionMode,
+                                    barColorMode = audioMotionBarColorMode,
+                                    sensitivity = audioMotionSensitivity,
+                                    gradient = audioMotionGradient,
+                                    minFreqHz = audioMotionMinFreq,
+                                    maxFreqHz = audioMotionMaxFreq,
+                                    frequencyScale = audioMotionFrequencyScale,
+                                    linearAmplitude = audioMotionLinearAmplitude,
+                                    fftSize = audioMotionFftSize,
+                                    ledBars = audioMotionLedBars,
+                                    roundBars = audioMotionRoundBars,
+                                    barWidthDp = spectrumBarWidthDp,
+                                    showPeakCaps = spectrumShowPeakCaps,
+                                    showReflection = spectrumShowReflection,
+                                    showScaleX = audioMotionShowScaleX,
+                                    showScaleY = audioMotionShowScaleY,
+                                    showProgressBar = audioMotionShowProgressBar,
+                                    playbackProgress = currentPlaybackProgress,
+                                    mirrorMode = audioMotionMirrorMode,
+                                    smoothing = audioMotionSmoothing,
+                                    targetFps = spectrumTargetFps,
+                                    vinylProgress = 0f,
+                                    resetTrigger = currentSong?.path,
+                                    onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                    onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                )
+                                if (!showSplitLyrics) {
+                                    Spacer(Modifier.height(6.dp))
+                                    FullScreenAudioMotionSpectrumView(
+                                        audioSpectrum = audioSpectrum,
+                                        audioSpectrumState = audioSpectrumState,
+                                        isPlaying = isPlaying,
+                                        brightColor = brightestColor,
+                                        accentColor = accent,
+                                        topPadding = 8.dp,
+                                        drawMode = secMode,
+                                        barColorMode = secBarColorMode,
+                                        sensitivity = secSensitivity,
+                                        gradient = secGradient,
+                                        minFreqHz = secMinFreq,
+                                        maxFreqHz = secMaxFreq,
+                                        frequencyScale = secFrequencyScale,
+                                        linearAmplitude = secLinearAmplitude,
+                                        fftSize = secFftSize,
+                                        ledBars = secLedBars,
+                                        roundBars = secRoundBars,
+                                        barWidthDp = secBarWidthDp,
+                                        showPeakCaps = secShowPeakCaps,
+                                        showReflection = secShowReflection,
+                                        showScaleX = secShowScaleX,
+                                        showScaleY = secShowScaleY,
+                                        showProgressBar = secShowProgressBar,
+                                        playbackProgress = currentPlaybackProgress,
+                                        mirrorMode = secMirrorMode,
+                                        smoothing = secSmoothing,
+                                        targetFps = spectrumTargetFps,
+                                        vinylProgress = 0f,
+                                        resetTrigger = currentSong?.path,
+                                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                } else if (secondaryPaneIsLyrics) {
+                                    Spacer(Modifier.height(6.dp))
+                                    ComposeLyricView(
+                                        song = song,
+                                        positionMs = positionMs,
+                                        isPlaying = isPlaying,
+                                        displayTranslation = displayTranslation,
+                                        displayRoma = displayRoma,
+                                        textColor = lyricTextColor,
+                                        dimColor = resolvedLyricColor.dim,
+                                        secondaryColor = resolvedLyricColor.secondary,
+                                        rainbowText = resolvedLyricColor.rainbow,
+                                        fontSizeSp = lyricFontSizeSp,
+                                        lineHorizontalPadding = 18.dp,
+                                        textPosition = LyricTextPosition.Center,
+                                        blurEnabled = lyricBlurEnabled,
+                                        relativeLineProgressEnabled = relativeLineProgressEnabled,
+                                        highlightAll = lyricHighlightAllEnabled,
+                                        karaokeGlowEnabled = karaokeGlowEnabled,
+                                        karaokeLiftEnabled = karaokeLiftEnabled,
+                                        topPadding = 12.dp,
+                                        bottomPadding = 28.dp,
+                                        onLineClick = onSeek,
+                                        onDoubleTap = onPlayPause,
+                                        interactionEnabled = interactionEnabled,
+                                        swipeRightGestureEnabled = false,
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                        2 -> {
+                            // 左右分屏：左屏使用主屏参数，右屏可切换为副屏频谱或完整滚动歌词；封面/背景/帧率统一控制
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                FullScreenAudioMotionSpectrumView(
+                                    audioSpectrum = audioSpectrum,
+                                    audioSpectrumState = audioSpectrumState,
+                                    isPlaying = isPlaying,
+                                    brightColor = brightestColor,
+                                    accentColor = accent,
+                                    topPadding = spectrumTopPadding,
+                                    drawMode = audioMotionMode,
+                                    barColorMode = audioMotionBarColorMode,
+                                    sensitivity = audioMotionSensitivity,
+                                    gradient = audioMotionGradient,
+                                    minFreqHz = audioMotionMinFreq,
+                                    maxFreqHz = audioMotionMaxFreq,
+                                    frequencyScale = audioMotionFrequencyScale,
+                                    linearAmplitude = audioMotionLinearAmplitude,
+                                    fftSize = audioMotionFftSize,
+                                    ledBars = audioMotionLedBars,
+                                    roundBars = audioMotionRoundBars,
+                                    barWidthDp = spectrumBarWidthDp,
+                                    showPeakCaps = spectrumShowPeakCaps,
+                                    showReflection = spectrumShowReflection,
+                                    showScaleX = audioMotionShowScaleX,
+                                    showScaleY = audioMotionShowScaleY,
+                                    showProgressBar = audioMotionShowProgressBar,
+                                    playbackProgress = currentPlaybackProgress,
+                                    mirrorMode = audioMotionMirrorMode,
+                                    smoothing = audioMotionSmoothing,
+                                    targetFps = spectrumTargetFps,
+                                    vinylProgress = 0f,
+                                    resetTrigger = currentSong?.path,
+                                    onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                    onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                    modifier = Modifier.fillMaxHeight().weight(1f),
+                                )
+                                if (!showSplitLyrics) {
+                                    Spacer(Modifier.width(6.dp))
+                                    FullScreenAudioMotionSpectrumView(
+                                        audioSpectrum = audioSpectrum,
+                                        audioSpectrumState = audioSpectrumState,
+                                        isPlaying = isPlaying,
+                                        brightColor = brightestColor,
+                                        accentColor = accent,
+                                        topPadding = spectrumTopPadding,
+                                        drawMode = secMode,
+                                        barColorMode = secBarColorMode,
+                                        sensitivity = secSensitivity,
+                                        gradient = secGradient,
+                                        minFreqHz = secMinFreq,
+                                        maxFreqHz = secMaxFreq,
+                                        frequencyScale = secFrequencyScale,
+                                        linearAmplitude = secLinearAmplitude,
+                                        fftSize = secFftSize,
+                                        ledBars = secLedBars,
+                                        roundBars = secRoundBars,
+                                        barWidthDp = secBarWidthDp,
+                                        showPeakCaps = secShowPeakCaps,
+                                        showReflection = secShowReflection,
+                                        showScaleX = secShowScaleX,
+                                        showScaleY = secShowScaleY,
+                                        showProgressBar = secShowProgressBar,
+                                        playbackProgress = currentPlaybackProgress,
+                                        mirrorMode = secMirrorMode,
+                                        smoothing = secSmoothing,
+                                        targetFps = spectrumTargetFps,
+                                        vinylProgress = 0f,
+                                        resetTrigger = currentSong?.path,
+                                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                    )
+                                } else if (secondaryPaneIsLyrics) {
+                                    Spacer(Modifier.width(6.dp))
+                                    ComposeLyricView(
+                                        song = song,
+                                        positionMs = positionMs,
+                                        isPlaying = isPlaying,
+                                        displayTranslation = displayTranslation,
+                                        displayRoma = displayRoma,
+                                        textColor = lyricTextColor,
+                                        dimColor = resolvedLyricColor.dim,
+                                        secondaryColor = resolvedLyricColor.secondary,
+                                        rainbowText = resolvedLyricColor.rainbow,
+                                        fontSizeSp = lyricFontSizeSp,
+                                        lineHorizontalPadding = 16.dp,
+                                        textPosition = LyricTextPosition.Center,
+                                        blurEnabled = lyricBlurEnabled,
+                                        relativeLineProgressEnabled = relativeLineProgressEnabled,
+                                        highlightAll = lyricHighlightAllEnabled,
+                                        karaokeGlowEnabled = karaokeGlowEnabled,
+                                        karaokeLiftEnabled = karaokeLiftEnabled,
+                                        topPadding = spectrumTopPadding,
+                                        bottomPadding = 28.dp,
+                                        onLineClick = onSeek,
+                                        onDoubleTap = onPlayPause,
+                                        interactionEnabled = interactionEnabled,
+                                        swipeRightGestureEnabled = false,
+                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            FullScreenAudioMotionSpectrumView(
+                                audioSpectrum = audioSpectrum,
+                                audioSpectrumState = audioSpectrumState,
+                                isPlaying = isPlaying,
+                                brightColor = brightestColor,
+                                accentColor = accent,
+                                topPadding = spectrumTopPadding,
+                                drawMode = audioMotionMode,
+                                barColorMode = audioMotionBarColorMode,
+                                sensitivity = audioMotionSensitivity,
+                                gradient = audioMotionGradient,
+                                minFreqHz = audioMotionMinFreq,
+                                maxFreqHz = audioMotionMaxFreq,
+                                frequencyScale = audioMotionFrequencyScale,
+                                linearAmplitude = audioMotionLinearAmplitude,
+                                fftSize = audioMotionFftSize,
+                                ledBars = audioMotionLedBars,
+                                roundBars = audioMotionRoundBars,
+                                barWidthDp = spectrumBarWidthDp,
+                                showPeakCaps = spectrumShowPeakCaps,
+                                showReflection = spectrumShowReflection,
+                                showScaleX = audioMotionShowScaleX,
+                                showScaleY = audioMotionShowScaleY,
+                                showProgressBar = audioMotionShowProgressBar,
+                                playbackProgress = currentPlaybackProgress,
+                                mirrorMode = audioMotionMirrorMode,
+                                smoothing = audioMotionSmoothing,
+                                targetFps = spectrumTargetFps,
+                                vinylProgress = 0f,
+                                resetTrigger = currentSong?.path,
+                                onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    }
                 } else {
                     ComposeLyricView(
                         song = song,
@@ -710,8 +1000,10 @@ fun LyricPage(
                 }
             }
 
-            val activeSpectrumLyric = remember(song, positionMs, displayTranslation, showBarSpectrum, spectrumShowLyrics) {
-                if (!showBarSpectrum || !spectrumShowLyrics) {
+            // 分屏已指定显示歌词时，自动关闭顶部横向歌词避免重复显示
+            val topLyricsEffective = spectrumShowLyrics && !(spectrumSplitMode != 0 && splitSecondaryContent == 1)
+            val activeSpectrumLyric = remember(song, positionMs, displayTranslation, showBarSpectrum, topLyricsEffective) {
+                if (!showBarSpectrum || !topLyricsEffective) {
                     null
                 } else {
                     resolveActiveSpectrumLyric(
@@ -722,11 +1014,11 @@ fun LyricPage(
                 }
             }
             val cleanActive = showBarSpectrum && spectrumCleanScreen
-            val hideSongInfo = cleanActive && cleanHideSongInfo
-            val hideLyrics = cleanActive && cleanHideLyrics
-            val hideControls = cleanActive && cleanHideControls
-            val showHeaderInlineLyric = showBarSpectrum && spectrumShowLyrics && !hideLyrics && containerSizePx.width >= with(LocalDensity.current) { 520.dp.toPx() }
-            val showPortraitSubHeaderLyric = showBarSpectrum && spectrumShowLyrics && !hideLyrics && containerSizePx.width > 0 && !showHeaderInlineLyric
+            val hideSongInfo = onlyCoverWall || (cleanActive && cleanHideSongInfo)
+            val hideLyrics = onlyCoverWall || (cleanActive && cleanHideLyrics)
+            val hideControls = onlyCoverWall || (cleanActive && cleanHideControls)
+            val showHeaderInlineLyric = showBarSpectrum && topLyricsEffective && !hideLyrics && containerSizePx.width >= with(LocalDensity.current) { 520.dp.toPx() }
+            val showPortraitSubHeaderLyric = showBarSpectrum && topLyricsEffective && !hideLyrics && containerSizePx.width > 0 && !showHeaderInlineLyric
 
             when (lyricTopLayoutStyle) {
                 LyricTopLayoutStyle.Current -> {
@@ -760,6 +1052,7 @@ fun LyricPage(
                             showHeaderInlineLyricSlot = showHeaderInlineLyric,
                             hideSongInfo = hideSongInfo,
                             hideControls = hideControls,
+                            keepSpectrumSettingsVisible = onlyCoverWall,
                             vinylProgress = vinylProgress,
                             showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f && !hideSongInfo,
                             onCoverClick = {
@@ -799,6 +1092,7 @@ fun LyricPage(
                             showHeaderInlineLyricSlot = showHeaderInlineLyric,
                             hideSongInfo = hideSongInfo,
                             hideControls = hideControls,
+                            keepSpectrumSettingsVisible = onlyCoverWall,
                             modifier = headerSwipeModifier
                                 .padding(start = 18.dp, top = 4.dp, end = 18.dp)
                         )
@@ -836,6 +1130,7 @@ fun LyricPage(
                                 showHeaderInlineLyricSlot = showHeaderInlineLyric,
                                 hideSongInfo = hideSongInfo,
                                 hideControls = hideControls,
+                                keepSpectrumSettingsVisible = onlyCoverWall,
                                 vinylProgress = vinylProgress,
                                 showCover = showHeaderCover && !lyricMoreOverlayMounted && vinylProgress <= 0.02f && !hideSongInfo,
                                 onCoverClick = {
@@ -1006,78 +1301,232 @@ fun LyricPage(
             onDismiss = { lyricShareMode = null },
         )
 
+        val editSec = spectrumSplitMode != 0 && splitSecondaryContent == 0 && editingSecondaryPane
         LyricSpectrumSettingsDialog(
             show = showSpectrumSettings,
-            audioMotionMode = audioMotionMode,
-            audioMotionBarColorMode = audioMotionBarColorMode,
-            audioMotionSensitivity = audioMotionSensitivity,
-            audioMotionGradient = audioMotionGradient,
-            audioMotionLedBars = audioMotionLedBars,
-            audioMotionRoundBars = audioMotionRoundBars,
-            audioMotionMirrorMode = audioMotionMirrorMode,
-            audioMotionSmoothing = audioMotionSmoothing,
+            splitMode = spectrumSplitMode,
+            splitSecondaryContent = splitSecondaryContent,
+            editingSecondaryPane = editSec,
+            onSplitModeChange = { mode ->
+                val clamped = mode.coerceIn(0, 2)
+                spectrumSplitMode = clamped
+                AppPreferences.UI.AudioMotion.splitMode = clamped
+                if (clamped == 0) editingSecondaryPane = false
+            },
+            onSplitSecondaryContentChange = { content ->
+                val clamped = content.coerceIn(0, 1)
+                splitSecondaryContent = clamped
+                AppPreferences.UI.AudioMotion.splitSecondaryContent = clamped
+                if (clamped == 1) {
+                    editingSecondaryPane = false
+                }
+            },
+            onEditingSecondaryPaneChange = { isSec ->
+                editingSecondaryPane = isSec
+            },
+            audioMotionMode = if (editSec) secMode else audioMotionMode,
+            audioMotionBarColorMode = if (editSec) secBarColorMode else audioMotionBarColorMode,
+            audioMotionSensitivity = if (editSec) secSensitivity else audioMotionSensitivity,
+            audioMotionGradient = if (editSec) secGradient else audioMotionGradient,
+            audioMotionLedBars = if (editSec) secLedBars else audioMotionLedBars,
+            audioMotionRoundBars = if (editSec) secRoundBars else audioMotionRoundBars,
+            audioMotionMirrorMode = if (editSec) secMirrorMode else audioMotionMirrorMode,
+            audioMotionSmoothing = if (editSec) secSmoothing else audioMotionSmoothing,
             audioMotionSyncOffsetMs = audioMotionSyncOffsetMs,
-            audioMotionMinFreq = audioMotionMinFreq,
-            audioMotionMaxFreq = audioMotionMaxFreq,
-            audioMotionFrequencyScale = audioMotionFrequencyScale,
-            audioMotionLinearAmplitude = audioMotionLinearAmplitude,
-            audioMotionFftSize = audioMotionFftSize,
-            audioMotionShowScaleX = audioMotionShowScaleX,
-            audioMotionShowScaleY = audioMotionShowScaleY,
-            audioMotionShowProgressBar = audioMotionShowProgressBar,
+            audioMotionMinFreq = if (editSec) secMinFreq else audioMotionMinFreq,
+            audioMotionMaxFreq = if (editSec) secMaxFreq else audioMotionMaxFreq,
+            audioMotionFrequencyScale = if (editSec) secFrequencyScale else audioMotionFrequencyScale,
+            audioMotionLinearAmplitude = if (editSec) secLinearAmplitude else audioMotionLinearAmplitude,
+            audioMotionFftSize = if (editSec) secFftSize else audioMotionFftSize,
+            audioMotionShowScaleX = if (editSec) secShowScaleX else audioMotionShowScaleX,
+            audioMotionShowScaleY = if (editSec) secShowScaleY else audioMotionShowScaleY,
+            audioMotionShowProgressBar = if (editSec) secShowProgressBar else audioMotionShowProgressBar,
             audioMotionSolidBgEnabled = audioMotionSolidBgEnabled,
             audioMotionSolidBgColorArgb = audioMotionSolidBgColorArgb,
             targetFps = spectrumTargetFps,
-            barWidthDp = spectrumBarWidthDp,
-            showPeakCaps = spectrumShowPeakCaps,
-            showReflection = spectrumShowReflection,
+            barWidthDp = if (editSec) secBarWidthDp else spectrumBarWidthDp,
+            showPeakCaps = if (editSec) secShowPeakCaps else spectrumShowPeakCaps,
+            showReflection = if (editSec) secShowReflection else spectrumShowReflection,
             vinylCoverAlpha = vinylCoverAlpha,
             vinylCoverScale = vinylCoverScale,
             showLyrics = spectrumShowLyrics,
             cleanHideSongInfo = cleanHideSongInfo,
             cleanHideLyrics = cleanHideLyrics,
             cleanHideControls = cleanHideControls,
+            coverWallEnabled = coverWallEnabled,
+            coverWallStacked = coverWallStacked,
+            coverWallSource = coverWallSource,
+            coverWallOpacity = coverWallOpacity,
+            coverWallDriftSpeed = coverWallDriftSpeed,
+            coverWallCellDp = coverWallCellDp,
+            coverWallBlurDp = coverWallBlurDp,
+            coverWallOnly = coverWallOnly,
+            coverWallMaskEnabled = coverWallMaskEnabled,
+            coverWallMaskOpacity = coverWallMaskOpacity,
+            coverWallMaskBrightness = coverWallMaskBrightness,
+            coverWallFlipEnabled = coverWallFlipEnabled,
+            coverWallRefreshIntervalSec = coverWallRefreshIntervalSec,
+            onCoverWallEnabledChange = { enabled ->
+                coverWallEnabled = enabled
+                AppPreferences.UI.AudioMotion.coverWallEnabled = enabled
+                if (!enabled && coverWallOnly) {
+                    coverWallOnly = false
+                    AppPreferences.UI.AudioMotion.coverWallOnly = false
+                }
+            },
+            onCoverWallStackedChange = { stacked ->
+                coverWallStacked = stacked
+                AppPreferences.UI.AudioMotion.coverWallStacked = stacked
+            },
+            onCoverWallSourceChange = { source ->
+                val clamped = source.coerceIn(0, 2)
+                coverWallSource = clamped
+                AppPreferences.UI.AudioMotion.coverWallSource = clamped
+            },
+            onCoverWallOpacityChange = { value ->
+                val clamped = value.coerceIn(0.15f, 1.0f)
+                coverWallOpacity = clamped
+                AppPreferences.UI.AudioMotion.coverWallOpacity = clamped
+            },
+            onCoverWallDriftSpeedChange = { value ->
+                val clamped = value.coerceIn(0f, 2.0f)
+                coverWallDriftSpeed = clamped
+                AppPreferences.UI.AudioMotion.coverWallDriftSpeed = clamped
+            },
+            onCoverWallCellDpChange = { value ->
+                val clamped = value.coerceIn(72f, 160f)
+                coverWallCellDp = clamped
+                AppPreferences.UI.AudioMotion.coverWallCellDp = clamped
+            },
+            onCoverWallBlurDpChange = { value ->
+                val clamped = value.coerceIn(0f, 24f)
+                coverWallBlurDp = clamped
+                AppPreferences.UI.AudioMotion.coverWallBlurDp = clamped
+            },
+            onCoverWallMaskEnabledChange = { enabled ->
+                coverWallMaskEnabled = enabled
+                AppPreferences.UI.AudioMotion.coverWallMaskEnabled = enabled
+            },
+            onCoverWallMaskOpacityChange = { value ->
+                val clamped = value.coerceIn(0f, 0.9f)
+                coverWallMaskOpacity = clamped
+                AppPreferences.UI.AudioMotion.coverWallMaskOpacity = clamped
+            },
+            onCoverWallMaskBrightnessChange = { value ->
+                val clamped = value.coerceIn(0f, 1f)
+                coverWallMaskBrightness = clamped
+                AppPreferences.UI.AudioMotion.coverWallMaskBrightness = clamped
+            },
+            onCoverWallFlipEnabledChange = { enabled ->
+                coverWallFlipEnabled = enabled
+                AppPreferences.UI.AudioMotion.coverWallFlipEnabled = enabled
+            },
+            onCoverWallRefreshIntervalSecChange = { sec ->
+                val clamped = sec.coerceIn(0, 300)
+                coverWallRefreshIntervalSec = clamped
+                AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec = clamped
+            },
+            onCoverWallOnlyChange = { enabled ->
+                coverWallOnly = enabled
+                AppPreferences.UI.AudioMotion.coverWallOnly = enabled
+                if (enabled) {
+                    if (!coverWallEnabled) {
+                        coverWallEnabled = true
+                        AppPreferences.UI.AudioMotion.coverWallEnabled = true
+                    }
+                    // 进入「只显示封面」模式后自动关闭设置弹窗，立刻呈现纯净可点击封面墙
+                    showSpectrumSettings = false
+                }
+            },
             onAudioMotionModeChange = { mode ->
-                audioMotionMode = mode
-                AppPreferences.UI.AudioMotion.mode = mode.value
+                if (editSec) {
+                    secMode = mode
+                    AppPreferences.UI.AudioMotion.Secondary.mode = mode.value
+                } else {
+                    audioMotionMode = mode
+                    AppPreferences.UI.AudioMotion.mode = mode.value
+                }
             },
             onAudioMotionBarColorModeChange = { colorMode ->
-                audioMotionBarColorMode = colorMode
-                AppPreferences.UI.AudioMotion.barColorMode = colorMode.value
+                if (editSec) {
+                    secBarColorMode = colorMode
+                    AppPreferences.UI.AudioMotion.Secondary.barColorMode = colorMode.value
+                } else {
+                    audioMotionBarColorMode = colorMode
+                    AppPreferences.UI.AudioMotion.barColorMode = colorMode.value
+                }
             },
             onAudioMotionSensitivityChange = { sens ->
-                audioMotionSensitivity = sens
-                AppPreferences.UI.AudioMotion.sensitivity = sens.value
+                if (editSec) {
+                    secSensitivity = sens
+                    AppPreferences.UI.AudioMotion.Secondary.sensitivity = sens.value
+                } else {
+                    audioMotionSensitivity = sens
+                    AppPreferences.UI.AudioMotion.sensitivity = sens.value
+                }
             },
             onAudioMotionGradientChange = { gradient ->
-                audioMotionGradient = gradient
-                AppPreferences.UI.AudioMotion.gradient = gradient.id
+                if (editSec) {
+                    secGradient = gradient
+                    AppPreferences.UI.AudioMotion.Secondary.gradient = gradient.id
+                } else {
+                    audioMotionGradient = gradient
+                    AppPreferences.UI.AudioMotion.gradient = gradient.id
+                }
             },
             onAudioMotionLedBarsChange = { enabled ->
-                audioMotionLedBars = enabled
-                AppPreferences.UI.AudioMotion.ledBars = enabled
-                if (enabled && audioMotionRoundBars) {
-                    audioMotionRoundBars = false
-                    AppPreferences.UI.AudioMotion.roundBars = false
+                if (editSec) {
+                    secLedBars = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.ledBars = enabled
+                    if (enabled && secRoundBars) {
+                        secRoundBars = false
+                        AppPreferences.UI.AudioMotion.Secondary.roundBars = false
+                    }
+                } else {
+                    audioMotionLedBars = enabled
+                    AppPreferences.UI.AudioMotion.ledBars = enabled
+                    if (enabled && audioMotionRoundBars) {
+                        audioMotionRoundBars = false
+                        AppPreferences.UI.AudioMotion.roundBars = false
+                    }
                 }
             },
             onAudioMotionRoundBarsChange = { enabled ->
-                audioMotionRoundBars = enabled
-                AppPreferences.UI.AudioMotion.roundBars = enabled
-                if (enabled && audioMotionLedBars) {
-                    audioMotionLedBars = false
-                    AppPreferences.UI.AudioMotion.ledBars = false
+                if (editSec) {
+                    secRoundBars = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.roundBars = enabled
+                    if (enabled && secLedBars) {
+                        secLedBars = false
+                        AppPreferences.UI.AudioMotion.Secondary.ledBars = false
+                    }
+                } else {
+                    audioMotionRoundBars = enabled
+                    AppPreferences.UI.AudioMotion.roundBars = enabled
+                    if (enabled && audioMotionLedBars) {
+                        audioMotionLedBars = false
+                        AppPreferences.UI.AudioMotion.ledBars = false
+                    }
                 }
             },
             onAudioMotionMirrorModeChange = { mode ->
                 val clamped = mode.coerceIn(-1, 1)
-                audioMotionMirrorMode = clamped
-                AppPreferences.UI.AudioMotion.mirrorMode = clamped
+                if (editSec) {
+                    secMirrorMode = clamped
+                    AppPreferences.UI.AudioMotion.Secondary.mirrorMode = clamped
+                } else {
+                    audioMotionMirrorMode = clamped
+                    AppPreferences.UI.AudioMotion.mirrorMode = clamped
+                }
             },
             onAudioMotionSmoothingChange = { value ->
                 val clamped = value.coerceIn(0.0f, 0.95f)
-                audioMotionSmoothing = clamped
-                AppPreferences.UI.AudioMotion.smoothing = clamped
+                if (editSec) {
+                    secSmoothing = clamped
+                    AppPreferences.UI.AudioMotion.Secondary.smoothing = clamped
+                } else {
+                    audioMotionSmoothing = clamped
+                    AppPreferences.UI.AudioMotion.smoothing = clamped
+                }
             },
             onAudioMotionSyncOffsetMsChange = { value ->
                 val clamped = value.coerceIn(0, 800)
@@ -1085,46 +1534,96 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.syncOffsetMs = clamped
             },
             onAudioMotionMinFreqChange = { minFreq ->
-                audioMotionMinFreq = minFreq
-                AppPreferences.UI.AudioMotion.minFreq = minFreq
-                if (audioMotionMaxFreq <= minFreq) {
-                    val nextMax = AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > minFreq } ?: 22000
-                    audioMotionMaxFreq = nextMax
-                    AppPreferences.UI.AudioMotion.maxFreq = nextMax
+                if (editSec) {
+                    secMinFreq = minFreq
+                    AppPreferences.UI.AudioMotion.Secondary.minFreq = minFreq
+                    if (secMaxFreq <= minFreq) {
+                        val nextMax = AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > minFreq } ?: 22000
+                        secMaxFreq = nextMax
+                        AppPreferences.UI.AudioMotion.Secondary.maxFreq = nextMax
+                    }
+                } else {
+                    audioMotionMinFreq = minFreq
+                    AppPreferences.UI.AudioMotion.minFreq = minFreq
+                    if (audioMotionMaxFreq <= minFreq) {
+                        val nextMax = AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > minFreq } ?: 22000
+                        audioMotionMaxFreq = nextMax
+                        AppPreferences.UI.AudioMotion.maxFreq = nextMax
+                    }
                 }
             },
             onAudioMotionMaxFreqChange = { maxFreq ->
-                val validMax = if (maxFreq <= audioMotionMinFreq) {
-                    AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > audioMotionMinFreq } ?: 22000
+                if (editSec) {
+                    val validMax = if (maxFreq <= secMinFreq) {
+                        AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > secMinFreq } ?: 22000
+                    } else {
+                        maxFreq
+                    }
+                    secMaxFreq = validMax
+                    AppPreferences.UI.AudioMotion.Secondary.maxFreq = validMax
                 } else {
-                    maxFreq
+                    val validMax = if (maxFreq <= audioMotionMinFreq) {
+                        AUDIOMOTION_MAX_FREQ_OPTIONS.firstOrNull { it > audioMotionMinFreq } ?: 22000
+                    } else {
+                        maxFreq
+                    }
+                    audioMotionMaxFreq = validMax
+                    AppPreferences.UI.AudioMotion.maxFreq = validMax
                 }
-                audioMotionMaxFreq = validMax
-                AppPreferences.UI.AudioMotion.maxFreq = validMax
             },
             onAudioMotionFrequencyScaleChange = { scale ->
-                audioMotionFrequencyScale = scale
-                AppPreferences.UI.AudioMotion.frequencyScale = scale.value
+                if (editSec) {
+                    secFrequencyScale = scale
+                    AppPreferences.UI.AudioMotion.Secondary.frequencyScale = scale.value
+                } else {
+                    audioMotionFrequencyScale = scale
+                    AppPreferences.UI.AudioMotion.frequencyScale = scale.value
+                }
             },
             onAudioMotionLinearAmplitudeChange = { linear ->
-                audioMotionLinearAmplitude = linear
-                AppPreferences.UI.AudioMotion.linearAmplitude = linear
+                if (editSec) {
+                    secLinearAmplitude = linear
+                    AppPreferences.UI.AudioMotion.Secondary.linearAmplitude = linear
+                } else {
+                    audioMotionLinearAmplitude = linear
+                    AppPreferences.UI.AudioMotion.linearAmplitude = linear
+                }
             },
             onAudioMotionFftSizeChange = { size ->
-                audioMotionFftSize = size
-                AppPreferences.UI.AudioMotion.fftSize = size
+                if (editSec) {
+                    secFftSize = size
+                    AppPreferences.UI.AudioMotion.Secondary.fftSize = size
+                } else {
+                    audioMotionFftSize = size
+                    AppPreferences.UI.AudioMotion.fftSize = size
+                }
             },
             onAudioMotionShowScaleXChange = { enabled ->
-                audioMotionShowScaleX = enabled
-                AppPreferences.UI.AudioMotion.showScaleX = enabled
+                if (editSec) {
+                    secShowScaleX = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.showScaleX = enabled
+                } else {
+                    audioMotionShowScaleX = enabled
+                    AppPreferences.UI.AudioMotion.showScaleX = enabled
+                }
             },
             onAudioMotionShowScaleYChange = { enabled ->
-                audioMotionShowScaleY = enabled
-                AppPreferences.UI.AudioMotion.showScaleY = enabled
+                if (editSec) {
+                    secShowScaleY = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.showScaleY = enabled
+                } else {
+                    audioMotionShowScaleY = enabled
+                    AppPreferences.UI.AudioMotion.showScaleY = enabled
+                }
             },
             onAudioMotionShowProgressBarChange = { enabled ->
-                audioMotionShowProgressBar = enabled
-                AppPreferences.UI.AudioMotion.showProgressBar = enabled
+                if (editSec) {
+                    secShowProgressBar = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.showProgressBar = enabled
+                } else {
+                    audioMotionShowProgressBar = enabled
+                    AppPreferences.UI.AudioMotion.showProgressBar = enabled
+                }
             },
             onAudioMotionSolidBgEnabledChange = { enabled ->
                 audioMotionSolidBgEnabled = enabled
@@ -1137,18 +1636,33 @@ fun LyricPage(
             },
             onBarWidthChange = { newWidth ->
                 val clamped = newWidth.coerceIn(3f, 16f)
-                spectrumBarWidthDp = clamped
-                AppPreferences.UI.lyricSpectrumBarWidthDp = clamped
+                if (editSec) {
+                    secBarWidthDp = clamped
+                    AppPreferences.UI.AudioMotion.Secondary.barWidthDp = clamped
+                } else {
+                    spectrumBarWidthDp = clamped
+                    AppPreferences.UI.lyricSpectrumBarWidthDp = clamped
+                }
             },
             onShowPeakCapsChange = { enabled ->
-                spectrumShowPeakCaps = enabled
-                AppPreferences.UI.lyricSpectrumShowPeakCaps = enabled
-                AppPreferences.UI.AudioMotion.showPeaks = enabled
+                if (editSec) {
+                    secShowPeakCaps = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.showPeaks = enabled
+                } else {
+                    spectrumShowPeakCaps = enabled
+                    AppPreferences.UI.lyricSpectrumShowPeakCaps = enabled
+                    AppPreferences.UI.AudioMotion.showPeaks = enabled
+                }
             },
             onShowReflectionChange = { enabled ->
-                spectrumShowReflection = enabled
-                AppPreferences.UI.lyricSpectrumShowReflection = enabled
-                AppPreferences.UI.AudioMotion.reflexEnabled = enabled
+                if (editSec) {
+                    secShowReflection = enabled
+                    AppPreferences.UI.AudioMotion.Secondary.reflexEnabled = enabled
+                } else {
+                    spectrumShowReflection = enabled
+                    AppPreferences.UI.lyricSpectrumShowReflection = enabled
+                    AppPreferences.UI.AudioMotion.reflexEnabled = enabled
+                }
             },
             onVinylCoverAlphaChange = { alpha ->
                 val clamped = alpha.coerceIn(0.15f, 1.0f)
@@ -1182,6 +1696,75 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.cleanHideControls = enabled
             },
             onResetDefaults = {
+                coverWallEnabled = false
+                coverWallStacked = false
+                coverWallSource = 0
+                coverWallOpacity = 0.55f
+                coverWallDriftSpeed = 0.6f
+                coverWallCellDp = 112f
+                coverWallBlurDp = 2f
+                coverWallOnly = false
+                coverWallMaskEnabled = false
+                coverWallMaskOpacity = 0.35f
+                coverWallMaskBrightness = 0f
+                coverWallFlipEnabled = false
+                coverWallRefreshIntervalSec = 0
+                AppPreferences.UI.AudioMotion.coverWallEnabled = false
+                AppPreferences.UI.AudioMotion.coverWallStacked = false
+                AppPreferences.UI.AudioMotion.coverWallSource = 0
+                AppPreferences.UI.AudioMotion.coverWallOpacity = 0.55f
+                AppPreferences.UI.AudioMotion.coverWallDriftSpeed = 0.6f
+                AppPreferences.UI.AudioMotion.coverWallCellDp = 112f
+                AppPreferences.UI.AudioMotion.coverWallBlurDp = 2f
+                AppPreferences.UI.AudioMotion.coverWallOnly = false
+                AppPreferences.UI.AudioMotion.coverWallMaskEnabled = false
+                AppPreferences.UI.AudioMotion.coverWallMaskOpacity = 0.35f
+                AppPreferences.UI.AudioMotion.coverWallMaskBrightness = 0f
+                AppPreferences.UI.AudioMotion.coverWallFlipEnabled = false
+                AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec = 0
+                spectrumSplitMode = 0
+                splitSecondaryContent = 0
+                editingSecondaryPane = false
+                AppPreferences.UI.AudioMotion.splitMode = 0
+                AppPreferences.UI.AudioMotion.splitSecondaryContent = 0
+                secMode = AudioMotionDrawMode.Graph
+                secBarColorMode = AudioMotionBarColorMode.Gradient
+                secSensitivity = AudioMotionSensitivity.Medium
+                secGradient = AudioMotionGradient.Prism
+                secLedBars = false
+                secRoundBars = false
+                secMirrorMode = 0
+                secSmoothing = 0.70f
+                secMinFreq = 20
+                secMaxFreq = 20000
+                secFrequencyScale = AudioMotionFrequencyScale.Log
+                secLinearAmplitude = true
+                secFftSize = 4096
+                secShowScaleX = true
+                secShowScaleY = true
+                secShowProgressBar = false
+                secBarWidthDp = 7.5f
+                secShowPeakCaps = true
+                secShowReflection = true
+                AppPreferences.UI.AudioMotion.Secondary.mode = AudioMotionDrawMode.Graph.value
+                AppPreferences.UI.AudioMotion.Secondary.barColorMode = AudioMotionBarColorMode.Gradient.value
+                AppPreferences.UI.AudioMotion.Secondary.sensitivity = AudioMotionSensitivity.Medium.value
+                AppPreferences.UI.AudioMotion.Secondary.gradient = AudioMotionGradient.Prism.id
+                AppPreferences.UI.AudioMotion.Secondary.ledBars = false
+                AppPreferences.UI.AudioMotion.Secondary.roundBars = false
+                AppPreferences.UI.AudioMotion.Secondary.mirrorMode = 0
+                AppPreferences.UI.AudioMotion.Secondary.smoothing = 0.70f
+                AppPreferences.UI.AudioMotion.Secondary.minFreq = 20
+                AppPreferences.UI.AudioMotion.Secondary.maxFreq = 20000
+                AppPreferences.UI.AudioMotion.Secondary.frequencyScale = AudioMotionFrequencyScale.Log.value
+                AppPreferences.UI.AudioMotion.Secondary.linearAmplitude = true
+                AppPreferences.UI.AudioMotion.Secondary.fftSize = 4096
+                AppPreferences.UI.AudioMotion.Secondary.showScaleX = true
+                AppPreferences.UI.AudioMotion.Secondary.showScaleY = true
+                AppPreferences.UI.AudioMotion.Secondary.showProgressBar = false
+                AppPreferences.UI.AudioMotion.Secondary.barWidthDp = 7.5f
+                AppPreferences.UI.AudioMotion.Secondary.showPeaks = true
+                AppPreferences.UI.AudioMotion.Secondary.reflexEnabled = true
                 audioMotionMode = AudioMotionDrawMode.Bars
                 audioMotionBarColorMode = AudioMotionBarColorMode.Gradient
                 audioMotionSensitivity = AudioMotionSensitivity.Medium
@@ -2259,6 +2842,7 @@ private fun LyricHeader(
     showHeaderInlineLyricSlot: Boolean = false,
     hideSongInfo: Boolean = false,
     hideControls: Boolean = false,
+    keepSpectrumSettingsVisible: Boolean = false,
     vinylProgress: Float = 0f,
     showCover: Boolean,
     onCoverClick: () -> Unit = {},
@@ -2381,45 +2965,48 @@ private fun LyricHeader(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .graphicsLayer { alpha = controlsAlpha },
+                modifier = Modifier.align(Alignment.CenterEnd),
             ) {
-                AnimatedVisibility(
-                    visible = showBarSpectrum,
-                    enter = fadeIn(androidx.compose.animation.core.tween(180)),
-                    exit = fadeOut(androidx.compose.animation.core.tween(140)),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = if (keepSpectrumSettingsVisible) 1f else controlsAlpha
+                    },
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LyricSpectrumSettingsButton(
-                            primaryColor = primaryColor,
-                            onClick = { if (!hideControls) onOpenSpectrumSettings() },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                }
-                LyricSpectrumToggleChip(
-                    showBarSpectrum = showBarSpectrum,
-                    primaryColor = primaryColor,
-                    secondaryColor = secondaryColor,
-                    onClick = { if (!hideControls) onToggleBarSpectrum() },
-                )
-                Spacer(Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .onGloballyPositioned { coordinates ->
-                            onMoreBoundsChanged(coordinates.boundsInRoot())
-                        }
-                        .clickable(enabled = !hideControls, onClick = onMore),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(moreIconRes),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(secondaryColor),
-                        modifier = Modifier.size(28.dp)
+                    LyricSpectrumSettingsButton(
+                        primaryColor = primaryColor,
+                        highContrast = keepSpectrumSettingsVisible,
+                        onClick = { if (!hideControls || keepSpectrumSettingsVisible) onOpenSpectrumSettings() },
                     )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
+                ) {
+                    LyricSpectrumToggleChip(
+                        showBarSpectrum = showBarSpectrum,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        onClick = { if (!hideControls) onToggleBarSpectrum() },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .onGloballyPositioned { coordinates ->
+                                onMoreBoundsChanged(coordinates.boundsInRoot())
+                            }
+                            .clickable(enabled = !hideControls, onClick = onMore),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(moreIconRes),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(secondaryColor),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2522,43 +3109,47 @@ private fun LyricHeader(
         Spacer(Modifier.width(12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
         ) {
-            AnimatedVisibility(
-                visible = showBarSpectrum,
-                enter = fadeIn(androidx.compose.animation.core.tween(180)),
-                exit = fadeOut(androidx.compose.animation.core.tween(140)),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer {
+                    alpha = if (keepSpectrumSettingsVisible) 1f else controlsAlpha
+                },
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    LyricSpectrumSettingsButton(
-                        primaryColor = primaryColor,
-                        onClick = { if (!hideControls) onOpenSpectrumSettings() },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-            }
-            LyricSpectrumToggleChip(
-                showBarSpectrum = showBarSpectrum,
-                primaryColor = primaryColor,
-                secondaryColor = secondaryColor,
-                onClick = { if (!hideControls) onToggleBarSpectrum() },
-            )
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(58.dp)
-                    .onGloballyPositioned { coordinates ->
-                        onMoreBoundsChanged(coordinates.boundsInRoot())
-                    }
-                    .clickable(enabled = !hideControls, onClick = onMore),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(moreIconRes),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(secondaryColor),
-                    modifier = Modifier.size(28.dp)
+                LyricSpectrumSettingsButton(
+                    primaryColor = primaryColor,
+                    highContrast = keepSpectrumSettingsVisible,
+                    onClick = { if (!hideControls || keepSpectrumSettingsVisible) onOpenSpectrumSettings() },
                 )
+                Spacer(Modifier.width(8.dp))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
+            ) {
+                LyricSpectrumToggleChip(
+                    showBarSpectrum = showBarSpectrum,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    onClick = { if (!hideControls) onToggleBarSpectrum() },
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .onGloballyPositioned { coordinates ->
+                            onMoreBoundsChanged(coordinates.boundsInRoot())
+                        }
+                        .clickable(enabled = !hideControls, onClick = onMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(moreIconRes),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
         }
     }
@@ -2579,6 +3170,7 @@ private fun LyricTitleOnlyHeader(
     showHeaderInlineLyricSlot: Boolean = false,
     hideSongInfo: Boolean = false,
     hideControls: Boolean = false,
+    keepSpectrumSettingsVisible: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val animateLongText = showHeaderInlineLyricSlot || (LongTextMotionState.enabled && LongTextMotionState.enabledEverywhere)
@@ -2653,52 +3245,57 @@ private fun LyricTitleOnlyHeader(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .graphicsLayer { alpha = controlsAlpha },
+                modifier = Modifier.align(Alignment.CenterEnd),
             ) {
                 OnlinePlaybackBusyBadge(
                     song = currentSong,
                     color = secondaryColor,
                     fontSizeSp = 10f,
                     spinnerSize = 10.dp,
-                    modifier = Modifier.padding(end = 6.dp),
-                )
-                AnimatedVisibility(
-                    visible = showBarSpectrum,
-                    enter = fadeIn(androidx.compose.animation.core.tween(180)),
-                    exit = fadeOut(androidx.compose.animation.core.tween(140)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LyricSpectrumSettingsButton(
-                            primaryColor = primaryColor,
-                            onClick = { if (!hideControls) onOpenSpectrumSettings() },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                }
-                LyricSpectrumToggleChip(
-                    showBarSpectrum = showBarSpectrum,
-                    primaryColor = primaryColor,
-                    secondaryColor = secondaryColor,
-                    onClick = { if (!hideControls) onToggleBarSpectrum() },
-                )
-                Spacer(Modifier.width(4.dp))
-                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .onGloballyPositioned { coordinates ->
-                            onMoreBoundsChanged(coordinates.boundsInRoot())
-                        }
-                        .clickable(enabled = !hideControls, onClick = onMore),
-                    contentAlignment = Alignment.Center
+                        .padding(end = 6.dp)
+                        .graphicsLayer { alpha = controlsAlpha },
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = if (keepSpectrumSettingsVisible) 1f else controlsAlpha
+                    },
                 ) {
-                    Image(
-                        painter = painterResource(moreIconRes),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(secondaryColor),
-                        modifier = Modifier.size(25.dp)
+                    LyricSpectrumSettingsButton(
+                        primaryColor = primaryColor,
+                        highContrast = keepSpectrumSettingsVisible,
+                        onClick = { if (!hideControls || keepSpectrumSettingsVisible) onOpenSpectrumSettings() },
                     )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
+                ) {
+                    LyricSpectrumToggleChip(
+                        showBarSpectrum = showBarSpectrum,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        onClick = { if (!hideControls) onToggleBarSpectrum() },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .onGloballyPositioned { coordinates ->
+                                onMoreBoundsChanged(coordinates.boundsInRoot())
+                            }
+                            .clickable(enabled = !hideControls, onClick = onMore),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(moreIconRes),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(secondaryColor),
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2770,43 +3367,47 @@ private fun LyricTitleOnlyHeader(
         Spacer(Modifier.width(12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
         ) {
-            AnimatedVisibility(
-                visible = showBarSpectrum,
-                enter = fadeIn(androidx.compose.animation.core.tween(180)),
-                exit = fadeOut(androidx.compose.animation.core.tween(140)),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer {
+                    alpha = if (keepSpectrumSettingsVisible) 1f else controlsAlpha
+                },
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    LyricSpectrumSettingsButton(
-                        primaryColor = primaryColor,
-                        onClick = { if (!hideControls) onOpenSpectrumSettings() },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-            }
-            LyricSpectrumToggleChip(
-                showBarSpectrum = showBarSpectrum,
-                primaryColor = primaryColor,
-                secondaryColor = secondaryColor,
-                onClick = { if (!hideControls) onToggleBarSpectrum() },
-            )
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .onGloballyPositioned { coordinates ->
-                        onMoreBoundsChanged(coordinates.boundsInRoot())
-                    }
-                    .clickable(enabled = !hideControls, onClick = onMore),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(moreIconRes),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(secondaryColor),
-                    modifier = Modifier.size(25.dp)
+                LyricSpectrumSettingsButton(
+                    primaryColor = primaryColor,
+                    highContrast = keepSpectrumSettingsVisible,
+                    onClick = { if (!hideControls || keepSpectrumSettingsVisible) onOpenSpectrumSettings() },
                 )
+                Spacer(Modifier.width(8.dp))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
+            ) {
+                LyricSpectrumToggleChip(
+                    showBarSpectrum = showBarSpectrum,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    onClick = { if (!hideControls) onToggleBarSpectrum() },
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .onGloballyPositioned { coordinates ->
+                            onMoreBoundsChanged(coordinates.boundsInRoot())
+                        }
+                        .clickable(enabled = !hideControls, onClick = onMore),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(moreIconRes),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
             }
         }
     }
@@ -2959,16 +3560,20 @@ private fun LyricSpectrumToggleChip(
 @Composable
 private fun LyricSpectrumSettingsButton(
     primaryColor: Color,
+    highContrast: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val bgColor = if (highContrast) Color.Black.copy(alpha = 0.62f) else primaryColor.copy(alpha = 0.16f)
+    val borderColor = if (highContrast) Color.White.copy(alpha = 0.42f) else primaryColor.copy(alpha = 0.30f)
+    val iconColor = if (highContrast) Color.White else primaryColor
     Box(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(primaryColor.copy(alpha = 0.16f))
+            .background(bgColor)
             .border(
-                width = 0.75.dp,
-                color = primaryColor.copy(alpha = 0.30f),
+                width = if (highContrast) 1.dp else 0.75.dp,
+                color = borderColor,
                 shape = CircleShape,
             )
             .clickable(onClick = onClick),
@@ -2977,7 +3582,7 @@ private fun LyricSpectrumSettingsButton(
         Image(
             painter = painterResource(R.drawable.ic_settings),
             contentDescription = stringResource(R.string.lyric_spectrum_settings),
-            colorFilter = ColorFilter.tint(primaryColor),
+            colorFilter = ColorFilter.tint(iconColor),
             modifier = Modifier.size(17.dp),
         )
     }
@@ -3105,6 +3710,12 @@ private fun SpectrumOptionGrid(
 @Composable
 private fun LyricSpectrumSettingsDialog(
     show: Boolean,
+    splitMode: Int,
+    splitSecondaryContent: Int,
+    editingSecondaryPane: Boolean,
+    onSplitModeChange: (Int) -> Unit,
+    onSplitSecondaryContentChange: (Int) -> Unit,
+    onEditingSecondaryPaneChange: (Boolean) -> Unit,
     audioMotionMode: AudioMotionDrawMode,
     audioMotionBarColorMode: AudioMotionBarColorMode,
     audioMotionSensitivity: AudioMotionSensitivity,
@@ -3134,6 +3745,32 @@ private fun LyricSpectrumSettingsDialog(
     cleanHideSongInfo: Boolean,
     cleanHideLyrics: Boolean,
     cleanHideControls: Boolean,
+    coverWallEnabled: Boolean,
+    coverWallStacked: Boolean,
+    coverWallSource: Int,
+    coverWallOpacity: Float,
+    coverWallDriftSpeed: Float,
+    coverWallCellDp: Float,
+    coverWallBlurDp: Float,
+    coverWallOnly: Boolean,
+    coverWallMaskEnabled: Boolean,
+    coverWallMaskOpacity: Float,
+    coverWallMaskBrightness: Float,
+    coverWallFlipEnabled: Boolean,
+    coverWallRefreshIntervalSec: Int,
+    onCoverWallEnabledChange: (Boolean) -> Unit,
+    onCoverWallStackedChange: (Boolean) -> Unit,
+    onCoverWallSourceChange: (Int) -> Unit,
+    onCoverWallOpacityChange: (Float) -> Unit,
+    onCoverWallDriftSpeedChange: (Float) -> Unit,
+    onCoverWallCellDpChange: (Float) -> Unit,
+    onCoverWallBlurDpChange: (Float) -> Unit,
+    onCoverWallMaskEnabledChange: (Boolean) -> Unit,
+    onCoverWallMaskOpacityChange: (Float) -> Unit,
+    onCoverWallMaskBrightnessChange: (Float) -> Unit,
+    onCoverWallFlipEnabledChange: (Boolean) -> Unit,
+    onCoverWallRefreshIntervalSecChange: (Int) -> Unit,
+    onCoverWallOnlyChange: (Boolean) -> Unit,
     onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
     onAudioMotionBarColorModeChange: (AudioMotionBarColorMode) -> Unit,
     onAudioMotionSensitivityChange: (AudioMotionSensitivity) -> Unit,
@@ -3176,11 +3813,12 @@ private fun LyricSpectrumSettingsDialog(
         onDismissRequest = onDismiss,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 顶部 Tab：频谱参数 / 清屏选项
+            // 顶部 Tab：频谱参数 / 清屏选项 / 封面墙
             SpectrumOptionSegmentRow(
                 options = listOf(
                     stringResource(R.string.lyric_spectrum_tab_params),
                     stringResource(R.string.lyric_spectrum_tab_clean_screen),
+                    stringResource(R.string.lyric_spectrum_tab_cover_wall),
                 ),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
@@ -3194,7 +3832,322 @@ private fun LyricSpectrumSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-            if (selectedTab == 1) {
+            if (selectedTab == 2) {
+                // 封面墙设置（迁移自 Halcyon 海报墙）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_enable),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_enable_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = coverWallEnabled,
+                        onCheckedChange = onCoverWallEnabledChange,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_only),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_only_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = coverWallOnly,
+                        onCheckedChange = onCoverWallOnlyChange,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_flip),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_flip_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = coverWallFlipEnabled,
+                        onCheckedChange = onCoverWallFlipEnabledChange,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_cover_wall_layout),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.lyric_spectrum_cover_wall_layout_mosaic),
+                            stringResource(R.string.lyric_spectrum_cover_wall_layout_stacked),
+                        ),
+                        selectedIndex = if (coverWallStacked) 1 else 0,
+                        onSelect = { idx -> onCoverWallStackedChange(idx == 1) },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_cover_wall_source),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.lyric_spectrum_cover_wall_source_library),
+                            stringResource(R.string.lyric_spectrum_cover_wall_source_playlist),
+                            stringResource(R.string.lyric_spectrum_cover_wall_source_both),
+                        ),
+                        selectedIndex = coverWallSource.coerceIn(0, 2),
+                        onSelect = onCoverWallSourceChange,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val refreshOptions = listOf(0, 15, 30, 60, 120)
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_cover_wall_refresh_interval),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.lyric_spectrum_cover_wall_refresh_off),
+                            stringResource(R.string.lyric_spectrum_cover_wall_refresh_15s),
+                            stringResource(R.string.lyric_spectrum_cover_wall_refresh_30s),
+                            stringResource(R.string.lyric_spectrum_cover_wall_refresh_60s),
+                            stringResource(R.string.lyric_spectrum_cover_wall_refresh_120s),
+                        ),
+                        selectedIndex = refreshOptions.indexOf(coverWallRefreshIntervalSec).coerceAtLeast(0),
+                        onSelect = { idx -> onCoverWallRefreshIntervalSecChange(refreshOptions[idx]) },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_opacity),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = "${kotlin.math.round(coverWallOpacity * 100f).toInt()}%",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallOpacity.coerceIn(0.15f, 1.0f),
+                        onValueChange = onCoverWallOpacityChange,
+                        valueRange = 0.15f..1.0f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_speed),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1fx", coverWallDriftSpeed),
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallDriftSpeed.coerceIn(0f, 2.0f),
+                        onValueChange = onCoverWallDriftSpeedChange,
+                        valueRange = 0f..2.0f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_cell_size),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = "${coverWallCellDp.toInt()} dp",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallCellDp.coerceIn(72f, 160f),
+                        onValueChange = onCoverWallCellDpChange,
+                        valueRange = 72f..160f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_blur),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = "${coverWallBlurDp.toInt()} dp",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallBlurDp.coerceIn(0f, 24f),
+                        onValueChange = onCoverWallBlurDpChange,
+                        valueRange = 0f..24f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_mask_enable),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_mask_enable_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = coverWallMaskEnabled,
+                        onCheckedChange = onCoverWallMaskEnabledChange,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_mask_opacity),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = "${kotlin.math.round(coverWallMaskOpacity * 100f).toInt()}%",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallMaskOpacity.coerceIn(0f, 0.9f),
+                        onValueChange = onCoverWallMaskOpacityChange,
+                        valueRange = 0f..0.9f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_mask_brightness),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = "${kotlin.math.round(coverWallMaskBrightness * 100f).toInt()}%",
+                            color = scheme.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = coverWallMaskBrightness.coerceIn(0f, 1f),
+                        onValueChange = onCoverWallMaskBrightnessChange,
+                        valueRange = 0f..1f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else if (selectedTab == 1) {
                 Text(
                     text = stringResource(R.string.lyric_spectrum_clean_hint),
                     color = scheme.onSurfaceVariantSummary,
@@ -3270,6 +4223,70 @@ private fun LyricSpectrumSettingsDialog(
                     )
                 }
             } else {
+                // 0. 分屏模式（关闭 / 上下分屏 / 左右分屏）与编辑目标（主屏 / 副屏）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.lyric_spectrum_split_mode),
+                        color = scheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    SpectrumOptionSegmentRow(
+                        options = listOf(
+                            stringResource(R.string.lyric_spectrum_split_off),
+                            stringResource(R.string.lyric_spectrum_split_vertical),
+                            stringResource(R.string.lyric_spectrum_split_horizontal),
+                        ),
+                        selectedIndex = splitMode.coerceIn(0, 2),
+                        onSelect = onSplitModeChange,
+                    )
+                }
+
+                if (splitMode != 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_split_secondary_content),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        SpectrumOptionSegmentRow(
+                            options = listOf(
+                                stringResource(R.string.lyric_spectrum_split_content_spectrum),
+                                stringResource(R.string.lyric_spectrum_split_content_lyric),
+                            ),
+                            selectedIndex = splitSecondaryContent.coerceIn(0, 1),
+                            onSelect = onSplitSecondaryContentChange,
+                        )
+                    }
+                }
+
+                if (splitMode != 0 && splitSecondaryContent == 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_edit_target),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        SpectrumOptionSegmentRow(
+                            options = if (splitMode == 1) {
+                                listOf(
+                                    stringResource(R.string.lyric_spectrum_pane_primary_v),
+                                    stringResource(R.string.lyric_spectrum_pane_secondary_v),
+                                )
+                            } else {
+                                listOf(
+                                    stringResource(R.string.lyric_spectrum_pane_primary_h),
+                                    stringResource(R.string.lyric_spectrum_pane_secondary_h),
+                                )
+                            },
+                            selectedIndex = if (editingSecondaryPane) 1 else 0,
+                            onSelect = { idx -> onEditingSecondaryPaneChange(idx == 1) },
+                        )
+                    }
+                }
+
                 // 1. 显示样式：Bars / FFT / Graph
                 val drawModes = AudioMotionDrawMode.entries
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

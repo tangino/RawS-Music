@@ -27,8 +27,11 @@ internal object PultecBassBoostProcessor {
     private const val LOW_SHELF_Q = 0.963
     private const val MUD_CUT_FREQ_RATIO = 1.506
     private const val MUD_CUT_Q = 1.413
-    private const val MUD_CUT_GAIN_RATIO = 0.569
+    private const val MUD_CUT_GAIN_RATIO = 0.42
     private const val MUD_CUT_MAX_DB = 9.0
+    // 源头自动余量收敛比例（对齐 Poweramp 过载避让）：+6 dB 档约让出 -3.0 dB，+12 dB 档约让出 -6.0 dB
+    private const val AUTO_HEADROOM_RATIO = 0.45
+    private const val AUTO_HEADROOM_MAX_DB = 7.0
 
     private data class BiquadCoeffs(
         val b0: Double,
@@ -42,6 +45,7 @@ internal object PultecBassBoostProcessor {
         val sampleRate: Int,
         val gainDb: Float,
         val frequencyHz: Float,
+        val autoHeadroom: Boolean,
         val shelf: BiquadCoeffs,
         val mudCut: BiquadCoeffs?,
     )
@@ -54,6 +58,9 @@ internal object PultecBassBoostProcessor {
 
     @Volatile
     private var frequencyHz: Float = DEFAULT_FREQUENCY_HZ
+
+    @Volatile
+    private var autoHeadroomEnabled: Boolean = false
 
     @Volatile
     private var snapshot: FilterSnapshot? = null
@@ -72,19 +79,35 @@ internal object PultecBassBoostProcessor {
 
     fun isActive(): Boolean = enabled && abs(gainDb) >= GAIN_EPSILON
 
-    fun updateParams(enabled: Boolean, gainDB: Float, frequency: Float) {
+    fun updateParams(
+        enabled: Boolean,
+        gainDB: Float,
+        frequency: Float,
+        autoHeadroom: Boolean = this.autoHeadroomEnabled,
+    ) {
         val wasEnabled = this.enabled
         val safeGain = if (gainDB.isFinite()) gainDB.coerceIn(-12f, 12f) else 0f
         val safeFreq = if (frequency.isFinite()) frequency.coerceIn(50f, 500f) else DEFAULT_FREQUENCY_HZ
         this.gainDb = safeGain
         this.frequencyHz = safeFreq
+        this.autoHeadroomEnabled = autoHeadroom
         this.enabled = enabled
         if (!wasEnabled && enabled) {
             pendingReset = true
         }
         val sr = activeSampleRate
         if (sr > 0) {
-            snapshot = buildSnapshot(sr, safeGain, safeFreq)
+            snapshot = buildSnapshot(sr, safeGain, safeFreq, autoHeadroom)
+        } else {
+            snapshot = null
+        }
+    }
+
+    fun setAutoHeadroomEnabled(enabled: Boolean) {
+        this.autoHeadroomEnabled = enabled
+        val sr = activeSampleRate
+        if (sr > 0) {
+            snapshot = buildSnapshot(sr, this.gainDb, this.frequencyHz, enabled)
         } else {
             snapshot = null
         }
@@ -229,17 +252,19 @@ internal object PultecBassBoostProcessor {
         }
         val currentGain = gainDb
         val currentFreq = frequencyHz
+        val currentAutoHeadroom = autoHeadroomEnabled
         if (abs(currentGain) < GAIN_EPSILON) return null
         val existing = snapshot
         if (
             existing != null &&
             existing.sampleRate == sampleRate &&
             existing.gainDb == currentGain &&
-            existing.frequencyHz == currentFreq
+            existing.frequencyHz == currentFreq &&
+            existing.autoHeadroom == currentAutoHeadroom
         ) {
             return existing
         }
-        return buildSnapshot(sampleRate, currentGain, currentFreq).also { snapshot = it }
+        return buildSnapshot(sampleRate, currentGain, currentFreq, currentAutoHeadroom).also { snapshot = it }
     }
 
     private fun clearStates() {
@@ -252,7 +277,12 @@ internal object PultecBassBoostProcessor {
     private fun sanitizeState(v: Double): Double =
         if (v.isFinite() && abs(v) > 1e-30) v else 0.0
 
-    private fun buildSnapshot(sampleRate: Int, gainDb: Float, frequencyHz: Float): FilterSnapshot {
+    private fun buildSnapshot(
+        sampleRate: Int,
+        gainDb: Float,
+        frequencyHz: Float,
+        autoHeadroom: Boolean,
+    ): FilterSnapshot {
         val sr = sampleRate.coerceAtLeast(8000).toDouble()
         val nyquistLimit = sr * 0.45
         val f1 = frequencyHz.toDouble().coerceIn(50.0, minOf(500.0, nyquistLimit))
@@ -262,7 +292,25 @@ internal object PultecBassBoostProcessor {
         } else {
             gainDb.toDouble()
         }
-        val shelf = designLowShelf(sr, f1, LOW_SHELF_Q, effectiveShelfGain)
+        val rawShelf = designLowShelf(sr, f1, LOW_SHELF_Q, effectiveShelfGain)
+        // 源头自动余量收敛：将前置衰减直接合并至 Stage 1 分子系数，零额外开销防止重低音顶撞压限天花板
+        val preHeadroomLin = if (autoHeadroom && gainDb > GAIN_EPSILON) {
+            val cutDb = (effectiveShelfGain * AUTO_HEADROOM_RATIO).coerceIn(0.0, AUTO_HEADROOM_MAX_DB)
+            10.0.pow(-cutDb / 20.0)
+        } else {
+            1.0
+        }
+        val shelf = if (preHeadroomLin < 0.9999) {
+            BiquadCoeffs(
+                b0 = rawShelf.b0 * preHeadroomLin,
+                b1 = rawShelf.b1 * preHeadroomLin,
+                b2 = rawShelf.b2 * preHeadroomLin,
+                a1 = rawShelf.a1,
+                a2 = rawShelf.a2,
+            )
+        } else {
+            rawShelf
+        }
 
         val mudCut = if (gainDb > GAIN_EPSILON) {
             val f2 = (f1 * MUD_CUT_FREQ_RATIO).coerceIn(75.0, minOf(750.0, nyquistLimit))
@@ -275,6 +323,7 @@ internal object PultecBassBoostProcessor {
             sampleRate = sampleRate,
             gainDb = gainDb,
             frequencyHz = frequencyHz,
+            autoHeadroom = autoHeadroom,
             shelf = shelf,
             mudCut = mudCut,
         )

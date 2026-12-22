@@ -33,6 +33,9 @@ fun DvcSettingsScreen(
     var disableOnBtAbsVol by remember {
         mutableStateOf(AppPreferences.Player.androidDvcDisableOnBluetoothAbsoluteVolume)
     }
+    var autoHeadroomEnabled by remember {
+        mutableStateOf(AppPreferences.Player.androidDvcAutoHeadroomEnabled)
+    }
     var noDvcHeadroomDb by remember {
         mutableFloatStateOf(AppPreferences.Player.androidNoDvcHeadroomDb)
     }
@@ -67,6 +70,17 @@ fun DvcSettingsScreen(
                         ?: run {
                             AppPreferences.Player.androidDvcDisableOnBluetoothAbsoluteVolume = checked
                         }
+                    refreshStatus()
+                }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.settings_dvc_auto_headroom_title),
+                summary = stringResource(R.string.settings_dvc_auto_headroom_summary),
+                checked = autoHeadroomEnabled,
+                onCheckedChange = { checked ->
+                    autoHeadroomEnabled = checked
+                    AppPreferences.Player.androidDvcAutoHeadroomEnabled = checked
+                    controller?.bassBoostController?.refreshAutoHeadroom()
                     refreshStatus()
                 }
             )

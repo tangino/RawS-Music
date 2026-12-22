@@ -231,7 +231,7 @@ internal fun ParametricEqualizerSettingsContent(
                 }
 
                 val preampRange = peqPreampSliderRange(preamp)
-                SliderPreference(
+                EqSliderPreference(
                     title = stringResource(R.string.settings_peq_preamp),
                     summary = if (autoHeadroomReduction > 0.05f) {
                         stringResource(R.string.settings_peq_auto_headroom_active, autoHeadroomReduction)
@@ -243,7 +243,12 @@ internal fun ParametricEqualizerSettingsContent(
                     onValueChange = controller::setPreamp,
                     valueRange = preampRange,
                     steps = peqPreampHalfDbSteps(preampRange),
-                    hapticEffect = SliderDefaults.SliderHapticEffect.Step
+                    hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                    inputInitialText = String.format(java.util.Locale.US, "%.1f", preamp),
+                    inputUnit = "dB",
+                    inputMin = preampRange.start,
+                    inputMax = preampRange.endInclusive,
+                    onDirectValueConfirm = controller::setPreamp,
                 )
 
                 PeqDropdownPreference(
@@ -683,7 +688,7 @@ private fun ParametricFilterMiuixCard(
                 )
             } else {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    SliderPreference(
+                    EqSliderPreference(
                         title = stringResource(R.string.settings_peq_frequency),
                         summary = stringResource(R.string.settings_peq_frequency_slider_summary),
                         valueText = peqFrequencyText(safe.frequency),
@@ -692,10 +697,21 @@ private fun ParametricFilterMiuixCard(
                             onUpdate(safe.copy(frequency = sliderToFrequency(normalized)))
                         },
                         valueRange = 0f..1f,
+                        inputInitialText = if (safe.frequency >= 100f) {
+                            safe.frequency.toInt().toString()
+                        } else {
+                            String.format(java.util.Locale.US, "%.1f", safe.frequency)
+                        },
+                        inputUnit = "Hz",
+                        inputMin = PEQFilter.FREQUENCY_RANGE.start,
+                        inputMax = PEQFilter.FREQUENCY_RANGE.endInclusive,
+                        onDirectValueConfirm = { freq ->
+                            onUpdate(safe.copy(frequency = freq.coerceIn(PEQFilter.FREQUENCY_RANGE)))
+                        },
                     )
 
                     if (supportsGain) {
-                        SliderPreference(
+                        EqSliderPreference(
                             title = stringResource(R.string.settings_peq_gain),
                             summary = stringResource(R.string.settings_peq_gain_slider_summary),
                             valueText = stringResource(
@@ -706,11 +722,18 @@ private fun ParametricFilterMiuixCard(
                             onValueChange = { gain -> onUpdate(safe.copy(gainDB = gain)) },
                             valueRange = PEQFilter.GAIN_RANGE,
                             steps = 47,
-                            hapticEffect = SliderDefaults.SliderHapticEffect.Step
+                            hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                            inputInitialText = String.format(java.util.Locale.US, "%.1f", safe.gainDB),
+                            inputUnit = "dB",
+                            inputMin = PEQFilter.GAIN_RANGE.start,
+                            inputMax = PEQFilter.GAIN_RANGE.endInclusive,
+                            onDirectValueConfirm = { gain ->
+                                onUpdate(safe.copy(gainDB = gain.coerceIn(PEQFilter.GAIN_RANGE)))
+                            },
                         )
                     }
 
-                    SliderPreference(
+                    EqSliderPreference(
                         title = stringResource(R.string.settings_peq_q_value),
                         summary = stringResource(R.string.settings_peq_q_slider_summary),
                         valueText = String.format("%.2f", safe.Q),
@@ -718,7 +741,14 @@ private fun ParametricFilterMiuixCard(
                         onValueChange = { q -> onUpdate(safe.copy(Q = q)) },
                         valueRange = PEQFilter.Q_RANGE,
                         steps = 98,
-                        hapticEffect = SliderDefaults.SliderHapticEffect.Step
+                        hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                        inputInitialText = String.format(java.util.Locale.US, "%.2f", safe.Q),
+                        inputUnit = "",
+                        inputMin = PEQFilter.Q_RANGE.start,
+                        inputMax = PEQFilter.Q_RANGE.endInclusive,
+                        onDirectValueConfirm = { q ->
+                            onUpdate(safe.copy(Q = q.coerceIn(PEQFilter.Q_RANGE)))
+                        },
                     )
 
                     Row(

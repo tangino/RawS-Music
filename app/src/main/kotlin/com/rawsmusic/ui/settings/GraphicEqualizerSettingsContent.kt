@@ -1,9 +1,11 @@
 package com.rawsmusic.ui.settings
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -36,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,7 @@ import com.rawsmusic.module.player.dsp.GraphicEQController
 import com.rawsmusic.module.player.dsp.PEQFilter
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.VerticalSlider
@@ -122,7 +127,7 @@ internal fun GraphicEqualizerSettingsContent(
                     .fillMaxWidth()
                     .padding(top = 4.dp)
             ) {
-                SliderPreference(
+                EqSliderPreference(
                     title = stringResource(R.string.settings_peq_preamp),
                     summary = if (autoHeadroomReduction > 0.05f) {
                         stringResource(R.string.settings_peq_auto_headroom_active, autoHeadroomReduction)
@@ -137,7 +142,12 @@ internal fun GraphicEqualizerSettingsContent(
                     onValueChange = controller::setPreamp,
                     valueRange = GRAPHIC_EQ_MIN_GAIN..GRAPHIC_EQ_MAX_GAIN,
                     steps = 47,
-                    hapticEffect = SliderDefaults.SliderHapticEffect.Step
+                    hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                    inputInitialText = String.format(java.util.Locale.US, "%.1f", preampDb),
+                    inputUnit = "dB",
+                    inputMin = GRAPHIC_EQ_MIN_GAIN,
+                    inputMax = GRAPHIC_EQ_MAX_GAIN,
+                    onDirectValueConfirm = controller::setPreamp,
                 )
 
                 GraphicEqDropdownPreference(
@@ -546,6 +556,7 @@ private fun GraphicEqVerticalBandBank(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GraphicEqVerticalBand(
     frequency: Float,
@@ -554,6 +565,7 @@ private fun GraphicEqVerticalBand(
     onReset: () -> Unit
 ) {
     val colors = MiuixTheme.colorScheme
+    var showInputDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.width(44.dp),
@@ -568,7 +580,10 @@ private fun GraphicEqVerticalBand(
             maxLines = 1,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onReset)
+                .combinedClickable(
+                    onClick = onReset,
+                    onDoubleClick = { showInputDialog = true },
+                )
                 .padding(vertical = 4.dp)
         )
 
@@ -595,6 +610,221 @@ private fun GraphicEqVerticalBand(
                 .fillMaxWidth()
                 .padding(top = 4.dp)
         )
+    }
+
+    if (showInputDialog) {
+        EqNumericInputDialog(
+            title = "${graphicFrequencyLabel(frequency)} · ${stringResource(R.string.settings_peq_gain)}",
+            initialValue = String.format(java.util.Locale.US, "%.1f", gain),
+            minValue = GRAPHIC_EQ_MIN_GAIN,
+            maxValue = GRAPHIC_EQ_MAX_GAIN,
+            unit = "dB",
+            onConfirm = { newValue ->
+                onGainChange(newValue.coerceIn(GRAPHIC_EQ_MIN_GAIN, GRAPHIC_EQ_MAX_GAIN))
+                showInputDialog = false
+            },
+            onDismiss = { showInputDialog = false },
+        )
+    }
+}
+
+/**
+ * 均衡器通用数值滑块条目：视觉对齐 Miuix `SliderPreference`，
+ * 右上角数值文字支持双击直接弹出精确输入弹窗。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun EqSliderPreference(
+    title: String,
+    summary: String,
+    valueText: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
+    hapticEffect: SliderDefaults.SliderHapticEffect = SliderDefaults.SliderHapticEffect.None,
+    inputInitialText: String,
+    inputUnit: String,
+    inputMin: Float,
+    inputMax: Float,
+    onDirectValueConfirm: (Float) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    var showInputDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = title,
+                    color = colors.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = valueText,
+                color = colors.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .combinedClickable(
+                        onClick = {},
+                        onDoubleClick = { showInputDialog = true },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            hapticEffect = hapticEffect,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    if (showInputDialog) {
+        EqNumericInputDialog(
+            title = title,
+            initialValue = inputInitialText,
+            minValue = inputMin,
+            maxValue = inputMax,
+            unit = inputUnit,
+            onConfirm = { raw ->
+                onDirectValueConfirm(raw.coerceIn(inputMin, inputMax))
+                showInputDialog = false
+            },
+            onDismiss = { showInputDialog = false },
+        )
+    }
+}
+
+/**
+ * 均衡器通用精确数值输入弹窗：兼容正负号、小数点与中文输入法全角符号。
+ */
+@Composable
+internal fun EqNumericInputDialog(
+    title: String,
+    initialValue: String,
+    minValue: Float,
+    maxValue: Float,
+    unit: String,
+    onConfirm: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val dialogShape = RoundedCornerShape(22.dp)
+    var text by remember(initialValue) { mutableStateOf(initialValue) }
+    var isError by remember { mutableStateOf(false) }
+
+    val minText = remember(minValue) { formatBoundText(minValue) }
+    val maxText = remember(maxValue) { formatBoundText(maxValue) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 280.dp, max = 380.dp)
+                .clip(dialogShape)
+                .background(colors.surface)
+                .border(0.6.dp, colors.outline.copy(alpha = 0.22f), dialogShape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.settings_eq_numeric_input_range, minText, maxText, unit),
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = {
+                    text = it
+                    isError = false
+                },
+                singleLine = true,
+                isError = isError,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                suffix = if (unit.isNotBlank()) {
+                    { Text(text = unit, color = colors.onSurfaceVariantSummary, fontSize = 13.sp) }
+                } else {
+                    null
+                },
+                supportingText = if (isError) {
+                    { Text(text = stringResource(R.string.settings_eq_numeric_input_invalid), fontSize = 11.sp) }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    text = stringResource(R.string.settings_eq_dialog_cancel),
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    text = stringResource(R.string.settings_eq_numeric_input_confirm),
+                    onClick = {
+                        val parsed = text
+                            .trim()
+                            .replace("＋", "+")
+                            .replace("－", "-")
+                            .replace("—", "-")
+                            .replace(",", ".")
+                            .toFloatOrNull()
+                        if (parsed != null && parsed.isFinite()) {
+                            onConfirm(parsed.coerceIn(minValue, maxValue))
+                        } else {
+                            isError = true
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun formatBoundText(value: Float): String {
+    val intVal = value.roundToInt()
+    return if (abs(value - intVal) < 0.001f) {
+        intVal.toString()
+    } else {
+        String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
     }
 }
 

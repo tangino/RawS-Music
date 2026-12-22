@@ -569,6 +569,8 @@
     <string name="settings_dvc_enable_summary">Keep player output at full scale and let system volume control loudness</string>
     <string name="settings_dvc_disable_bt_abs_vol_title">Disable DVC when Bluetooth absolute volume is enabled</string>
     <string name="settings_dvc_disable_bt_abs_vol_summary">Automatically disable DVC on Bluetooth when absolute volume is detected or cannot be determined</string>
+    <string name="settings_dvc_auto_headroom_title">Auto-reduce overload headroom</string>
+    <string name="settings_dvc_auto_headroom_summary">Smoothly pulls back excess bass gain at the source (Poweramp-style) to preserve punchy transients and clear vocals</string>
     <string name="settings_dvc_status_section">Status</string>
     <string name="settings_dvc_status_route">Output route: %1$s</string>
     <string name="settings_dvc_route_speaker">Speaker</string>

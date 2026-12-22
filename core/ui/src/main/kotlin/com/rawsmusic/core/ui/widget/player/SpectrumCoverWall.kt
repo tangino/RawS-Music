@@ -1,0 +1,710 @@
+package com.rawsmusic.core.ui.widget.player
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.rememberSplineBasedDecay
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.rawsmusic.core.common.model.AudioFile
+import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
+import com.rawsmusic.core.ui.widget.bitmaps.BitmapRequest
+import com.rawsmusic.core.ui.widget.bitmaps.RemoteArtworkDownloader
+import com.rawsmusic.core.ui.widget.bitmaps.resolvePlaybackArtworkKey
+import com.rawsmusic.module.data.prefs.PlaylistStore
+import com.rawsmusic.module.data.repository.MusicRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/**
+ * 迁移自 Halcyon 的 PosterWallGeometry（6×4 拼贴网格 + 堆叠书册几何算法）。
+ * 所有几何坐标均为 dp，确保不同分辨率与密度下视觉比例完全一致。
+ */
+private data class SpectrumWallRect(val x: Float, val y: Float, val width: Float, val height: Float) {
+    val right: Float get() = x + width
+    val bottom: Float get() = y + height
+    fun intersects(other: SpectrumWallRect): Boolean =
+        x < other.right && right > other.x && y < other.bottom && bottom > other.y
+}
+
+private data class SpectrumWallSlot(val x: Int, val y: Int, val width: Int, val height: Int)
+
+private data class SpectrumWallPlacement(
+    val index: Int,
+    val rect: SpectrumWallRect,
+    val key: String,
+    val rotationDeg: Float,
+)
+
+// Halcyon 经典 6×4 马赛克拼贴块：小方格、竖长、横长与大方格精确咬合铺满，无留空缝隙
+private val MOSAIC_SLOTS = listOf(
+    SpectrumWallSlot(0, 0, 2, 2), SpectrumWallSlot(2, 0, 1, 1), SpectrumWallSlot(3, 0, 1, 2),
+    SpectrumWallSlot(4, 0, 2, 1), SpectrumWallSlot(2, 1, 1, 1), SpectrumWallSlot(4, 1, 1, 1),
+    SpectrumWallSlot(5, 1, 1, 2), SpectrumWallSlot(0, 2, 1, 2), SpectrumWallSlot(1, 2, 2, 1),
+    SpectrumWallSlot(3, 2, 2, 2), SpectrumWallSlot(1, 3, 2, 1), SpectrumWallSlot(5, 3, 1, 1),
+)
+
+private class SpectrumWallGeometry(
+    val count: Int,
+    val cellDp: Float,
+    val gapDp: Float = 8f,
+    val stacked: Boolean = false,
+) {
+    private val safeCount = count.coerceAtLeast(1)
+    private val groups: List<List<Int>> = if (stacked) (0 until safeCount).toList().chunked(3) else emptyList()
+    private val groupOf = IntArray(safeCount)
+    private val rotations = FloatArray(safeCount)
+
+    init {
+        if (stacked) {
+            groups.forEachIndexed { g, indices ->
+                indices.forEach { idx -> groupOf[idx] = g }
+            }
+        }
+        for (i in 0 until safeCount) {
+            rotations[i] = if (!stacked || groups[groupOf[i]].size <= 1) {
+                0f
+            } else {
+                Random(i * 31 xor 0x4215).nextFloat() * 26f - 13f
+            }
+        }
+    }
+
+    private val blockCount = if (stacked) (groups.size + 3) / 4 else (safeCount + MOSAIC_SLOTS.size - 1) / MOSAIC_SLOTS.size
+    private val blockColumns = ceil(sqrt(blockCount.coerceAtLeast(1).toDouble())).toInt().coerceIn(1, 3)
+    private val blockRows = (blockCount + blockColumns - 1) / blockColumns
+    private val step = cellDp + gapDp
+    private val stackPitch = step * 2.70f
+    private val blockWidth = if (stacked) stackPitch * 2 else step * 6
+    private val blockHeight = if (stacked) stackPitch * 2 else step * 4
+    private val overhang = if (stacked) max(0f, step * 2.64f - gapDp - stackPitch) else 0f
+
+    val repeatWidth: Float = (blockColumns * blockWidth).coerceAtLeast(step * 4f)
+    val repeatHeight: Float = (blockRows.coerceAtLeast(1) * blockHeight).coerceAtLeast(step * 4f)
+
+    private val rects = Array(safeCount) { idx -> calculateRect(idx) }
+
+    private fun blockIndices(block: Int): List<Int> = if (stacked) {
+        (block * 4 until min(block * 4 + 4, groups.size)).flatMap { groups[it] }
+    } else {
+        (block * MOSAIC_SLOTS.size until min((block + 1) * MOSAIC_SLOTS.size, safeCount)).toList()
+    }
+
+    private fun calculateRect(index: Int): SpectrumWallRect {
+        val block = if (stacked) groupOf[index] / 4 else index / MOSAIC_SLOTS.size
+        val local = if (stacked) {
+            val groupSlot = groupOf[index] % 4
+            val rng = Random(index * 17 xor 0x1337)
+            val dx = if (groups[groupOf[index]].size > 1) rng.nextFloat() * step * 0.28f else 0f
+            val dy = if (groups[groupOf[index]].size > 1) rng.nextFloat() * step * 0.28f else 0f
+            SpectrumWallRect(
+                x = (groupSlot % 2) * stackPitch + step * 0.24f + dx,
+                y = (groupSlot / 2) * stackPitch + step * 0.24f + dy,
+                width = step * 2.1f - gapDp,
+                height = step * 2.1f - gapDp,
+            )
+        } else {
+            val slot = MOSAIC_SLOTS[index % MOSAIC_SLOTS.size]
+            SpectrumWallRect(
+                x = slot.x * step,
+                y = slot.y * step,
+                width = slot.width * step - gapDp,
+                height = slot.height * step - gapDp,
+            )
+        }
+        return local.copy(
+            x = local.x + (block % blockColumns) * blockWidth,
+            y = local.y + (block / blockColumns) * blockHeight,
+        )
+    }
+
+    /** 基于视口边界无限平铺返回当前可见的封面卡片（仅生成屏幕内节点）。 */
+    fun visiblePlacements(viewBounds: SpectrumWallRect): List<SpectrumWallPlacement> {
+        val overscan = step * 0.8f
+        val expanded = SpectrumWallRect(
+            x = viewBounds.x - overscan,
+            y = viewBounds.y - overscan,
+            width = viewBounds.width + overscan * 2f,
+            height = viewBounds.height + overscan * 2f,
+        )
+        val firstTileX = floor((expanded.x - overhang) / repeatWidth).toInt()
+        val lastTileX = floor(expanded.right / repeatWidth).toInt()
+        val firstTileY = floor((expanded.y - overhang) / repeatHeight).toInt()
+        val lastTileY = floor(expanded.bottom / repeatHeight).toInt()
+
+        val result = ArrayList<SpectrumWallPlacement>(48)
+        for (ty in firstTileY..lastTileY) {
+            val offsetY = ty * repeatHeight
+            for (tx in firstTileX..lastTileX) {
+                val offsetX = tx * repeatWidth
+                val localBounds = SpectrumWallRect(
+                    x = expanded.x - offsetX,
+                    y = expanded.y - offsetY,
+                    width = expanded.width,
+                    height = expanded.height,
+                )
+                val firstCol = max(0, floor((localBounds.x - overhang) / blockWidth).toInt())
+                val lastCol = min(blockColumns - 1, floor(localBounds.right / blockWidth).toInt())
+                val firstRow = max(0, floor((localBounds.y - overhang) / blockHeight).toInt())
+                val lastRow = min(blockRows - 1, floor(localBounds.bottom / blockHeight).toInt())
+                for (row in firstRow..lastRow) {
+                    for (col in firstCol..lastCol) {
+                        val block = row * blockColumns + col
+                        if (block >= blockCount) continue
+                        for (idx in blockIndices(block)) {
+                            val r = rects[idx]
+                            if (r.intersects(localBounds)) {
+                                val world = SpectrumWallRect(
+                                    x = r.x + offsetX,
+                                    y = r.y + offsetY,
+                                    width = r.width,
+                                    height = r.height,
+                                )
+                                result.add(
+                                    SpectrumWallPlacement(
+                                        index = idx,
+                                        rect = world,
+                                        key = "$tx:$ty:$idx",
+                                        rotationDeg = rotations[idx],
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+}
+
+/**
+ * 封面墙点击播放桥接对象：由宿主 Activity（MainActivity）注册实际播放逻辑，
+ * 避免在 LyricPage / ComposePlayerContainer 等多层 Composable 间冗余透传回调。
+ */
+object SpectrumCoverWallPlaybackBridge {
+    @Volatile
+    var onPlaySong: ((song: AudioFile, queue: List<AudioFile>, index: Int) -> Unit)? = null
+}
+
+private data class CoverWallEntry(
+    val artworkKey: String,
+    val song: AudioFile?,
+)
+
+private data class CoverWallFlipSpec(
+    val isXAxis: Boolean,
+    val direction: Float, // +1f 或 -1f
+    val startOffset: Float, // 0f..0.45f 错峰起始时间占比
+)
+
+/**
+ * 全屏频谱页动态封面墙背景（迁移自 Halcyon 海报墙）。
+ * - 根据 `sourceMode` 从媒体库 / 本地歌单 / 两者合并去重提取最多 48 张专辑封面；
+ * - 播放时随 `driftSpeed` 轻缓对角无限循环漂移，暂停时平滑定格；
+ * - 开启 `interactive`（「只显示封面」模式）时支持点击封面直接播放对应歌曲、长按退出。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SpectrumCoverWall(
+    fallbackCoverKey: String,
+    isPlaying: Boolean,
+    stacked: Boolean,
+    sourceMode: Int = 0, // 0=媒体库，1=本地歌单歌曲，2=两者
+    opacity: Float,
+    driftSpeed: Float,
+    cellDp: Float,
+    blurDp: Float,
+    maskEnabled: Boolean = false,
+    maskOpacity: Float = 0.35f,
+    maskBrightness: Float = 0f,
+    flipEnabled: Boolean = false,
+    refreshIntervalSec: Int = 0,
+    interactive: Boolean = false,
+    onLongPress: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val playlistStore = remember(context) { PlaylistStore.getInstance(context) }
+    val allSongs by MusicRepository.songs.collectAsState()
+    val allPlaylists by playlistStore.playlists.collectAsState()
+
+    // 冷启动直接进入播放器时，确保媒体库已加载，避免 MusicRepository.songs 为空导致只显示当前封面
+    LaunchedEffect(sourceMode) {
+        if (MusicRepository.songs.value.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching { MusicRepository.refreshAllSuspend() }
+            }
+        }
+    }
+
+    // 仅当媒体库与歌单均为空时才依赖 fallbackCoverKey，避免每次切歌都重算整个候选池
+    val effectiveFallbackKey = if (allSongs.isEmpty() && allPlaylists.isEmpty()) fallbackCoverKey else ""
+    // 收集所选来源下的完整去重候选池（不截断前 48 张，支持后续定时随机换批）
+    val candidateEntries = remember(allSongs, allPlaylists, sourceMode, effectiveFallbackKey) {
+        val seen = HashSet<String>(256)
+        val pool = ArrayList<CoverWallEntry>(256)
+
+        fun normalizeAlbumDedupeKey(rawAlbum: String?): String? {
+            val cleaned = rawAlbum?.trim()?.lowercase().orEmpty()
+            if (cleaned.isBlank()) return null
+            return when (cleaned) {
+                "unknown", "unknown album", "<unknown>", "未知专辑", "未知", "none", "null" -> null
+                else -> "album:$cleaned"
+            }
+        }
+
+        fun tryAdd(song: AudioFile?, albumOrGroup: String?, rawKey: String?) {
+            val key = rawKey?.takeIf { it.isNotBlank() } ?: return
+            val lower = key.lowercase()
+            if (lower == "null" || lower == "none" || RemoteArtworkDownloader.isPlaceholderUrl(key)) return
+            val dedupeKey = normalizeAlbumDedupeKey(albumOrGroup) ?: "key:$key"
+            if (seen.add(dedupeKey)) {
+                pool.add(CoverWallEntry(artworkKey = key, song = song))
+            }
+        }
+
+        fun resolveSongArtworkKey(song: AudioFile): String? {
+            return song.resolvePlaybackArtworkKey(null)
+                ?.takeIf { it.isNotBlank() }
+                ?: song.albumArtPath.takeIf { it.isNotBlank() }
+        }
+
+        fun collectFromLibrary() {
+            for (song in allSongs) {
+                tryAdd(song, song.album, resolveSongArtworkKey(song))
+            }
+        }
+
+        fun collectFromPlaylists() {
+            for (playlist in allPlaylists) {
+                // 使用 peekCachedPlaylistSongs 同时保留本地歌曲和在线歌单歌曲的封面信息
+                val resolvedSongs = runCatching {
+                    playlistStore.peekCachedPlaylistSongs(playlist, allSongs)
+                }.getOrElse {
+                    playlistStore.resolveSongs(playlist, allSongs)
+                }
+                for (song in resolvedSongs) {
+                    tryAdd(song, song.album, resolveSongArtworkKey(song))
+                }
+            }
+        }
+
+        when (sourceMode) {
+            1 -> collectFromPlaylists()
+            2 -> {
+                collectFromLibrary()
+                collectFromPlaylists()
+            }
+            else -> collectFromLibrary()
+        }
+
+        // 若主来源为空或仅有 0 条，自动互补另一种来源，避免只剩当前播放歌曲重复铺满
+        if (pool.isEmpty()) {
+            if (sourceMode == 0) {
+                collectFromPlaylists()
+            } else if (sourceMode == 1) {
+                collectFromLibrary()
+            }
+        }
+
+        // 兜底：若全部来源暂时为空，回退到当前播放歌曲封面
+        if (pool.isEmpty() && effectiveFallbackKey.isNotBlank()) {
+            pool.add(CoverWallEntry(artworkKey = effectiveFallbackKey, song = null))
+        }
+        if (pool.isEmpty()) listOf(CoverWallEntry("", null)) else pool
+    }
+
+    // 记录经 BitmapProvider 解码确认无封面/加载失败的 artworkKey，自动从封面墙剔除并由后续有封面的歌曲补位
+    val missingArtworkKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val validCandidates by remember(candidateEntries) {
+        derivedStateOf {
+            val filtered = candidateEntries.filter { entry ->
+                entry.artworkKey.isNotBlank() && missingArtworkKeys[entry.artworkKey] != true
+            }
+            if (filtered.isNotEmpty()) {
+                filtered
+            } else if (effectiveFallbackKey.isNotBlank()) {
+                listOf(CoverWallEntry(artworkKey = effectiveFallbackKey, song = null))
+            } else {
+                listOf(CoverWallEntry("", null))
+            }
+        }
+    }
+
+    // 定时随机换批种子：refreshIntervalSec > 0 时按周期递增，触发从完整候选池中重新随机抽取一批 48 张封面
+    var refreshSeed by remember(sourceMode, refreshIntervalSec) { mutableIntStateOf(0) }
+    LaunchedEffect(refreshIntervalSec, validCandidates.size) {
+        if (refreshIntervalSec <= 0 || validCandidates.size <= 1) return@LaunchedEffect
+        val intervalMs = refreshIntervalSec.toLong() * 1000L
+        while (true) {
+            delay(intervalMs)
+            refreshSeed += 1
+        }
+    }
+
+    val entries = remember(validCandidates, refreshIntervalSec, refreshSeed) {
+        if (validCandidates.size <= 48) {
+            if (refreshIntervalSec > 0 && refreshSeed > 0) {
+                validCandidates.shuffled(Random(refreshSeed * 7919 xor validCandidates.size))
+            } else {
+                validCandidates
+            }
+        } else if (refreshIntervalSec > 0) {
+            // 候选池大于 48 张时，每批随机轮换并尽量错开上批区间
+            val rng = Random(refreshSeed * 7919 xor validCandidates.size)
+            validCandidates.shuffled(rng).take(48)
+        } else {
+            validCandidates.take(48)
+        }
+    }
+
+    val playableQueue = remember(entries) { entries.mapNotNull { it.song } }
+
+    // 凑齐至少 12 张以便拼满一个完整的 6×4 马赛克循环块
+    val tileEntries = remember(entries) {
+        val minCount = 12
+        if (entries.size >= minCount) {
+            entries
+        } else {
+            List(minCount) { idx -> entries[idx % entries.size] }
+        }
+    }
+
+    val geometry = remember(tileEntries.size, cellDp, stacked) {
+        SpectrumWallGeometry(
+            count = tileEntries.size,
+            cellDp = cellDp.coerceIn(72f, 160f),
+            gapDp = 8f,
+            stacked = stacked,
+        )
+    }
+
+    var viewportPx by remember { mutableStateOf(IntSize.Zero) }
+    var scrollX by remember { mutableFloatStateOf(0f) }
+    var scrollY by remember { mutableFloatStateOf(0f) }
+    var isUserDragging by remember { mutableStateOf(false) }
+    var isFlinging by remember { mutableStateOf(false) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    val flingScope = rememberCoroutineScope()
+    val flingDecay = rememberSplineBasedDecay<Offset>()
+    var flingJob by remember { mutableStateOf<Job?>(null) }
+
+    fun wrapScroll(value: Float, repeat: Float): Float {
+        if (repeat <= 0f) return 0f
+        val mod = value % repeat
+        return if (mod < 0f) mod + repeat else mod
+    }
+
+    // 无限循环自动漂移：用户手动拖动或惯性滑行期间暂时取消；松手静止 2 秒后平滑恢复
+    LaunchedEffect(
+        isPlaying,
+        driftSpeed,
+        isUserDragging,
+        isFlinging,
+        interactionTick,
+        geometry.repeatWidth,
+        geometry.repeatHeight,
+    ) {
+        if (!isPlaying || driftSpeed <= 0.01f || isUserDragging || isFlinging) return@LaunchedEffect
+        if (interactionTick > 0) {
+            delay(2000L)
+        }
+        var lastNs = withFrameNanos { it }
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.067f)
+            lastNs = nowNs
+            val speedX = 18f * driftSpeed
+            val speedY = 9f * driftSpeed
+            scrollX = wrapScroll(scrollX + speedX * dt, geometry.repeatWidth)
+            scrollY = wrapScroll(scrollY + speedY * dt, geometry.repeatHeight)
+        }
+    }
+
+    // 量化桶窗口：仅当 scroll 跨越半个单元格时才重算 visiblePlacements，避免每帧触发全列表重组与测量
+    val bucketStep = remember(geometry) { (geometry.cellDp * 0.5f).coerceAtLeast(36f) }
+    val scrollBucketX by remember(bucketStep) { derivedStateOf { floor(scrollX / bucketStep).toInt() } }
+    val scrollBucketY by remember(bucketStep) { derivedStateOf { floor(scrollY / bucketStep).toInt() } }
+    val placements by remember(geometry, density, viewportPx, scrollBucketX, scrollBucketY, bucketStep) {
+        derivedStateOf {
+            val viewWdp = if (density > 0f) viewportPx.width / density else 0f
+            val viewHdp = if (density > 0f) viewportPx.height / density else 0f
+            if (viewWdp > 0f && viewHdp > 0f) {
+                // 左右上下各多预留 1 个 bucketStep，确保在桶内连续滚动时不会出现边缘缺口
+                val originX = scrollBucketX * bucketStep - bucketStep
+                val originY = scrollBucketY * bucketStep - bucketStep
+                geometry.visiblePlacements(
+                    SpectrumWallRect(originX, originY, viewWdp + bucketStep * 2f, viewHdp + bucketStep * 2f)
+                )
+            } else {
+                emptyList()
+            }
+        }
+    }
+
+    // 封面 3D 随机翻转：每轮（7.5s）选取视口内随机 1/3 的封面，错峰沿自身 X/Y 轴缓慢翻滚 360°
+    val flipTargetsState = remember { mutableStateOf<Map<String, CoverWallFlipSpec>>(emptyMap()) }
+    val flipProgressState = remember { mutableFloatStateOf(0f) }
+    val latestPlacements by remember { derivedStateOf { placements } }
+    LaunchedEffect(flipEnabled) {
+        if (!flipEnabled) {
+            flipTargetsState.value = emptyMap()
+            flipProgressState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        val rng = Random(System.currentTimeMillis())
+        val cycleDurationNs = 7_500_000_000L
+        while (true) {
+            val currentKeys = latestPlacements.map { it.key }
+            if (currentKeys.isEmpty()) {
+                delay(180L)
+                continue
+            }
+            val pickCount = (currentKeys.size / 3).coerceAtLeast(1)
+            val chosen = currentKeys.shuffled(rng).take(pickCount)
+            flipTargetsState.value = chosen.associateWith {
+                CoverWallFlipSpec(
+                    isXAxis = rng.nextBoolean(),
+                    direction = if (rng.nextBoolean()) 1f else -1f,
+                    startOffset = rng.nextFloat() * 0.36f,
+                )
+            }
+            flipProgressState.floatValue = 0f
+            val startNs = withFrameNanos { it }
+            while (true) {
+                val nowNs = withFrameNanos { it }
+                val progress = ((nowNs - startNs).toFloat() / cycleDurationNs.toFloat()).coerceIn(0f, 1f)
+                flipProgressState.floatValue = progress
+                if (progress >= 1f) break
+            }
+        }
+    }
+
+    val blurModifier = if (blurDp > 0.5f) Modifier.blur(blurDp.dp) else Modifier
+    val cornerRadius = if (stacked) 14.dp else 10.dp
+
+    // 参考 Halcyon PosterWallCanvas：支持 2D 无限拖动与惯性滑行，轻点/长按不拦截给下方卡片
+    val dragModifier = if (interactive) {
+        Modifier.pointerInput(geometry, density) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                flingJob?.cancel()
+                flingJob = null
+                isFlinging = false
+                val tracker = VelocityTracker().apply {
+                    addPosition(down.uptimeMillis, down.position)
+                }
+                var accumulatedPan = Offset.Zero
+                var dragging = false
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pan = event.calculatePan()
+                    accumulatedPan += pan
+                    if (!dragging && accumulatedPan.getDistance() > viewConfiguration.touchSlop) {
+                        dragging = true
+                        isUserDragging = true
+                    }
+                    if (dragging) {
+                        scrollX = wrapScroll(scrollX - pan.x / density, geometry.repeatWidth)
+                        scrollY = wrapScroll(scrollY - pan.y / density, geometry.repeatHeight)
+                        event.changes.forEach { it.consume() }
+                    }
+                    event.changes.firstOrNull { it.id == down.id }?.let {
+                        tracker.addPosition(it.uptimeMillis, it.position)
+                    }
+                } while (event.changes.any { it.pressed })
+
+                if (dragging) {
+                    isUserDragging = false
+                    interactionTick += 1
+                    val velocity = tracker.calculateVelocity()
+                    val vDp = Offset(-velocity.x / density, -velocity.y / density)
+                    if (vDp.getDistance() > 30f) {
+                        isFlinging = true
+                        val anim = Animatable(Offset(scrollX, scrollY), Offset.VectorConverter)
+                        flingJob = flingScope.launch {
+                            try {
+                                anim.animateDecay(vDp, flingDecay) {
+                                    scrollX = wrapScroll(value.x, geometry.repeatWidth)
+                                    scrollY = wrapScroll(value.y, geometry.repeatHeight)
+                                }
+                            } finally {
+                                isFlinging = false
+                                interactionTick += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportPx = it }
+            .then(dragModifier),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(opacity.coerceIn(0.15f, 1.0f))
+                .then(blurModifier),
+        ) {
+            val currentPlacements = placements
+            if (currentPlacements.isNotEmpty()) {
+                Layout(
+                    content = {
+                        currentPlacements.forEach { placement ->
+                            val entry = tileEntries[placement.index % tileEntries.size]
+                            val artKey = entry.artworkKey
+                            key(artKey, placement.key) {
+                            val clickModifier = if (interactive) {
+                                Modifier.combinedClickable(
+                                    onClick = {
+                                        val song = entry.song ?: return@combinedClickable
+                                        val idx = playableQueue.indexOfFirst { it.path == song.path }
+                                        if (idx >= 0) {
+                                            SpectrumCoverWallPlaybackBridge.onPlaySong?.invoke(song, playableQueue, idx)
+                                        } else {
+                                            SpectrumCoverWallPlaybackBridge.onPlaySong?.invoke(song, listOf(song), 0)
+                                        }
+                                    },
+                                    onLongClick = onLongPress,
+                                )
+                            } else {
+                                Modifier
+                            }
+                            val placementKey = placement.key
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        // 在 Layer 阶段读取翻转进度，避免每帧触发子卡片与 BitmapImage 重组
+                                        rotationZ = placement.rotationDeg
+                                        if (flipEnabled) {
+                                            val flipSpec = flipTargetsState.value[placementKey]
+                                            if (flipSpec != null) {
+                                                val localSpan = 0.62f
+                                                val raw = ((flipProgressState.floatValue - flipSpec.startOffset) / localSpan)
+                                                    .coerceIn(0f, 1f)
+                                                val angle = FastOutSlowInEasing.transform(raw) * 360f * flipSpec.direction
+                                                cameraDistance = 12f * density
+                                                if (flipSpec.isXAxis) {
+                                                    rotationX = angle
+                                                } else {
+                                                    rotationY = angle
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(cornerRadius))
+                                    .then(clickModifier)
+                                    .background(Color.White.copy(alpha = 0.06f)),
+                            ) {
+                                if (artKey.isNotBlank()) {
+                                    BitmapImage(
+                                        key = artKey,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        targetWidth = 224,
+                                        targetHeight = 224,
+                                        priority = BitmapRequest.Priority.LOADING_LIST,
+                                        fadeInMillis = 180,
+                                        showDefaultArtwork = false,
+                                        onFailure = {
+                                            if (missingArtworkKeys[artKey] != true) {
+                                                missingArtworkKeys[artKey] = true
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { measurables, _ ->
+                    val placeables = measurables.mapIndexed { i, measurable ->
+                        val p = currentPlacements[i]
+                        val w = (p.rect.width * density).roundToInt().coerceAtLeast(1)
+                        val h = (p.rect.height * density).roundToInt().coerceAtLeast(1)
+                        measurable.measure(Constraints.fixed(w, h))
+                    }
+                    layout(viewportPx.width, viewportPx.height) {
+                        placeables.forEachIndexed { i, placeable ->
+                            val p = currentPlacements[i]
+                            val x = ((p.rect.x - scrollX) * density).roundToInt()
+                            val y = ((p.rect.y - scrollY) * density).roundToInt()
+                            placeable.place(x, y)
+                        }
+                    }
+                }
+            }
+        }
+        // 封面遮罩层：独立于封面模糊与透明度，支持自由调节透明度与亮度，且不拦截下方封面点击
+        if (maskEnabled && maskOpacity > 0.001f) {
+            val lum = maskBrightness.coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(lum, lum, lum, maskOpacity.coerceIn(0f, 0.9f))),
+            )
+        }
+    }
+}

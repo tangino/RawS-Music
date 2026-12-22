@@ -3709,6 +3709,13 @@ class MainActivity : ComponentActivity() {
                         updateAudioVisualizerRuntimeState("playback_resumed")
                     }
                 }
+                LaunchedEffect(Unit) {
+                    com.rawsmusic.core.ui.widget.player.SpectrumCoverWallPlaybackBridge.onPlaySong = { song, queue, index ->
+                        primePlayerUi(song)
+                        playerController?.clearPriorityQueue()
+                        playerController?.play(song, queue, index)
+                    }
+                }
                 com.rawsmusic.core.ui.widget.ComposePlayerContainer(
                     sceneState = playerSceneState,
                     currentSong = currentSong,

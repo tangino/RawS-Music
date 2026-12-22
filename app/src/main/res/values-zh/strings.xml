@@ -569,6 +569,8 @@
     <string name="settings_dvc_enable_summary">开启后播放器输出保持满刻度并由系统音量控制</string>
     <string name="settings_dvc_disable_bt_abs_vol_title">启用蓝牙绝对音量时不启用 DVC</string>
     <string name="settings_dvc_disable_bt_abs_vol_summary">当检测到蓝牙绝对音量或无法可靠检测时，自动禁用蓝牙 DVC</string>
+    <string name="settings_dvc_auto_headroom_title">过载自动收敛余量</string>
+    <string name="settings_dvc_auto_headroom_summary">重低音正向增益较大时在源头平滑让出余量（对齐 Poweramp 策略），避免撞击压限天花板，保住鼓点弹性与清亮人声</string>
     <string name="settings_dvc_status_section">当前状态</string>
     <string name="settings_dvc_status_route">当前输出：%1$s</string>
     <string name="settings_dvc_route_speaker">扬声器</string>

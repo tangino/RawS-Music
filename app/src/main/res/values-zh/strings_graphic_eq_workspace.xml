@@ -35,4 +35,7 @@
     <string name="settings_eq_dialog_cancel">取消</string>
     <string name="settings_eq_dialog_close">关闭</string>
     <string name="settings_eq_dialog_delete">删除</string>
+    <string name="settings_eq_numeric_input_range">范围：%1$s ~ %2$s %3$s</string>
+    <string name="settings_eq_numeric_input_invalid">请输入有效数值</string>
+    <string name="settings_eq_numeric_input_confirm">确定</string>
 </resources>
