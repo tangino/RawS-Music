@@ -154,9 +154,9 @@ internal object GraphicEqCascadeSolver {
     }
 
     /**
-     * 计算恒定倍频程平滑 Q 值：
-     * - 低频段略宽以获得平滑厚实的级联叠加（贴合 Poweramp 实测 31/62/125Hz 频响）；
-     * - 超高频略宽以保持自然开阔的空气感。
+     * 计算恒定倍频程平滑 Q 值（依据 pa_low_geq.wav vs raws_low_geq.wav 实测频响对齐）：
+     * - 低频与 125–200 Hz 过渡带适当放宽 Q 值（10 段等效 Q ≈ 1.02~1.10），消除相邻频段间的 -3 dB 凹谷；
+     * - 中频与超高频适度放宽（等效 Q ≈ 1.13~1.22），补平 1.6k/2.5k/5k 过渡带并保持开阔空气感。
      */
     internal fun computeAdaptiveQ(
         baseQ: Float,
@@ -164,9 +164,10 @@ internal object GraphicEqCascadeSolver {
         targetGainDb: Float,
     ): Float {
         val bandScale = when {
-            frequency <= 160f -> 0.94f
-            frequency >= 8000f -> 0.92f
-            else -> 1.0f
+            frequency <= 160f -> 0.72f
+            frequency <= 300f -> 0.78f
+            frequency >= 8000f -> 0.80f
+            else -> 0.86f
         }
         return (baseQ * bandScale).coerceIn(0.6f, 6.0f)
     }

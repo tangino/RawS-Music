@@ -29,15 +29,15 @@ internal object TransparentLookaheadLimiter {
     private const val SPLIT_FREQ_HZ = 180.0
     private const val CEILING_DB = -0.3
     private const val CEILING_LINEAR = 0.9660508789898134 // 10^(-0.3/20)
-    private const val LOW_BAND_CEILING_DB = -1.8 // 保留饱满低音下潜与动态
+    private const val LOW_BAND_CEILING_DB = -0.8 // 释放被提前压扁的 25-63Hz 超低频下潜与峰值爆发力
+    private const val LOW_KNEE_WIDTH_DB = 2.0 // 低频仅在接近天花板时介入，避免 -3.8dBFS 就提前压低低音
     private const val HIGH_BAND_CEILING_DB = -1.0
     private const val SUM_BAND_CEILING_DB = -0.6 // 合并总线前瞻天花板：阻止两段相加后撞击 tanh 软削波产生毛刺
-    private const val KNEE_WIDTH_DB = 4.0 // 更圆润的软拐点，显著降低压缩瞬间的奇次谐波毛刺
-    private const val KNEE_HALF_DB = KNEE_WIDTH_DB * 0.5
+    private const val KNEE_WIDTH_DB = 4.0 // 高频与总线保持更圆润的软拐点，显著降低奇次谐波毛刺
     private const val MIN_LIN = 1.0e-12
 
     private const val LOW_ATTACK_MS = 1.5
-    private const val LOW_RELEASE_MS = 95.0 // 抑制 50~80Hz 波形周期内的包络纹波失真
+    private const val LOW_RELEASE_MS = 70.0 // 兼顾低频弹性与波形周期稳定性，避免拖泥带水或纹波毛刺
     private const val HIGH_ATTACK_MS = 2.0
     private const val HIGH_RELEASE_MS = 65.0 // 消除高频齿音快速抽动带来的粗糙毛刺感
     private const val SUM_ATTACK_MS = 1.0
@@ -163,8 +163,8 @@ internal object TransparentLookaheadLimiter {
             val lowWinPeak = pushLowPeak(idx, minValidIdx, lowPeak)
             val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
 
-            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB)
-            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB)
+            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB, LOW_KNEE_WIDTH_DB)
+            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB, KNEE_WIDTH_DB)
 
             lEnv = if (targetLowGr < lEnv) {
                 targetLowGr + lowAttackCoeff * (lEnv - targetLowGr)
@@ -247,8 +247,8 @@ internal object TransparentLookaheadLimiter {
             val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
             val sumWinPeak = pushSumPeak(idx, minValidIdx, sumPeak)
 
-            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB)
-            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB)
+            val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB, LOW_KNEE_WIDTH_DB)
+            val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB, KNEE_WIDTH_DB)
 
             lEnv = if (targetLowGr < lEnv) {
                 targetLowGr + lowAttackCoeff * (lEnv - targetLowGr)
@@ -265,7 +265,7 @@ internal object TransparentLookaheadLimiter {
             val gHigh = if (hEnv < -0.001) 10.0.pow(hEnv / 20.0) else 1.0
             // 结合当前两段各自增益估算合并后的最坏前瞻峰值，提前用线性包络平滑拉回，避免撞击 tanh 产生谐波毛刺
             val estCombinedPeak = min(sumWinPeak, lowWinPeak * gLow + highWinPeak * gHigh)
-            val targetSumGr = computeTargetGrDb(estCombinedPeak, SUM_BAND_CEILING_DB)
+            val targetSumGr = computeTargetGrDb(estCombinedPeak, SUM_BAND_CEILING_DB, KNEE_WIDTH_DB)
             sEnv = if (targetSumGr < sEnv) {
                 targetSumGr + sumAttackCoeff * (sEnv - targetSumGr)
             } else {
@@ -295,15 +295,16 @@ internal object TransparentLookaheadLimiter {
         currentGrDb = maxGrThisBlock.toFloat().coerceIn(0f, 36f)
     }
 
-    private fun computeTargetGrDb(peakLinear: Double, ceilingDb: Double): Double {
+    private fun computeTargetGrDb(peakLinear: Double, ceilingDb: Double, kneeWidthDb: Double): Double {
         if (peakLinear <= MIN_LIN) return 0.0
         val peakDb = 20.0 * log10(peakLinear)
-        val kneeStart = ceilingDb - KNEE_HALF_DB
-        val kneeEnd = ceilingDb + KNEE_HALF_DB
+        val kneeHalfDb = kneeWidthDb * 0.5
+        val kneeStart = ceilingDb - kneeHalfDb
+        val kneeEnd = ceilingDb + kneeHalfDb
         if (peakDb <= kneeStart) return 0.0
         if (peakDb >= kneeEnd) return ceilingDb - peakDb
         val over = peakDb - kneeStart
-        return -(over * over) / (2.0 * KNEE_WIDTH_DB)
+        return -(over * over) / (2.0 * kneeWidthDb)
     }
 
     private fun softSafetyClamp(sample: Double): Double {
