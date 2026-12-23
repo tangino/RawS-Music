@@ -47,7 +47,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.rawsmusic.core.common.model.AudioFile
+import com.rawsmusic.core.ui.widget.bitmaps.ArtworkSurface
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
+import com.rawsmusic.core.ui.widget.bitmaps.BitmapProvider
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapRequest
 import com.rawsmusic.core.ui.widget.bitmaps.RemoteArtworkDownloader
 import com.rawsmusic.core.ui.widget.bitmaps.resolvePlaybackArtworkKey
@@ -56,8 +58,14 @@ import com.rawsmusic.module.data.repository.MusicRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -235,6 +243,15 @@ private class SpectrumWallGeometry(
 object SpectrumCoverWallPlaybackBridge {
     @Volatile
     var onPlaySong: ((song: AudioFile, queue: List<AudioFile>, index: Int) -> Unit)? = null
+
+    private val _queueFlow = MutableStateFlow<List<AudioFile>>(emptyList())
+    val queueFlow: StateFlow<List<AudioFile>> = _queueFlow.asStateFlow()
+
+    fun updateQueue(queue: List<AudioFile>) {
+        if (_queueFlow.value !== queue) {
+            _queueFlow.value = queue
+        }
+    }
 }
 
 private data class CoverWallEntry(
@@ -270,6 +287,7 @@ internal fun SpectrumCoverWall(
     maskBrightness: Float = 0f,
     flipEnabled: Boolean = false,
     refreshIntervalSec: Int = 0,
+    autoComplementEnabled: Boolean = true,
     interactive: Boolean = false,
     onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -279,20 +297,26 @@ internal fun SpectrumCoverWall(
     val playlistStore = remember(context) { PlaylistStore.getInstance(context) }
     val allSongs by MusicRepository.songs.collectAsState()
     val allPlaylists by playlistStore.playlists.collectAsState()
+    val currentQueue by SpectrumCoverWallPlaybackBridge.queueFlow.collectAsState()
 
-    // 冷启动直接进入播放器时，确保媒体库已加载，避免 MusicRepository.songs 为空导致只显示当前封面
-    LaunchedEffect(sourceMode) {
-        if (MusicRepository.songs.value.isEmpty()) {
+    // 仅在需要媒体库/歌单/自动补足且媒体库为空时触发加载；纯「当前队列」模式跳过全库扫描
+    LaunchedEffect(sourceMode, autoComplementEnabled) {
+        if ((sourceMode != 3 || autoComplementEnabled) && MusicRepository.songs.value.isEmpty()) {
             withContext(Dispatchers.IO) {
                 runCatching { MusicRepository.refreshAllSuspend() }
             }
         }
     }
 
-    // 仅当媒体库与歌单均为空时才依赖 fallbackCoverKey，避免每次切歌都重算整个候选池
-    val effectiveFallbackKey = if (allSongs.isEmpty() && allPlaylists.isEmpty()) fallbackCoverKey else ""
+    // 仅当所有可能来源均为空时才依赖 fallbackCoverKey，避免每次切歌都重算整个候选池
+    val allSourcesEmpty = when (sourceMode) {
+        3 -> currentQueue.isEmpty()
+        1 -> allPlaylists.isEmpty() && allSongs.isEmpty()
+        else -> allSongs.isEmpty() && allPlaylists.isEmpty()
+    }
+    val effectiveFallbackKey = if (allSourcesEmpty) fallbackCoverKey else ""
     // 收集所选来源下的完整去重候选池（不截断前 48 张，支持后续定时随机换批）
-    val candidateEntries = remember(allSongs, allPlaylists, sourceMode, effectiveFallbackKey) {
+    val candidateEntries = remember(allSongs, allPlaylists, currentQueue, sourceMode, autoComplementEnabled, effectiveFallbackKey) {
         val seen = HashSet<String>(256)
         val pool = ArrayList<CoverWallEntry>(256)
 
@@ -341,21 +365,38 @@ internal fun SpectrumCoverWall(
             }
         }
 
+        fun collectFromQueue() {
+            for (song in currentQueue) {
+                tryAdd(song, song.album, resolveSongArtworkKey(song))
+            }
+        }
+
         when (sourceMode) {
             1 -> collectFromPlaylists()
             2 -> {
                 collectFromLibrary()
                 collectFromPlaylists()
             }
+            3 -> collectFromQueue()
             else -> collectFromLibrary()
         }
 
-        // 若主来源为空或仅有 0 条，自动互补另一种来源，避免只剩当前播放歌曲重复铺满
-        if (pool.isEmpty()) {
-            if (sourceMode == 0) {
-                collectFromPlaylists()
-            } else if (sourceMode == 1) {
-                collectFromLibrary()
+        // 当主来源为空，或开启「少图自动补足」且去重封面不足 4 张时，自动从其他可用来源补足
+        if (pool.isEmpty() || (autoComplementEnabled && pool.size < 4)) {
+            when (sourceMode) {
+                0 -> {
+                    collectFromPlaylists()
+                    if (pool.isEmpty() || (autoComplementEnabled && pool.size < 4)) collectFromQueue()
+                }
+                1 -> {
+                    collectFromLibrary()
+                    if (pool.isEmpty() || (autoComplementEnabled && pool.size < 4)) collectFromQueue()
+                }
+                3 -> {
+                    collectFromLibrary()
+                    if (pool.isEmpty() || (autoComplementEnabled && pool.size < 4)) collectFromPlaylists()
+                }
+                else -> collectFromQueue()
             }
         }
 
@@ -383,7 +424,7 @@ internal fun SpectrumCoverWall(
         }
     }
 
-    // 定时随机换批种子：refreshIntervalSec > 0 时按周期递增，触发从完整候选池中重新随机抽取一批 48 张封面
+    // 定时随机换批种子：refreshIntervalSec > 0 时按周期递增，触发后台预热与无感分波次替换
     var refreshSeed by remember(sourceMode, refreshIntervalSec) { mutableIntStateOf(0) }
     LaunchedEffect(refreshIntervalSec, validCandidates.size) {
         if (refreshIntervalSec <= 0 || validCandidates.size <= 1) return@LaunchedEffect
@@ -394,7 +435,7 @@ internal fun SpectrumCoverWall(
         }
     }
 
-    val entries = remember(validCandidates, refreshIntervalSec, refreshSeed) {
+    val targetEntries = remember(validCandidates, refreshIntervalSec, refreshSeed) {
         if (validCandidates.size <= 48) {
             if (refreshIntervalSec > 0 && refreshSeed > 0) {
                 validCandidates.shuffled(Random(refreshSeed * 7919 xor validCandidates.size))
@@ -402,7 +443,6 @@ internal fun SpectrumCoverWall(
                 validCandidates
             }
         } else if (refreshIntervalSec > 0) {
-            // 候选池大于 48 张时，每批随机轮换并尽量错开上批区间
             val rng = Random(refreshSeed * 7919 xor validCandidates.size)
             validCandidates.shuffled(rng).take(48)
         } else {
@@ -410,15 +450,101 @@ internal fun SpectrumCoverWall(
         }
     }
 
+    // 无感更换封面批次：先预解码新批次到 BitmapProvider 缓存，再分 6 波错峰逐格淡入替换旧封面，杜绝整屏闪烁
+    var displayedEntries by remember { mutableStateOf(targetEntries) }
+    LaunchedEffect(targetEntries) {
+        if (displayedEntries.isEmpty() || displayedEntries.size != targetEntries.size || refreshSeed == 0) {
+            displayedEntries = targetEntries
+            return@LaunchedEffect
+        }
+        if (displayedEntries == targetEntries) return@LaunchedEffect
+
+        // 1. 预解码下一批中尚未缓存或不同的封面，失败的自动加入 missingArtworkKeys 排除
+        val readyList = withContext(Dispatchers.IO) {
+            targetEntries.map { entry ->
+                val k = entry.artworkKey
+                if (k.isBlank()) {
+                    null
+                } else {
+                    val ok = withTimeoutOrNull(3000L) {
+                        suspendCancellableCoroutine<Boolean> { cont ->
+                            val req = BitmapProvider.loadHandle(
+                                key = k,
+                                targetWidth = 224,
+                                targetHeight = 224,
+                                priority = BitmapRequest.Priority.LOADING_LIST,
+                                surface = ArtworkSurface.fromPriority(BitmapRequest.Priority.LOADING_LIST),
+                            ) { handle ->
+                                val valid = handle != null && !handle.bitmap.isRecycled
+                                handle?.release()
+                                if (cont.isActive) cont.resume(valid)
+                            }
+                            cont.invokeOnCancellation {
+                                BitmapProvider.cancel(req)
+                            }
+                        }
+                    } ?: false
+                    if (ok) entry else {
+                        missingArtworkKeys[k] = true
+                        null
+                    }
+                }
+            }
+        }
+
+        // 2. 分 6 波随机错峰替换槽位，旧封面继续留在屏幕上直至新封面淡入完毕
+        val mutable = displayedEntries.toMutableList()
+        val changedIndices = targetEntries.indices
+            .filter { i ->
+                val next = readyList[i]
+                next != null && next.artworkKey != mutable[i].artworkKey
+            }
+            .shuffled(Random(refreshSeed * 3571 + 13))
+        if (changedIndices.isEmpty()) return@LaunchedEffect
+
+        val waves = 6
+        val waveSize = ((changedIndices.size + waves - 1) / waves).coerceAtLeast(1)
+        for (chunk in changedIndices.chunked(waveSize)) {
+            for (i in chunk) {
+                val next = readyList[i] ?: continue
+                if (i in mutable.indices) {
+                    mutable[i] = next
+                }
+            }
+            displayedEntries = mutable.toList()
+            delay(260L)
+        }
+    }
+    val entries = displayedEntries
+
     val playableQueue = remember(entries) { entries.mapNotNull { it.song } }
 
-    // 凑齐至少 12 张以便拼满一个完整的 6×4 马赛克循环块
+    // 凑齐至少 24 张（两个完整 6×4 循环块）；当来源/当前队列歌曲较少时，错位复用封面填补并尽量避免相邻重复
     val tileEntries = remember(entries) {
-        val minCount = 12
-        if (entries.size >= minCount) {
+        val minCount = 24
+        if (entries.size >= minCount || entries.isEmpty()) {
             entries
+        } else if (entries.size == 1) {
+            List(minCount) { entries[0] }
         } else {
-            List(minCount) { idx -> entries[idx % entries.size] }
+            val filled = ArrayList<CoverWallEntry>(minCount)
+            val count = entries.size
+            val shiftStep = if (count >= 4) count / 2 else 1
+            var round = 0
+            while (filled.size < minCount) {
+                val offset = (round * shiftStep) % count
+                for (i in 0 until count) {
+                    if (filled.size >= minCount) break
+                    var candidate = entries[(i + offset) % count]
+                    // 避免相邻格子紧挨同一张封面
+                    if (filled.isNotEmpty() && candidate.artworkKey == filled.last().artworkKey) {
+                        candidate = entries[(i + offset + 1) % count]
+                    }
+                    filled.add(candidate)
+                }
+                round++
+            }
+            filled
         }
     }
 
@@ -613,7 +739,7 @@ internal fun SpectrumCoverWall(
                         currentPlacements.forEach { placement ->
                             val entry = tileEntries[placement.index % tileEntries.size]
                             val artKey = entry.artworkKey
-                            key(artKey, placement.key) {
+                            key(placement.key) {
                             val clickModifier = if (interactive) {
                                 Modifier.combinedClickable(
                                     onClick = {
@@ -664,7 +790,8 @@ internal fun SpectrumCoverWall(
                                         targetWidth = 224,
                                         targetHeight = 224,
                                         priority = BitmapRequest.Priority.LOADING_LIST,
-                                        fadeInMillis = 180,
+                                        fadeInMillis = 480,
+                                        holdPreviousOnKeyChange = true,
                                         showDefaultArtwork = false,
                                         onFailure = {
                                             if (missingArtworkKeys[artKey] != true) {

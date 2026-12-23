@@ -214,7 +214,7 @@
     <string name="lyric_spectrum_pane_secondary_v">下屏</string>
     <string name="lyric_spectrum_pane_primary_h">左屏</string>
     <string name="lyric_spectrum_pane_secondary_h">右屏</string>
-    <string name="lyric_spectrum_split_secondary_content">副屏内容</string>
+    <string name="lyric_spectrum_split_secondary_content">当前屏内容</string>
     <string name="lyric_spectrum_split_content_spectrum">频谱</string>
     <string name="lyric_spectrum_split_content_lyric">歌词</string>
     <string name="lyric_spectrum_tab_cover_wall">封面墙</string>
@@ -227,6 +227,7 @@
     <string name="lyric_spectrum_cover_wall_source_library">媒体库</string>
     <string name="lyric_spectrum_cover_wall_source_playlist">本地歌单</string>
     <string name="lyric_spectrum_cover_wall_source_both">两者</string>
+    <string name="lyric_spectrum_cover_wall_source_queue">当前队列</string>
     <string name="lyric_spectrum_cover_wall_opacity">封面墙透明度</string>
     <string name="lyric_spectrum_cover_wall_speed">流动速度</string>
     <string name="lyric_spectrum_cover_wall_cell_size">封面大小</string>
@@ -245,6 +246,8 @@
     <string name="lyric_spectrum_cover_wall_refresh_30s">30秒</string>
     <string name="lyric_spectrum_cover_wall_refresh_60s">60秒</string>
     <string name="lyric_spectrum_cover_wall_refresh_120s">2分钟</string>
+    <string name="lyric_spectrum_cover_wall_auto_complement">少图自动补足</string>
+    <string name="lyric_spectrum_cover_wall_auto_complement_summary">当所选来源不同封面不足 4 张时，自动从媒体库或歌单补足</string>
     <string name="lyric_spectrum_clean_hint">在全屏频谱页面长按屏幕可随时切换清屏模式，下方可自定义清屏时要隐藏的元素。</string>
     <string name="lyric_spectrum_clean_hide_song_info">隐藏歌曲信息</string>
     <string name="lyric_spectrum_clean_hide_song_info_summary">清屏时隐藏左上角封面、歌曲名与歌手</string>

@@ -1134,7 +1134,12 @@ object AppPreferences {
                 get() = kv.decodeInt("ui_audiomotion_split_mode", 0).coerceIn(0, 2)
                 set(value) { kv.encode("ui_audiomotion_split_mode", value.coerceIn(0, 2)) }
 
-            /** 分屏模式下副屏（下/右）显示内容：0=频谱，1=歌词（开启后顶部歌词自动关闭）。 */
+            /** 分屏模式下第一屏（上/左）显示内容：0=频谱，1=歌词（开启后顶部歌词自动关闭）。 */
+            var splitPrimaryContent: Int
+                get() = kv.decodeInt("ui_audiomotion_split_primary_content", 0).coerceIn(0, 1)
+                set(value) { kv.encode("ui_audiomotion_split_primary_content", value.coerceIn(0, 1)) }
+
+            /** 分屏模式下第二屏（下/右）显示内容：0=频谱，1=歌词（开启后顶部歌词自动关闭）。 */
             var splitSecondaryContent: Int
                 get() = kv.decodeInt("ui_audiomotion_split_secondary_content", 0).coerceIn(0, 1)
                 set(value) { kv.encode("ui_audiomotion_split_secondary_content", value.coerceIn(0, 1)) }
@@ -1149,10 +1154,10 @@ object AppPreferences {
                 get() = kv.decodeBool("ui_audiomotion_cover_wall_stacked", false)
                 set(value) { kv.encode("ui_audiomotion_cover_wall_stacked", value) }
 
-            /** 封面墙封面来源：0=媒体库，1=本地歌单歌曲，2=两者。 */
+            /** 封面墙封面来源：0=媒体库，1=本地歌单歌曲，2=两者，3=当前队列。 */
             var coverWallSource: Int
-                get() = kv.decodeInt("ui_audiomotion_cover_wall_source", 0).coerceIn(0, 2)
-                set(value) { kv.encode("ui_audiomotion_cover_wall_source", value.coerceIn(0, 2)) }
+                get() = kv.decodeInt("ui_audiomotion_cover_wall_source", 0).coerceIn(0, 3)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_source", value.coerceIn(0, 3)) }
 
             /** 封面墙透明度（0.15f..1.0f，默认 0.55f）。 */
             var coverWallOpacity: Float
@@ -1203,6 +1208,11 @@ object AppPreferences {
             var coverWallRefreshIntervalSec: Int
                 get() = kv.decodeInt("ui_audiomotion_cover_wall_refresh_interval_sec", 0).coerceIn(0, 300)
                 set(value) { kv.encode("ui_audiomotion_cover_wall_refresh_interval_sec", value.coerceIn(0, 300)) }
+
+            /** 封面墙少图自动补足：当所选来源去重封面不足 4 张时，自动从其他来源补足不同封面。 */
+            var coverWallAutoComplementEnabled: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_auto_complement", true)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_auto_complement", value) }
 
             /**
              * 分屏模式下副屏（下/右）的独立频谱绘制参数。

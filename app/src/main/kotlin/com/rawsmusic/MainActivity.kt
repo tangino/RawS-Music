@@ -3716,6 +3716,9 @@ class MainActivity : ComponentActivity() {
                         playerController?.play(song, queue, index)
                     }
                 }
+                LaunchedEffect(queue.songs) {
+                    com.rawsmusic.core.ui.widget.player.SpectrumCoverWallPlaybackBridge.updateQueue(queue.songs)
+                }
                 com.rawsmusic.core.ui.widget.ComposePlayerContainer(
                     sceneState = playerSceneState,
                     currentSong = currentSong,

@@ -30,6 +30,8 @@ object SongMatcher {
         "acoustic" to Regex("""(?i)(钢琴版|吉他版|八音盒|(?<![a-zA-Z])acoustic(?![a-zA-Z])|清唱|阿卡贝拉)"""),
         "speed" to Regex("""(?i)(加速版?|降调版?|变速版?|0\.\d+x|1\.\d+x|(?<![a-zA-Z])(nightcore|slowed|sped\s*up)(?![a-zA-Z]))"""),
         "trial" to Regex("""(?i)(片段|铃声|(?<![a-zA-Z])(ringtone|audition|preview|trial|sample)(?![a-zA-Z])|试听|试听版|试听片段|截取)"""),
+        "parody" to Regex("""(?i)(搞笑版(?:本)?|恶搞版(?:本)?|鬼畜版(?:本)?|戏谑版(?:本)?|滑稽版(?:本)?|喜剧版(?:本)?|幽默版(?:本)?|(?<![a-zA-Z])(comedy|parody|funny)(?![a-zA-Z]))"""),
+        "alternate" to Regex("""(?i)(剧场版(?:本)?|加长版(?:本)?|特别版(?:本)?|纪念版(?:本)?|独白版(?:本)?|对白版(?:本)?)"""),
     )
 
     private val BRACKET_CONTENT_REGEX = Regex("""[\(\[（【［\{]([^)\]）】］\}]*)[\)\]）】］\}]""")

@@ -6467,7 +6467,11 @@ class PlayerController private constructor(context: Context) {
                 // 如果本地曲库中存在匹配的本地音频文件，无缝切换为本地播放，0ms 延迟秒开，避免任何线上寻源开销与超时。
                 val localMatch = try {
                     val lib = com.rawsmusic.module.data.repository.MusicRepository.getAllSongs()
-                    com.rawsmusic.core.common.utils.SongMatcher.findBestLocalMatch(song, lib)
+                    com.rawsmusic.core.common.utils.SongMatcher.findBestLocalMatch(song, lib)?.takeIf { matched ->
+                        // 播放阶段严格核对原始标题与作者完全一致，避免把带不同版本/后缀的在线歌曲
+                        // （如“最紧要好玩(搞笑版)”）劫持成同名原版或其他版本的本地文件。
+                        matched.title.trim() == song.title.trim() && matched.artist.trim() == song.artist.trim()
+                    }
                 } catch (_: Throwable) {
                     null
                 }

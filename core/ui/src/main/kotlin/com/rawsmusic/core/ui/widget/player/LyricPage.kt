@@ -229,8 +229,10 @@ fun LyricPage(
     var coverWallMaskBrightness by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskBrightness) }
     var coverWallFlipEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallFlipEnabled) }
     var coverWallRefreshIntervalSec by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec) }
-    // 分屏模式：0=关闭（单屏），1=上下分屏，2=左右分屏；splitSecondaryContent：0=频谱，1=歌词
+    var coverWallAutoComplementEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallAutoComplementEnabled) }
+    // 分屏模式：0=关闭（单屏），1=上下分屏，2=左右分屏；两屏地位对等，均支持 0=频谱 / 1=歌词
     var spectrumSplitMode by remember { mutableStateOf(AppPreferences.UI.AudioMotion.splitMode) }
+    var splitPrimaryContent by remember { mutableStateOf(AppPreferences.UI.AudioMotion.splitPrimaryContent) }
     var splitSecondaryContent by remember { mutableStateOf(AppPreferences.UI.AudioMotion.splitSecondaryContent) }
     var editingSecondaryPane by remember { mutableStateOf(false) }
     var secMode by remember { mutableStateOf(AudioMotionDrawMode.from(AppPreferences.UI.AudioMotion.Secondary.mode)) }
@@ -578,6 +580,7 @@ fun LyricPage(
                 maskBrightness = coverWallMaskBrightness,
                 flipEnabled = coverWallFlipEnabled,
                 refreshIntervalSec = coverWallRefreshIntervalSec,
+                autoComplementEnabled = coverWallAutoComplementEnabled,
                 interactive = onlyCoverWall,
                 onLongPress = {
                     coverWallOnly = false
@@ -682,48 +685,79 @@ fun LyricPage(
                         val durationMs = currentSong?.duration ?: 0L
                         if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                     }
-                    val showSplitLyrics = spectrumSplitMode != 0 && splitSecondaryContent == 1
+                    val showFirstSplitLyrics = spectrumSplitMode != 0 && splitPrimaryContent == 1
+                    val showSecondSplitLyrics = spectrumSplitMode != 0 && splitSecondaryContent == 1
                     val cleanHideSplitLyrics = spectrumCleanScreen && cleanHideLyrics
-                    val secondaryPaneIsLyrics = showSplitLyrics && !cleanHideSplitLyrics
+                    val firstPaneIsLyrics = showFirstSplitLyrics && !cleanHideSplitLyrics
+                    val secondPaneIsLyrics = showSecondSplitLyrics && !cleanHideSplitLyrics
                     when (spectrumSplitMode) {
                         1 -> {
-                            // 上下分屏：上屏使用主屏参数，下屏可切换为副屏频谱或完整滚动歌词；封面/背景/帧率统一控制
+                            // 上下分屏：两屏功能完全对等，各自可设为频谱或歌词，互为设置
                             Column(modifier = Modifier.fillMaxSize()) {
-                                FullScreenAudioMotionSpectrumView(
-                                    audioSpectrum = audioSpectrum,
-                                    audioSpectrumState = audioSpectrumState,
-                                    isPlaying = isPlaying,
-                                    brightColor = brightestColor,
-                                    accentColor = accent,
-                                    topPadding = spectrumTopPadding,
-                                    drawMode = audioMotionMode,
-                                    barColorMode = audioMotionBarColorMode,
-                                    sensitivity = audioMotionSensitivity,
-                                    gradient = audioMotionGradient,
-                                    minFreqHz = audioMotionMinFreq,
-                                    maxFreqHz = audioMotionMaxFreq,
-                                    frequencyScale = audioMotionFrequencyScale,
-                                    linearAmplitude = audioMotionLinearAmplitude,
-                                    fftSize = audioMotionFftSize,
-                                    ledBars = audioMotionLedBars,
-                                    roundBars = audioMotionRoundBars,
-                                    barWidthDp = spectrumBarWidthDp,
-                                    showPeakCaps = spectrumShowPeakCaps,
-                                    showReflection = spectrumShowReflection,
-                                    showScaleX = audioMotionShowScaleX,
-                                    showScaleY = audioMotionShowScaleY,
-                                    showProgressBar = audioMotionShowProgressBar,
-                                    playbackProgress = currentPlaybackProgress,
-                                    mirrorMode = audioMotionMirrorMode,
-                                    smoothing = audioMotionSmoothing,
-                                    targetFps = spectrumTargetFps,
-                                    vinylProgress = 0f,
-                                    resetTrigger = currentSong?.path,
-                                    onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                                    onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
-                                    modifier = Modifier.fillMaxWidth().weight(1f),
-                                )
-                                if (!showSplitLyrics) {
+                                if (!showFirstSplitLyrics) {
+                                    FullScreenAudioMotionSpectrumView(
+                                        audioSpectrum = audioSpectrum,
+                                        audioSpectrumState = audioSpectrumState,
+                                        isPlaying = isPlaying,
+                                        brightColor = brightestColor,
+                                        accentColor = accent,
+                                        topPadding = spectrumTopPadding,
+                                        drawMode = audioMotionMode,
+                                        barColorMode = audioMotionBarColorMode,
+                                        sensitivity = audioMotionSensitivity,
+                                        gradient = audioMotionGradient,
+                                        minFreqHz = audioMotionMinFreq,
+                                        maxFreqHz = audioMotionMaxFreq,
+                                        frequencyScale = audioMotionFrequencyScale,
+                                        linearAmplitude = audioMotionLinearAmplitude,
+                                        fftSize = audioMotionFftSize,
+                                        ledBars = audioMotionLedBars,
+                                        roundBars = audioMotionRoundBars,
+                                        barWidthDp = spectrumBarWidthDp,
+                                        showPeakCaps = spectrumShowPeakCaps,
+                                        showReflection = spectrumShowReflection,
+                                        showScaleX = audioMotionShowScaleX,
+                                        showScaleY = audioMotionShowScaleY,
+                                        showProgressBar = audioMotionShowProgressBar,
+                                        playbackProgress = currentPlaybackProgress,
+                                        mirrorMode = audioMotionMirrorMode,
+                                        smoothing = audioMotionSmoothing,
+                                        targetFps = spectrumTargetFps,
+                                        vinylProgress = 0f,
+                                        resetTrigger = currentSong?.path,
+                                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                } else if (firstPaneIsLyrics) {
+                                    ComposeLyricView(
+                                        song = song,
+                                        positionMs = positionMs,
+                                        isPlaying = isPlaying,
+                                        displayTranslation = displayTranslation,
+                                        displayRoma = displayRoma,
+                                        textColor = lyricTextColor,
+                                        dimColor = resolvedLyricColor.dim,
+                                        secondaryColor = resolvedLyricColor.secondary,
+                                        rainbowText = resolvedLyricColor.rainbow,
+                                        fontSizeSp = lyricFontSizeSp,
+                                        lineHorizontalPadding = 18.dp,
+                                        textPosition = LyricTextPosition.Center,
+                                        blurEnabled = lyricBlurEnabled,
+                                        relativeLineProgressEnabled = relativeLineProgressEnabled,
+                                        highlightAll = lyricHighlightAllEnabled,
+                                        karaokeGlowEnabled = karaokeGlowEnabled,
+                                        karaokeLiftEnabled = karaokeLiftEnabled,
+                                        topPadding = spectrumTopPadding,
+                                        bottomPadding = 12.dp,
+                                        onLineClick = onSeek,
+                                        onDoubleTap = onPlayPause,
+                                        interactionEnabled = interactionEnabled,
+                                        swipeRightGestureEnabled = false,
+                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                    )
+                                }
+                                if (!showSecondSplitLyrics) {
                                     Spacer(Modifier.height(6.dp))
                                     FullScreenAudioMotionSpectrumView(
                                         audioSpectrum = audioSpectrum,
@@ -759,7 +793,7 @@ fun LyricPage(
                                         onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
                                         modifier = Modifier.fillMaxWidth().weight(1f),
                                     )
-                                } else if (secondaryPaneIsLyrics) {
+                                } else if (secondPaneIsLyrics) {
                                     Spacer(Modifier.height(6.dp))
                                     ComposeLyricView(
                                         song = song,
@@ -791,43 +825,72 @@ fun LyricPage(
                             }
                         }
                         2 -> {
-                            // 左右分屏：左屏使用主屏参数，右屏可切换为副屏频谱或完整滚动歌词；封面/背景/帧率统一控制
+                            // 左右分屏：两屏功能完全对等，各自可设为频谱或歌词，互为设置
                             Row(modifier = Modifier.fillMaxSize()) {
-                                FullScreenAudioMotionSpectrumView(
-                                    audioSpectrum = audioSpectrum,
-                                    audioSpectrumState = audioSpectrumState,
-                                    isPlaying = isPlaying,
-                                    brightColor = brightestColor,
-                                    accentColor = accent,
-                                    topPadding = spectrumTopPadding,
-                                    drawMode = audioMotionMode,
-                                    barColorMode = audioMotionBarColorMode,
-                                    sensitivity = audioMotionSensitivity,
-                                    gradient = audioMotionGradient,
-                                    minFreqHz = audioMotionMinFreq,
-                                    maxFreqHz = audioMotionMaxFreq,
-                                    frequencyScale = audioMotionFrequencyScale,
-                                    linearAmplitude = audioMotionLinearAmplitude,
-                                    fftSize = audioMotionFftSize,
-                                    ledBars = audioMotionLedBars,
-                                    roundBars = audioMotionRoundBars,
-                                    barWidthDp = spectrumBarWidthDp,
-                                    showPeakCaps = spectrumShowPeakCaps,
-                                    showReflection = spectrumShowReflection,
-                                    showScaleX = audioMotionShowScaleX,
-                                    showScaleY = audioMotionShowScaleY,
-                                    showProgressBar = audioMotionShowProgressBar,
-                                    playbackProgress = currentPlaybackProgress,
-                                    mirrorMode = audioMotionMirrorMode,
-                                    smoothing = audioMotionSmoothing,
-                                    targetFps = spectrumTargetFps,
-                                    vinylProgress = 0f,
-                                    resetTrigger = currentSong?.path,
-                                    onDoubleTap = { if (interactionEnabled) onPlayPause() },
-                                    onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
-                                    modifier = Modifier.fillMaxHeight().weight(1f),
-                                )
-                                if (!showSplitLyrics) {
+                                if (!showFirstSplitLyrics) {
+                                    FullScreenAudioMotionSpectrumView(
+                                        audioSpectrum = audioSpectrum,
+                                        audioSpectrumState = audioSpectrumState,
+                                        isPlaying = isPlaying,
+                                        brightColor = brightestColor,
+                                        accentColor = accent,
+                                        topPadding = spectrumTopPadding,
+                                        drawMode = audioMotionMode,
+                                        barColorMode = audioMotionBarColorMode,
+                                        sensitivity = audioMotionSensitivity,
+                                        gradient = audioMotionGradient,
+                                        minFreqHz = audioMotionMinFreq,
+                                        maxFreqHz = audioMotionMaxFreq,
+                                        frequencyScale = audioMotionFrequencyScale,
+                                        linearAmplitude = audioMotionLinearAmplitude,
+                                        fftSize = audioMotionFftSize,
+                                        ledBars = audioMotionLedBars,
+                                        roundBars = audioMotionRoundBars,
+                                        barWidthDp = spectrumBarWidthDp,
+                                        showPeakCaps = spectrumShowPeakCaps,
+                                        showReflection = spectrumShowReflection,
+                                        showScaleX = audioMotionShowScaleX,
+                                        showScaleY = audioMotionShowScaleY,
+                                        showProgressBar = audioMotionShowProgressBar,
+                                        playbackProgress = currentPlaybackProgress,
+                                        mirrorMode = audioMotionMirrorMode,
+                                        smoothing = audioMotionSmoothing,
+                                        targetFps = spectrumTargetFps,
+                                        vinylProgress = 0f,
+                                        resetTrigger = currentSong?.path,
+                                        onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                        onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
+                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                    )
+                                } else if (firstPaneIsLyrics) {
+                                    ComposeLyricView(
+                                        song = song,
+                                        positionMs = positionMs,
+                                        isPlaying = isPlaying,
+                                        displayTranslation = displayTranslation,
+                                        displayRoma = displayRoma,
+                                        textColor = lyricTextColor,
+                                        dimColor = resolvedLyricColor.dim,
+                                        secondaryColor = resolvedLyricColor.secondary,
+                                        rainbowText = resolvedLyricColor.rainbow,
+                                        fontSizeSp = lyricFontSizeSp,
+                                        lineHorizontalPadding = 16.dp,
+                                        textPosition = LyricTextPosition.Center,
+                                        blurEnabled = lyricBlurEnabled,
+                                        relativeLineProgressEnabled = relativeLineProgressEnabled,
+                                        highlightAll = lyricHighlightAllEnabled,
+                                        karaokeGlowEnabled = karaokeGlowEnabled,
+                                        karaokeLiftEnabled = karaokeLiftEnabled,
+                                        topPadding = spectrumTopPadding,
+                                        bottomPadding = 28.dp,
+                                        onLineClick = onSeek,
+                                        onDoubleTap = onPlayPause,
+                                        interactionEnabled = interactionEnabled,
+                                        swipeRightGestureEnabled = false,
+                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                    )
+                                }
+                                if (!showSecondSplitLyrics) {
                                     Spacer(Modifier.width(6.dp))
                                     FullScreenAudioMotionSpectrumView(
                                         audioSpectrum = audioSpectrum,
@@ -863,7 +926,7 @@ fun LyricPage(
                                         onLongPress = { if (interactionEnabled) spectrumCleanScreen = !spectrumCleanScreen },
                                         modifier = Modifier.fillMaxHeight().weight(1f),
                                     )
-                                } else if (secondaryPaneIsLyrics) {
+                                } else if (secondPaneIsLyrics) {
                                     Spacer(Modifier.width(6.dp))
                                     ComposeLyricView(
                                         song = song,
@@ -1001,7 +1064,7 @@ fun LyricPage(
             }
 
             // 分屏已指定显示歌词时，自动关闭顶部横向歌词避免重复显示
-            val topLyricsEffective = spectrumShowLyrics && !(spectrumSplitMode != 0 && splitSecondaryContent == 1)
+            val topLyricsEffective = spectrumShowLyrics && !(spectrumSplitMode != 0 && (splitPrimaryContent == 1 || splitSecondaryContent == 1))
             val activeSpectrumLyric = remember(song, positionMs, displayTranslation, showBarSpectrum, topLyricsEffective) {
                 if (!showBarSpectrum || !topLyricsEffective) {
                     null
@@ -1301,11 +1364,12 @@ fun LyricPage(
             onDismiss = { lyricShareMode = null },
         )
 
-        val editSec = spectrumSplitMode != 0 && splitSecondaryContent == 0 && editingSecondaryPane
+        val editSec = spectrumSplitMode != 0 && editingSecondaryPane
+        val activePaneContent = if (editSec) splitSecondaryContent else splitPrimaryContent
         LyricSpectrumSettingsDialog(
             show = showSpectrumSettings,
             splitMode = spectrumSplitMode,
-            splitSecondaryContent = splitSecondaryContent,
+            splitSecondaryContent = activePaneContent,
             editingSecondaryPane = editSec,
             onSplitModeChange = { mode ->
                 val clamped = mode.coerceIn(0, 2)
@@ -1315,10 +1379,12 @@ fun LyricPage(
             },
             onSplitSecondaryContentChange = { content ->
                 val clamped = content.coerceIn(0, 1)
-                splitSecondaryContent = clamped
-                AppPreferences.UI.AudioMotion.splitSecondaryContent = clamped
-                if (clamped == 1) {
-                    editingSecondaryPane = false
+                if (editSec) {
+                    splitSecondaryContent = clamped
+                    AppPreferences.UI.AudioMotion.splitSecondaryContent = clamped
+                } else {
+                    splitPrimaryContent = clamped
+                    AppPreferences.UI.AudioMotion.splitPrimaryContent = clamped
                 }
             },
             onEditingSecondaryPaneChange = { isSec ->
@@ -1366,6 +1432,7 @@ fun LyricPage(
             coverWallMaskBrightness = coverWallMaskBrightness,
             coverWallFlipEnabled = coverWallFlipEnabled,
             coverWallRefreshIntervalSec = coverWallRefreshIntervalSec,
+            coverWallAutoComplementEnabled = coverWallAutoComplementEnabled,
             onCoverWallEnabledChange = { enabled ->
                 coverWallEnabled = enabled
                 AppPreferences.UI.AudioMotion.coverWallEnabled = enabled
@@ -1379,7 +1446,7 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.coverWallStacked = stacked
             },
             onCoverWallSourceChange = { source ->
-                val clamped = source.coerceIn(0, 2)
+                val clamped = source.coerceIn(0, 3)
                 coverWallSource = clamped
                 AppPreferences.UI.AudioMotion.coverWallSource = clamped
             },
@@ -1425,6 +1492,10 @@ fun LyricPage(
                 val clamped = sec.coerceIn(0, 300)
                 coverWallRefreshIntervalSec = clamped
                 AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec = clamped
+            },
+            onCoverWallAutoComplementEnabledChange = { enabled ->
+                coverWallAutoComplementEnabled = enabled
+                AppPreferences.UI.AudioMotion.coverWallAutoComplementEnabled = enabled
             },
             onCoverWallOnlyChange = { enabled ->
                 coverWallOnly = enabled
@@ -1709,6 +1780,7 @@ fun LyricPage(
                 coverWallMaskBrightness = 0f
                 coverWallFlipEnabled = false
                 coverWallRefreshIntervalSec = 0
+                coverWallAutoComplementEnabled = true
                 AppPreferences.UI.AudioMotion.coverWallEnabled = false
                 AppPreferences.UI.AudioMotion.coverWallStacked = false
                 AppPreferences.UI.AudioMotion.coverWallSource = 0
@@ -1722,10 +1794,13 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.coverWallMaskBrightness = 0f
                 AppPreferences.UI.AudioMotion.coverWallFlipEnabled = false
                 AppPreferences.UI.AudioMotion.coverWallRefreshIntervalSec = 0
+                AppPreferences.UI.AudioMotion.coverWallAutoComplementEnabled = true
                 spectrumSplitMode = 0
+                splitPrimaryContent = 0
                 splitSecondaryContent = 0
                 editingSecondaryPane = false
                 AppPreferences.UI.AudioMotion.splitMode = 0
+                AppPreferences.UI.AudioMotion.splitPrimaryContent = 0
                 AppPreferences.UI.AudioMotion.splitSecondaryContent = 0
                 secMode = AudioMotionDrawMode.Graph
                 secBarColorMode = AudioMotionBarColorMode.Gradient
@@ -3758,6 +3833,7 @@ private fun LyricSpectrumSettingsDialog(
     coverWallMaskBrightness: Float,
     coverWallFlipEnabled: Boolean,
     coverWallRefreshIntervalSec: Int,
+    coverWallAutoComplementEnabled: Boolean,
     onCoverWallEnabledChange: (Boolean) -> Unit,
     onCoverWallStackedChange: (Boolean) -> Unit,
     onCoverWallSourceChange: (Int) -> Unit,
@@ -3770,6 +3846,7 @@ private fun LyricSpectrumSettingsDialog(
     onCoverWallMaskBrightnessChange: (Float) -> Unit,
     onCoverWallFlipEnabledChange: (Boolean) -> Unit,
     onCoverWallRefreshIntervalSecChange: (Int) -> Unit,
+    onCoverWallAutoComplementEnabledChange: (Boolean) -> Unit,
     onCoverWallOnlyChange: (Boolean) -> Unit,
     onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
     onAudioMotionBarColorModeChange: (AudioMotionBarColorMode) -> Unit,
@@ -3935,8 +4012,9 @@ private fun LyricSpectrumSettingsDialog(
                             stringResource(R.string.lyric_spectrum_cover_wall_source_library),
                             stringResource(R.string.lyric_spectrum_cover_wall_source_playlist),
                             stringResource(R.string.lyric_spectrum_cover_wall_source_both),
+                            stringResource(R.string.lyric_spectrum_cover_wall_source_queue),
                         ),
-                        selectedIndex = coverWallSource.coerceIn(0, 2),
+                        selectedIndex = coverWallSource.coerceIn(0, 3),
                         onSelect = onCoverWallSourceChange,
                     )
                 }
@@ -3959,6 +4037,30 @@ private fun LyricSpectrumSettingsDialog(
                         ),
                         selectedIndex = refreshOptions.indexOf(coverWallRefreshIntervalSec).coerceAtLeast(0),
                         onSelect = { idx -> onCoverWallRefreshIntervalSecChange(refreshOptions[idx]) },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_auto_complement),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_cover_wall_auto_complement_summary),
+                            color = scheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = coverWallAutoComplementEnabled,
+                        onCheckedChange = onCoverWallAutoComplementEnabledChange,
                     )
                 }
 
@@ -4245,25 +4347,6 @@ private fun LyricSpectrumSettingsDialog(
                 if (splitMode != 0) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.lyric_spectrum_split_secondary_content),
-                            color = scheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Normal,
-                        )
-                        SpectrumOptionSegmentRow(
-                            options = listOf(
-                                stringResource(R.string.lyric_spectrum_split_content_spectrum),
-                                stringResource(R.string.lyric_spectrum_split_content_lyric),
-                            ),
-                            selectedIndex = splitSecondaryContent.coerceIn(0, 1),
-                            onSelect = onSplitSecondaryContentChange,
-                        )
-                    }
-                }
-
-                if (splitMode != 0 && splitSecondaryContent == 0) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
                             text = stringResource(R.string.lyric_spectrum_edit_target),
                             color = scheme.onSurface,
                             fontSize = 15.sp,
@@ -4283,6 +4366,23 @@ private fun LyricSpectrumSettingsDialog(
                             },
                             selectedIndex = if (editingSecondaryPane) 1 else 0,
                             onSelect = { idx -> onEditingSecondaryPaneChange(idx == 1) },
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.lyric_spectrum_split_secondary_content),
+                            color = scheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        SpectrumOptionSegmentRow(
+                            options = listOf(
+                                stringResource(R.string.lyric_spectrum_split_content_spectrum),
+                                stringResource(R.string.lyric_spectrum_split_content_lyric),
+                            ),
+                            selectedIndex = splitSecondaryContent.coerceIn(0, 1),
+                            onSelect = onSplitSecondaryContentChange,
                         )
                     }
                 }

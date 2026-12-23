@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
+import com.tencent.mmkv.MMKV
 import com.rawsmusic.core.common.model.AudioFile
 import com.rawsmusic.core.common.model.DISLIKED_PLAYLIST_ID
 import com.rawsmusic.core.common.model.FAVORITES_PLAYLIST_ID
@@ -173,11 +174,17 @@ class PlaylistStore private constructor(private val context: Context) {
     private data class CachedPlaylistSnapshot(
         val updatedAt: Long,
         val songCount: Int,
+        val songsKeyHash: Long,
         val libraryFingerprint: String,
         val completedDownloads: Int,
         val songs: List<AudioFile>,
     )
     private val resolvedSnapshotByPlaylistId = ConcurrentHashMap<String, CachedPlaylistSnapshot>()
+
+    // 跨冷启动歌单识别结果持久化存储（使用 org.json 手写编解码，100% 免疫 Release R8 混淆与泛型擦除）
+    private val persistedMatchKv: MMKV? by lazy {
+        runCatching { MMKV.mmkvWithID("playlist_match_snapshot_v2") }.getOrNull()
+    }
 
     // 已确认不存在的本地文件路径负缓存：避免无本地曲库时每次重算对数百首歌反复触发 File.exists() 磁盘 I/O
     private val missingLocalPathCache = ConcurrentHashMap.newKeySet<String>()
@@ -187,6 +194,10 @@ class PlaylistStore private constructor(private val context: Context) {
 
     @Volatile
     private var lastLibraryFingerprint: String? = null
+    @Volatile
+    private var cachedFpSourceRef: List<AudioFile>? = null
+    @Volatile
+    private var cachedFpValue: String = "empty"
 
     private class LibraryLookupCache(
         val sourceSongs: List<AudioFile>,
@@ -206,14 +217,163 @@ class PlaylistStore private constructor(private val context: Context) {
     @Volatile
     private var libraryLookupCache: LibraryLookupCache? = null
 
+    private fun updateFnv1a(h0: Long, value: String): Long {
+        var h = h0
+        for (i in value.indices) {
+            h = h xor value[i].code.toLong()
+            h *= 1099511628211L
+        }
+        return h
+    }
+
+    /**
+     * 跨冷启动稳定的曲库内容指纹（FNV-1a 64-bit）：
+     * 基于歌曲数量及每首歌的 path/fileSize/dateModified/title/artist 计算，
+     * 避免原 System.identityHashCode 导致每次冷启动重新从 Room 加载后误判曲库变化。
+     */
     private fun libraryFingerprint(librarySongs: List<AudioFile>): String {
         if (librarySongs.isEmpty()) return "empty"
-        return "${librarySongs.size}:${System.identityHashCode(librarySongs)}"
+        if (cachedFpSourceRef === librarySongs) return cachedFpValue
+        var h = -3750763034362895579L
+        for (song in librarySongs) {
+            h = updateFnv1a(h, song.path)
+            h = (h xor song.fileSize) * 1099511628211L
+            h = (h xor song.dateModified) * 1099511628211L
+            h = updateFnv1a(h, song.title)
+            h = updateFnv1a(h, song.artist)
+        }
+        val fp = "${librarySongs.size}:${java.lang.Long.toUnsignedString(h, 16)}"
+        cachedFpSourceRef = librarySongs
+        cachedFpValue = fp
+        return fp
+    }
+
+    /** 计算歌单内歌曲 key 序列的内容哈希，精确感知歌曲添加或移除。 */
+    private fun playlistSongsKeyHash(playlist: UserPlaylist): Long {
+        var h = -3750763034362895579L
+        for (song in playlist.songs) {
+            h = updateFnv1a(h, song.key)
+            h = (h xor 0x1fL) * 1099511628211L
+        }
+        return h
+    }
+
+    private fun encodeAudioFileJson(song: AudioFile): JSONObject = JSONObject().apply {
+        put("id", song.id)
+        put("path", song.path)
+        put("title", song.title)
+        put("artist", song.artist)
+        put("album", song.album)
+        put("albumId", song.albumId)
+        put("duration", song.duration)
+        put("sampleRate", song.sampleRate)
+        put("bitRate", song.bitRate)
+        put("bitsPerSample", song.bitsPerSample)
+        put("format", song.format)
+        put("fileSize", song.fileSize)
+        put("trackNumber", song.trackNumber)
+        put("year", song.year)
+        put("dateAdded", song.dateAdded)
+        put("dateModified", song.dateModified)
+        put("albumArtPath", song.albumArtPath)
+        put("genre", song.genre)
+        put("composer", song.composer)
+        put("discNumber", song.discNumber)
+        put("channelCount", song.channelCount)
+        put("bpm", song.bpm)
+        put("albumArtist", song.albumArtist)
+        put("encodingFormat", song.encodingFormat)
+        put("isFavorite", song.isFavorite)
+        put("trackGain", song.trackGain.toDouble())
+        put("trackPeak", song.trackPeak.toDouble())
+        put("albumGain", song.albumGain.toDouble())
+        put("albumPeak", song.albumPeak.toDouble())
+        put("cueOffsetMs", song.cueOffsetMs)
+        put("cueEndMs", song.cueEndMs)
+        put("cueTrackIndex", song.cueTrackIndex)
+    }
+
+    private fun decodeAudioFileJson(obj: JSONObject): AudioFile = AudioFile(
+        id = obj.optLong("id", 0L),
+        path = obj.optString("path", ""),
+        title = obj.optString("title", ""),
+        artist = obj.optString("artist", ""),
+        album = obj.optString("album", ""),
+        albumId = obj.optLong("albumId", -1L),
+        duration = obj.optLong("duration", 0L),
+        sampleRate = obj.optInt("sampleRate", 0),
+        bitRate = obj.optInt("bitRate", 0),
+        bitsPerSample = obj.optInt("bitsPerSample", 0),
+        format = obj.optString("format", ""),
+        fileSize = obj.optLong("fileSize", 0L),
+        trackNumber = obj.optInt("trackNumber", 0),
+        year = obj.optInt("year", 0),
+        dateAdded = obj.optLong("dateAdded", 0L),
+        dateModified = obj.optLong("dateModified", 0L),
+        albumArtPath = obj.optString("albumArtPath", ""),
+        genre = obj.optString("genre", ""),
+        composer = obj.optString("composer", ""),
+        discNumber = obj.optInt("discNumber", 0),
+        channelCount = obj.optInt("channelCount", 0),
+        bpm = obj.optInt("bpm", 0),
+        albumArtist = obj.optString("albumArtist", ""),
+        encodingFormat = obj.optString("encodingFormat", ""),
+        isFavorite = obj.optBoolean("isFavorite", false),
+        trackGain = obj.optDouble("trackGain", 0.0).toFloat(),
+        trackPeak = obj.optDouble("trackPeak", 1.0).toFloat(),
+        albumGain = obj.optDouble("albumGain", 0.0).toFloat(),
+        albumPeak = obj.optDouble("albumPeak", 1.0).toFloat(),
+        cueOffsetMs = obj.optLong("cueOffsetMs", 0L),
+        cueEndMs = obj.optLong("cueEndMs", 0L),
+        cueTrackIndex = obj.optInt("cueTrackIndex", 0),
+    )
+
+    private fun loadPersistedSnapshot(playlistId: String): CachedPlaylistSnapshot? {
+        val raw = runCatching { persistedMatchKv?.decodeString("pl_$playlistId", null) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("songs") ?: return@runCatching null
+            val list = ArrayList<AudioFile>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: return@runCatching null
+                list.add(decodeAudioFileJson(obj))
+            }
+            CachedPlaylistSnapshot(
+                updatedAt = root.optLong("updatedAt", -1L),
+                songCount = root.optInt("songCount", -1),
+                songsKeyHash = root.optLong("songsKeyHash", 0L),
+                libraryFingerprint = root.optString("libraryFingerprint", ""),
+                completedDownloads = root.optInt("completedDownloads", -1),
+                songs = list,
+            )
+        }.getOrNull()
+    }
+
+    private fun savePersistedSnapshotAsync(playlistId: String, snapshot: CachedPlaylistSnapshot) {
+        val kv = persistedMatchKv ?: return
+        databaseScope.launch {
+            runCatching {
+                val arr = JSONArray()
+                for (song in snapshot.songs) {
+                    arr.put(encodeAudioFileJson(song))
+                }
+                val root = JSONObject().apply {
+                    put("updatedAt", snapshot.updatedAt)
+                    put("songCount", snapshot.songCount)
+                    put("songsKeyHash", snapshot.songsKeyHash)
+                    put("libraryFingerprint", snapshot.libraryFingerprint)
+                    put("completedDownloads", snapshot.completedDownloads)
+                    put("songs", arr)
+                }
+                kv.encode("pl_$playlistId", root.toString())
+            }
+        }
     }
 
     /**
      * 当本地曲库从空变为非空或发生增删变化时，自动清理旧的匹配与路径负缓存，确保新扫描曲目能即时切回本地音源；
-     * 若本地曲库未变化（例如始终无本地音乐库），保持全部缓存热态，实现 0 I/O 秒开。
+     * 若本地曲库未变化（例如冷启动重新加载同一批曲目），保持全部缓存热态，实现 0 I/O 秒开。
      */
     private fun ensureLibraryCacheFresh(librarySongs: List<AudioFile>) {
         val currentFp = libraryFingerprint(librarySongs)
@@ -256,15 +416,30 @@ class PlaylistStore private constructor(private val context: Context) {
     ): List<AudioFile>? {
         playlist ?: return null
         ensureLibraryCacheFresh(librarySongs)
-        val snap = resolvedSnapshotByPlaylistId[playlist.id] ?: return null
         val currentLibFp = libraryFingerprint(librarySongs)
         val currentDownloads = completedDownloadCount()
-        return if (snap.updatedAt == playlist.updatedAt &&
-            snap.songCount == playlist.songs.size &&
-            snap.libraryFingerprint == currentLibFp &&
-            snap.completedDownloads == currentDownloads
+        val currentKeyHash = playlistSongsKeyHash(playlist)
+        val memSnap = resolvedSnapshotByPlaylistId[playlist.id]
+        if (memSnap != null &&
+            memSnap.updatedAt == playlist.updatedAt &&
+            memSnap.songCount == playlist.songs.size &&
+            memSnap.songsKeyHash == currentKeyHash &&
+            memSnap.libraryFingerprint == currentLibFp &&
+            memSnap.completedDownloads == currentDownloads
         ) {
-            snap.songs
+            return memSnap.songs
+        }
+        // 内存未命中（例如刚冷启动）时，尝试从持久化快照恢复；
+        // 仅在首次安装、系统媒体库有更新或歌单歌曲发生增删时才判定失效并重新识别。
+        val diskSnap = loadPersistedSnapshot(playlist.id) ?: return null
+        return if (diskSnap.updatedAt == playlist.updatedAt &&
+            diskSnap.songCount == playlist.songs.size &&
+            diskSnap.songsKeyHash == currentKeyHash &&
+            diskSnap.libraryFingerprint == currentLibFp &&
+            diskSnap.completedDownloads == currentDownloads
+        ) {
+            resolvedSnapshotByPlaylistId[playlist.id] = diskSnap
+            diskSnap.songs
         } else {
             null
         }
@@ -602,6 +777,7 @@ class PlaylistStore private constructor(private val context: Context) {
         resolvedSnapshotByPlaylistId.clear()
         missingLocalPathCache.clear()
         localAudioHeaderValidCache.evictAll()
+        runCatching { persistedMatchKv?.clearAll() }
         _matchCacheVersion.value++
     }
 
@@ -762,22 +938,16 @@ class PlaylistStore private constructor(private val context: Context) {
     }
 
     /**
-     * 判定两条歌单持久化记录是否为“完全相同的歌曲”：
-     * 1. 唯一 key 或归一化物理路径相同；
-     * 2. 或四要素（歌曲名称、演唱者、专辑、时长）完全一致（专辑不一致不视为相同；时长容许 1 秒内毫秒取整误差）。
+     * 判定两条歌单持久化记录在添加进歌单时是否需要拦截：
+     * - 同一数据库主键 `key` 必须拦截（避免主键冲突）；
+     * - 其余情况仅当作者和歌曲标题完全一致（不做去后缀、去括号、模糊优化匹配）时才进行拦截。
      */
     private fun isIdenticalPlaylistSong(a: UserPlaylistSong, b: UserPlaylistSong): Boolean {
         if (a.key == b.key) return true
-        if (a.path.isNotBlank() && b.path.isNotBlank() && a.path.normalizedPath() == b.path.normalizedPath()) {
-            return true
-        }
         val titleA = a.title.trim()
         val titleB = b.title.trim()
-        if (titleA.isBlank() || !titleA.equals(titleB, ignoreCase = true)) return false
-        if (!a.artist.trim().equals(b.artist.trim(), ignoreCase = true)) return false
-        if (!a.album.trim().equals(b.album.trim(), ignoreCase = true)) return false
-        return a.duration == b.duration ||
-            (a.duration > 0L && b.duration > 0L && kotlin.math.abs(a.duration - b.duration) <= 1_000L)
+        if (titleA.isBlank() || titleA != titleB) return false
+        return a.artist.trim() == b.artist.trim()
     }
 
     /**
@@ -838,6 +1008,7 @@ class PlaylistStore private constructor(private val context: Context) {
         val seenIds = HashSet<Long>(capacity)
         val seenNormalizedPaths = HashSet<String>(capacity)
         val seenMetaDurations = HashMap<String, MutableList<Long>>(capacity)
+        val seenRawTitleArtists = HashSet<String>(capacity)
         val result = ArrayList<AudioFile>(songs.size)
 
         for (song in songs) {
@@ -1303,10 +1474,8 @@ class PlaylistStore private constructor(private val context: Context) {
     ): List<AudioFile> {
         playlist ?: return emptyList()
         peekExactSnapshot(playlist, librarySongs)?.let { cachedSnap ->
-            if (skipSnapshotDiskVerify || !hasMissingLocalFileInSnapshot(cachedSnap)) {
-                return cachedSnap
-            }
-            invalidateDeletedLocalEntries(playlist, cachedSnap)
+            // 命中跨冷启动持久化快照（曲库内容未更新且歌单歌曲未增删）时直接复用，跳过逐首磁盘核验与重新识别
+            return cachedSnap
         }
 
         val hasLocalLibrary = librarySongs.isNotEmpty()
@@ -1371,6 +1540,7 @@ class PlaylistStore private constructor(private val context: Context) {
         val seenIds = HashSet<Long>(capacity)
         val seenNormalizedPaths = HashSet<String>(capacity)
         val seenMetaDurations = HashMap<String, MutableList<Long>>(capacity)
+        val seenRawTitleArtists = HashSet<String>(capacity)
         val keyOccurrenceCounts by lazy(LazyThreadSafetyMode.NONE) {
             playlist.songs.groupingBy { it.key }.eachCount()
         }
@@ -1618,6 +1788,9 @@ class PlaylistStore private constructor(private val context: Context) {
                         (prevDuration > 0L && resolvedAudio.duration > 0L && kotlin.math.abs(prevDuration - resolvedAudio.duration) <= 1_000L)
                 } == true)
 
+            val rawTitleArtistKey = "${stored.title.trim()}\u0000${stored.artist.trim()}"
+            val hasDistinctRawTitleArtist = stored.title.trim().isNotBlank() && rawTitleArtistKey !in seenRawTitleArtists
+
             if (!isDuplicate) {
                 seenIdentityKeys.add(identityKey)
                 seenQueueIds.add(queueId)
@@ -1626,9 +1799,21 @@ class PlaylistStore private constructor(private val context: Context) {
                 if (metaKey.isNotEmpty()) {
                     seenMetaDurations.getOrPut(metaKey) { ArrayList(2) }.add(resolvedAudio.duration)
                 }
+                if (stored.title.trim().isNotBlank()) seenRawTitleArtists.add(rawTitleArtistKey)
                 uniqueResolved.add(resolvedAudio)
-            } else if (stored.key.isNotBlank() && keyOccurrenceCounts[stored.key] == 1) {
-                // 两条不同 key 的记录解析到了同一首本地曲目或完全相同的四要素歌曲，记录冗余 key 后台自动清理
+            } else if (stored.isOnlineEntry() && hasDistinctRawTitleArtist) {
+                // 用户明确添加了不同标题/版本的在线歌曲（如“最紧要好玩(搞笑版本) - xxx”），
+                // 即使 SongMatcher 误将其匹配到歌单中已有的同名本地曲目，也严禁静默删除，
+                // 直接保留其独立的在线条目供展示与播放。
+                val rawOnline = stored.toAudioFile()
+                val rawId = rawOnline.playlistIdentityKey()
+                val rawQueueId = rawOnline.queueIdentity()
+                seenIdentityKeys.add(rawId)
+                seenQueueIds.add(rawQueueId)
+                seenRawTitleArtists.add(rawTitleArtistKey)
+                uniqueResolved.add(rawOnline)
+            } else if (stored.key.isNotBlank() && keyOccurrenceCounts[stored.key] == 1 && !hasDistinctRawTitleArtist) {
+                // 仅当两条不同 key 的记录原始标题与作者也完全一致时，才作为冗余 key 后台清理
                 duplicateStoredKeys.add(stored.key)
             }
         }
@@ -1640,13 +1825,16 @@ class PlaylistStore private constructor(private val context: Context) {
             }
         }
 
-        resolvedSnapshotByPlaylistId[playlist.id] = CachedPlaylistSnapshot(
+        val snapshot = CachedPlaylistSnapshot(
             updatedAt = playlist.updatedAt,
             songCount = playlist.songs.size,
+            songsKeyHash = playlistSongsKeyHash(playlist),
             libraryFingerprint = libraryFingerprint(librarySongs),
             completedDownloads = completedDownloadCount(),
             songs = uniqueResolved,
         )
+        resolvedSnapshotByPlaylistId[playlist.id] = snapshot
+        savePersistedSnapshotAsync(playlist.id, snapshot)
         return uniqueResolved
     }
 

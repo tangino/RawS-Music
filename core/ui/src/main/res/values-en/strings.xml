@@ -188,7 +188,7 @@
     <string name="lyric_spectrum_pane_secondary_v">Bottom</string>
     <string name="lyric_spectrum_pane_primary_h">Left</string>
     <string name="lyric_spectrum_pane_secondary_h">Right</string>
-    <string name="lyric_spectrum_split_secondary_content">Secondary pane</string>
+    <string name="lyric_spectrum_split_secondary_content">Pane content</string>
     <string name="lyric_spectrum_split_content_spectrum">Spectrum</string>
     <string name="lyric_spectrum_split_content_lyric">Lyrics</string>
     <string name="lyric_spectrum_tab_cover_wall">Cover wall</string>
@@ -201,6 +201,7 @@
     <string name="lyric_spectrum_cover_wall_source_library">Library</string>
     <string name="lyric_spectrum_cover_wall_source_playlist">Playlists</string>
     <string name="lyric_spectrum_cover_wall_source_both">Both</string>
+    <string name="lyric_spectrum_cover_wall_source_queue">Queue</string>
     <string name="lyric_spectrum_cover_wall_opacity">Cover wall opacity</string>
     <string name="lyric_spectrum_cover_wall_speed">Drift speed</string>
     <string name="lyric_spectrum_cover_wall_cell_size">Cover size</string>
@@ -219,6 +220,8 @@
     <string name="lyric_spectrum_cover_wall_refresh_30s">30s</string>
     <string name="lyric_spectrum_cover_wall_refresh_60s">60s</string>
     <string name="lyric_spectrum_cover_wall_refresh_120s">2m</string>
+    <string name="lyric_spectrum_cover_wall_auto_complement">Auto-fill scarce covers</string>
+    <string name="lyric_spectrum_cover_wall_auto_complement_summary">Fill in covers from library or playlists when the source has fewer than 4 unique covers</string>
     <string name="lyric_spectrum_clean_hint">Long-press anywhere on the full-screen spectrum to toggle clean screen mode. Choose which elements to hide below.</string>
     <string name="lyric_spectrum_clean_hide_song_info">Hide song info</string>
     <string name="lyric_spectrum_clean_hide_song_info_summary">Hide cover, song title, and artist while clean screen is active</string>
