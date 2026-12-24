@@ -462,12 +462,14 @@ object QqMusicApiClient {
     }
 
     /**
-     * 刷歌模式 / 雷达（对齐 Folia `qqExplore.ts` 的 `RADAR`，支持匿名）：
+     * 刷歌模式 / 雷达（对齐 Folia `qqExplore.ts` 的 `RADAR`）：
+     * - 有 `qqmusic_session` 时自动携带会话返回个性化雷达；无会话时匿名请求公共雷达；
      * - 维护 `radarPage`（按页递进，无更多时归零重读）。
      */
     suspend fun getRadarSongs(page: Int? = null): List<OnlineSongItem> {
+        ensureSessionGeneration()
         val currentPage = (page ?: radarPage.get()).coerceIn(1, PERSONAL_FM_LAST_PAGE)
-        val json = when (val res = requestGet("/recommend/radar", mapOf("page" to currentPage.toString()), includeAuth = false)) {
+        val json = when (val res = requestGet("/recommend/radar", mapOf("page" to currentPage.toString()), includeAuth = true)) {
             is ApiResult.Ok -> res.json
             ApiResult.Empty, ApiResult.Unsupported, ApiResult.AuthRequired, is ApiResult.Failed -> return emptyList()
         }

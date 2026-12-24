@@ -95,6 +95,12 @@ internal object RadarModeController {
         }
     }
 
+    /** 替换当前展示的刷歌批次（例如自动续刷时保留当前播放歌曲在首位）。 */
+    fun replaceSongs(newSongs: List<OnlineSongItem>, index: Int = 0) {
+        _songs.value = newSongs
+        _currentIndex.value = if (newSongs.isEmpty()) 0 else index.coerceIn(0, newSongs.lastIndex)
+    }
+
     /** 跳到下一首；到达本批末尾时自动拉取下一页雷达歌曲。 */
     suspend fun advanceNext(): Pair<List<OnlineSongItem>, Int> {
         val list = _songs.value

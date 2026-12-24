@@ -499,6 +499,8 @@ fun ComposeNavHost(
 
             NavScene.RADAR_SWIPE -> com.rawsmusic.core.ui.scene.pages.RadarSwipePage(
                 onBack = onBack,
+                currentSong = data.miniPlayerSong ?: data.currentSong,
+                currentCoverPath = data.miniPlayerCoverPath,
                 modifier = Modifier.fillMaxSize(),
             )
 
