@@ -66,6 +66,7 @@ fun NavScene.labelRes(): Int = when (this) {
     NavScene.PREVIOUS_PLAYLIST -> R.string.nav_scene_previous_playlist
     NavScene.PLAY_HISTORY -> R.string.nav_scene_play_history
     NavScene.GUESS_YOU_LIKE -> R.string.nav_scene_guess_you_like
+    NavScene.RADAR_SWIPE -> R.string.nav_scene_radar_swipe
     NavScene.DAILY_RECOMMEND -> R.string.nav_scene_daily_recommend
     NavScene.PODCAST -> R.string.nav_scene_podcast
     NavScene.PODCAST_DETAIL -> R.string.nav_scene_podcast_detail

@@ -1193,6 +1193,8 @@ private fun LibraryTile(
     val historyList by PlayHistoryManager.history.collectAsState()
     val currentPlayedPlaylist by PlayedPlaylistManager.currentPlaylist.collectAsState()
     val previousPlayedPlaylist by PlayedPlaylistManager.previousPlaylist.collectAsState()
+    val librarySongs by com.rawsmusic.module.data.repository.MusicRepository.songs.collectAsState()
+    val currentQueueSongs by com.rawsmusic.core.ui.widget.player.SpectrumCoverWallPlaybackBridge.queueFlow.collectAsState()
     val dragging = dragPreview.activeScene == scene
     val previewDisplacement = dragPreview.displacementFor(scene)
     val committedReleaseEpoch = dragPreview.committedReleaseEpoch
@@ -1295,29 +1297,67 @@ private fun LibraryTile(
                 }
             }
 
-            // 开启显示封面时，若当前卡片没有直属封面（含在线音乐/播客/音源导入/暂无记录卡片等），统一从播放/歌单/历史/曲库封面池借用真实封面
-            val borrowedCover = if (showCardCovers && directCover == null) {
-                val fallbackPool = remember(song, historyList, currentPlayingSong, currentPlayedPlaylist, previousPlayedPlaylist) {
-                    buildList {
-                        song?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
-                        currentPlayingSong?.coverKey?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
-                        currentPlayedPlaylist?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
-                        previousPlayedPlaylist?.coverUrl?.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
-                        historyList.forEach { item ->
-                            item.coverKey.takeIf { isUsableHomeCardCoverKey(it) }?.let(::add)
-                        }
-                    }.distinct()
+            // 统计本地曲库的不同有效封面数；当本地无歌曲或封面极少（< 4 张）时，
+            // 避免所有本地分类卡片（文件夹/专辑/队列等）都撞脸同一张封面。
+            val hasScarceLocalCovers = remember(librarySongs) {
+                val unique = HashSet<String>(8)
+                for (item in librarySongs) {
+                    val k = item.coverKey
+                    if (isUsableHomeCardCoverKey(k)) {
+                        unique.add(k)
+                        if (unique.size >= 4) break
+                    }
                 }
-                if (fallbackPool.isNotEmpty()) {
-                    fallbackPool[stableHomeCardArtworkIndex(scene.tag, "home-fallback", fallbackPool.size)]
+                unique.size < 4
+            }
+            val isDedicatedCoverScene = isGuessLike || isHistoryScene || isPlayedScene
+            val needsDiverseFallback = showCardCovers && (directCover == null || (hasScarceLocalCovers && !isDedicatedCoverScene))
+
+            // 开启显示封面时，若当前卡片没有直属封面或本地封面极少，统一从当前队列/历史播放/歌单/正在播放封面池错位分配不重复的真实封面
+            val borrowedCover = if (needsDiverseFallback) {
+                val fallbackPool = remember(song, historyList, currentQueueSongs, currentPlayingSong, currentPlayedPlaylist, previousPlayedPlaylist) {
+                    val seen = LinkedHashSet<String>(64)
+                    fun addIfValid(raw: String?) {
+                        if (raw != null && isUsableHomeCardCoverKey(raw)) {
+                            seen.add(raw)
+                        }
+                    }
+                    // 优先纳入当前队列与历史播放中的丰富网络/混合专辑封面
+                    for (item in currentQueueSongs) {
+                        addIfValid(item.coverKey)
+                        if (seen.size >= 60) break
+                    }
+                    for (item in historyList) {
+                        addIfValid(item.coverKey)
+                        if (seen.size >= 96) break
+                    }
+                    addIfValid(currentPlayedPlaylist?.coverUrl)
+                    addIfValid(previousPlayedPlaylist?.coverUrl)
+                    addIfValid(currentPlayingSong?.coverKey)
+                    addIfValid(song?.coverKey)
+                    seen.toList()
+                }
+                if (fallbackPool.size >= 2) {
+                    val slotIdx = visibleOrder.indexOf(scene)
+                    val pickIdx = if (slotIdx >= 0) {
+                        // 按卡片在网格中的位置依次取模，确保同屏相邻卡片尽量各不相同
+                        slotIdx % fallbackPool.size
+                    } else {
+                        stableHomeCardArtworkIndex(scene.tag, "home-fallback", fallbackPool.size)
+                    }
+                    fallbackPool[pickIdx]
                 } else {
-                    null
+                    fallbackPool.firstOrNull()
                 }
             } else {
                 null
             }
 
-            val candidateCover = if (showCardCovers) directCover ?: borrowedCover else null
+            val candidateCover = if (showCardCovers) {
+                if (needsDiverseFallback && borrowedCover != null) borrowedCover else directCover ?: borrowedCover
+            } else {
+                null
+            }
             val isBorrowedCover = showCardCovers && candidateCover != null && ((directCover == null && borrowedCover != null) || isPortalIconScene)
             var coverLoaded by remember(candidateCover) { mutableStateOf(false) }
 
@@ -1489,6 +1529,7 @@ private fun NavScene.homeCardFallbackIconRes(): Int = when (this) {
     NavScene.PODCAST -> R.drawable.ic_side_rail_podcast
     NavScene.PLAY_HISTORY, NavScene.RECENTLY_ADDED, NavScene.DAILY_RECOMMEND, NavScene.DAILY_20, NavScene.YEAR -> R.drawable.ic_nav_custom_recent
     NavScene.GUESS_YOU_LIKE -> R.drawable.ic_online_favorite
+    NavScene.RADAR_SWIPE -> R.drawable.ic_side_rail_online
     NavScene.CURRENT_PLAYLIST, NavScene.PREVIOUS_PLAYLIST -> R.drawable.ic_playlist_play
     NavScene.SONGS -> R.drawable.ic_music_2_fill
     NavScene.ALBUMS -> R.drawable.ic_nav_custom_albums

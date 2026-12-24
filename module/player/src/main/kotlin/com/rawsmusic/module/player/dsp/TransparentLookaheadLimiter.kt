@@ -29,19 +29,19 @@ internal object TransparentLookaheadLimiter {
     private const val SPLIT_FREQ_HZ = 180.0
     private const val CEILING_DB = -0.3
     private const val CEILING_LINEAR = 0.9660508789898134 // 10^(-0.3/20)
-    private const val LOW_BAND_CEILING_DB = -0.8 // 释放被提前压扁的 25-63Hz 超低频下潜与峰值爆发力
-    private const val LOW_KNEE_WIDTH_DB = 2.0 // 低频仅在接近天花板时介入，避免 -3.8dBFS 就提前压低低音
+    private const val LOW_BAND_CEILING_DB = -0.3 // 对齐最终天花板，释放 P90~P99 强鼓点动态，拉宽低音纵向空间
+    private const val LOW_KNEE_WIDTH_DB = 1.0 // 收窄低频拐点，仅在真正接近满幅时介入，保持中强低音原汁原味
     private const val HIGH_BAND_CEILING_DB = -1.0
-    private const val SUM_BAND_CEILING_DB = -0.6 // 合并总线前瞻天花板：阻止两段相加后撞击 tanh 软削波产生毛刺
+    private const val SUM_BAND_CEILING_DB = -0.3 // 减少总线双重挤压，同时阻挡叠加峰值撞击 tanh 产生毛刺
     private const val KNEE_WIDTH_DB = 4.0 // 高频与总线保持更圆润的软拐点，显著降低奇次谐波毛刺
     private const val MIN_LIN = 1.0e-12
 
     private const val LOW_ATTACK_MS = 1.5
-    private const val LOW_RELEASE_MS = 70.0 // 兼顾低频弹性与波形周期稳定性，避免拖泥带水或纹波毛刺
+    private const val LOW_RELEASE_MS = 38.0 // 鼓点后 100~200ms 干净回落，拉开呼吸留白与宽广感
     private const val HIGH_ATTACK_MS = 2.0
     private const val HIGH_RELEASE_MS = 65.0 // 消除高频齿音快速抽动带来的粗糙毛刺感
     private const val SUM_ATTACK_MS = 1.0
-    private const val SUM_RELEASE_MS = 80.0
+    private const val SUM_RELEASE_MS = 45.0 // 去除总线慢释放拖尾，避免压完一拍持续闷着下一拍
 
     @Volatile
     private var enabled: Boolean = false

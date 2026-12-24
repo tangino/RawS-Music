@@ -497,6 +497,11 @@ fun ComposeNavHost(
                 modifier = Modifier.fillMaxSize(),
             )
 
+            NavScene.RADAR_SWIPE -> com.rawsmusic.core.ui.scene.pages.RadarSwipePage(
+                onBack = onBack,
+                modifier = Modifier.fillMaxSize(),
+            )
+
             NavScene.PODCAST -> com.rawsmusic.core.ui.scene.pages.PodcastPage(
                 onBack = onBack,
                 onOpenShow = { show: com.rawsmusic.module.online.model.PodcastShow ->

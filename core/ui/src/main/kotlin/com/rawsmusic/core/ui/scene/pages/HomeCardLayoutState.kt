@@ -25,6 +25,7 @@ val HomeLibraryCardScenes: List<NavScene> = listOf(
     NavScene.ONLINE_MUSIC,
     NavScene.PODCAST,
     NavScene.GUESS_YOU_LIKE,
+    NavScene.RADAR_SWIPE,
     NavScene.PLAYLISTS,
     NavScene.CURRENT_PLAYLIST,
     NavScene.PREVIOUS_PLAYLIST,
@@ -203,6 +204,19 @@ class HomeCardLayoutState(context: Context) {
         val byTag = defaults.associateBy { it.tag }
         val parsed = raw.split(HOME_CARD_SEPARATOR)
             .mapNotNull(byTag::get)
+            .toMutableList()
+        // 首次升级加入刷歌模式时，默认插入到「猜你喜欢」卡片后面，保留用户其余自定义顺序
+        if (key == HOME_LIBRARY_ORDER_KEY && NavScene.RADAR_SWIPE !in parsed) {
+            val guessIndex = parsed.indexOf(NavScene.GUESS_YOU_LIKE)
+            if (guessIndex >= 0) {
+                parsed.add(guessIndex + 1, NavScene.RADAR_SWIPE)
+            } else {
+                parsed.add(NavScene.RADAR_SWIPE)
+            }
+            val normalized = normalizeOrder(parsed, defaults)
+            preferences.edit().putString(key, encode(normalized)).apply()
+            return normalized
+        }
         return normalizeOrder(parsed, defaults)
     }
 

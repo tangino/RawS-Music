@@ -1651,6 +1651,20 @@ class QQMusicSource(
         seedSongMids: List<String>,
         favSongMids: List<String>,
     ): List<OnlineSongItem> = withContext(Dispatchers.IO) {
+        // 开启外部 qq-music-api 时完全走 Folia 逻辑实现，关闭时才走旧有内部实现
+        if (com.rawsmusic.module.data.prefs.AppPreferences.Source.qqUseExternalApi) {
+            val apiSongs = if (QqMusicApiClient.hasUsableSession()) {
+                QqMusicApiClient.getPersonalFm()
+            } else {
+                QqMusicApiClient.getRadarSongs()
+            }
+            com.rawsmusic.core.common.utils.AppLogger.i(
+                "QQMusicSource",
+                "getRecommendSongs: 使用 qq-music-api (Folia 模式) 返回 ${apiSongs.size} 首 (signedIn=${QqMusicApiClient.hasUsableSession()})"
+            )
+            return@withContext apiSongs
+        }
+
         val qqAccount = com.rawsmusic.module.online.auth.PlatformAccountManager.getAccount(OnlinePlatform.QQ)
         val cookieStr = cookieProvider?.invoke()?.takeIf { it.isNotBlank() } ?: qqAccount?.toCookieHeader().orEmpty()
         var uinLong = qqAccount?.userId?.replace("^o0*".toRegex(), "")?.toLongOrNull() ?: 0L
@@ -2121,6 +2135,23 @@ class QQMusicSource(
         getPrivateRecommendBatch(refreshSeed).playlists
 
     suspend fun getPrivateRecommendBatch(refreshSeed: Int = 0): PrivateRecommendBatch = withContext(Dispatchers.IO) {
+        // 开启外部 qq-music-api 时完全走 Folia 逻辑实现，关闭时才走旧有内部实现
+        if (com.rawsmusic.module.data.prefs.AppPreferences.Source.qqUseExternalApi) {
+            val apiPlaylists = QqMusicApiClient.getRecommendedPlaylists(
+                limit = 60,
+                refreshSeed = refreshSeed,
+                pageSize = 12,
+            )
+            com.rawsmusic.core.common.utils.AppLogger.i(
+                "QQMusicSource",
+                "getPrivateRecommendBatch: 使用 qq-music-api (Folia 模式) 返回 ${apiPlaylists.size} 个歌单 (seed=$refreshSeed)"
+            )
+            return@withContext PrivateRecommendBatch(
+                playlists = apiPlaylists,
+                title = "推荐歌单",
+            )
+        }
+
         val qqAccount = com.rawsmusic.module.online.auth.PlatformAccountManager.getAccount(OnlinePlatform.QQ)
         val cookieStr = cookieProvider?.invoke()?.takeIf { it.isNotBlank() } ?: qqAccount?.toCookieHeader().orEmpty()
         val rawUserId = qqAccount?.userId.orEmpty()

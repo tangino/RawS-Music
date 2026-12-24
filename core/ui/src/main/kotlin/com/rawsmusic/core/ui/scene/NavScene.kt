@@ -69,7 +69,8 @@ enum class NavScene(
     GUESS_YOU_LIKE(60, "guess_you_like", "猜你喜欢", "favorite"),
     DAILY_RECOMMEND(61, "daily_recommend", "每日30首", "calendar"),
     PODCAST(62, "podcast", "播客", "podcast"),
-    PODCAST_DETAIL(63, "podcast_detail", "播客详情", "podcast");
+    PODCAST_DETAIL(63, "podcast_detail", "播客详情", "podcast"),
+    RADAR_SWIPE(64, "radar_swipe", "刷歌模式", "radar");
 
     companion object {
         private val idMap = entries.associateBy { it.id }
@@ -123,6 +124,7 @@ enum class NavScene(
         GUESS_YOU_LIKE,
         DAILY_RECOMMEND,
         PODCAST_DETAIL,
+        RADAR_SWIPE,
     )
 }
 
@@ -133,7 +135,8 @@ fun isOnlineMusicScene(scene: NavScene?): Boolean =
         scene == NavScene.GUESS_YOU_LIKE ||
         scene == NavScene.DAILY_RECOMMEND ||
         scene == NavScene.PODCAST ||
-        scene == NavScene.PODCAST_DETAIL
+        scene == NavScene.PODCAST_DETAIL ||
+        scene == NavScene.RADAR_SWIPE
 
 fun isOnlineMusicDetailTransition(from: NavScene?, to: NavScene?): Boolean =
     from != null && to != null && from != to && isOnlineMusicScene(from) && isOnlineMusicScene(to)

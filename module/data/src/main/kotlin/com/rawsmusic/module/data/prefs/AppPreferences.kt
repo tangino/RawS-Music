@@ -2947,6 +2947,45 @@ object AppPreferences {
             get() = kv.decodeString("poweramp_guess_like_songs_json", "").orEmpty()
             set(value) { kv.encode("poweramp_guess_like_songs_json", value) }
 
+        /** 是否切换使用外部部署的 qq-music-api（关闭时保持原有内部实现） */
+        var qqUseExternalApi: Boolean
+            get() = kv.decodeBool("source_qq_use_external_api", false)
+            set(value) { kv.encode("source_qq_use_external_api", value) }
+
+        /** 外部 qq-music-api 服务地址（默认指向已绑定自定义域名的 Cloudflare Worker） */
+        var qqApiBaseUrl: String
+            get() {
+                val raw = kv.decodeString("source_qq_api_base_url", DEFAULT_QQ_API_BASE_URL)
+                    ?.trim()
+                    ?.trimEnd('/')
+                    .orEmpty()
+                return if (raw.isBlank() || raw == LEGACY_QQ_API_BASE_URL) {
+                    DEFAULT_QQ_API_BASE_URL
+                } else {
+                    raw
+                }
+            }
+            set(value) {
+                val trimmed = value.trim().trimEnd('/')
+                val normalized = when {
+                    trimmed.isBlank() -> DEFAULT_QQ_API_BASE_URL
+                    trimmed.startsWith("http://", ignoreCase = true) ||
+                        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                    else -> "https://$trimmed"
+                }
+                kv.encode("source_qq_api_base_url", normalized)
+            }
+
+        const val DEFAULT_QQ_API_BASE_URL: String = "https://qqmusicapi.wpautodeploy.vip"
+        private const val LEGACY_QQ_API_BASE_URL: String = "https://qq-music-api.ginodung.workers.dev"
+
+        /** 外部 qq-music-api 专用 sealed 会话（格式：`qqmusic_session=...`，与内部原生 Cookie 隔离） */
+        var qqApiSessionCookie: String
+            get() = kv.decodeString("source_qq_api_session_cookie", "").orEmpty().trim()
+            set(value) {
+                kv.encode("source_qq_api_session_cookie", value.trim())
+            }
+
         /** Poweramp 猜你喜欢虚拟歌单批次递增版本号 */
         var powerampGuessLikeBatchVersion: Long
             get() = kv.decodeLong("poweramp_guess_like_batch_version", 0L)

@@ -53,6 +53,7 @@
     <string name="online_tab_favorites">Favorites</string>
     <string name="nav_scene_online_music">Online music</string>
     <string name="nav_scene_guess_you_like">Guess You Like</string>
+    <string name="nav_scene_radar_swipe">Radar</string>
     <string name="nav_scene_daily_recommend">Daily Recommend</string>
     <string name="home_card_statistics_daily_recommend">30 recommended tracks</string>
     <string name="daily_recommend_title">Daily 30</string>

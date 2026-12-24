@@ -855,6 +855,7 @@ private fun NavScene.supportsRawFlowBackground(): Boolean {
         NavScene.ONLINE_PLAYLIST_DETAIL,
         NavScene.ONLINE_ARTIST_DETAIL,
         NavScene.GUESS_YOU_LIKE,
+        NavScene.RADAR_SWIPE,
         NavScene.DAILY_RECOMMEND,
         NavScene.PODCAST,
         NavScene.PODCAST_DETAIL -> true

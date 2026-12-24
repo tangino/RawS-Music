@@ -5,6 +5,7 @@ fun NavScene.bottomNavigationRoot(): NavScene = when (this) {
     NavScene.HOME,
     NavScene.SOURCE_IMPORT,
     NavScene.DAILY_RECOMMEND,
+    NavScene.RADAR_SWIPE,
     NavScene.GUESS_YOU_LIKE -> NavScene.HOME
 
     NavScene.FOLDERS,

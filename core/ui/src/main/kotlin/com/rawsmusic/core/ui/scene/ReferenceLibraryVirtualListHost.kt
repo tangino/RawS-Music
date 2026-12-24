@@ -145,6 +145,7 @@ internal val PersistentLibraryRailSupportedScenes: Set<NavScene> = ReferenceLibr
     NavScene.ONLINE_ARTIST_DETAIL,
     NavScene.PLAY_HISTORY,
     NavScene.GUESS_YOU_LIKE,
+    NavScene.RADAR_SWIPE,
     NavScene.DAILY_RECOMMEND,
     NavScene.PODCAST,
     NavScene.PODCAST_DETAIL,
@@ -210,6 +211,7 @@ private fun NavScene.persistentLibraryRailRoot(): NavScene = when (this) {
     NavScene.ONLINE_PLAYLIST_DETAIL,
     NavScene.ONLINE_ARTIST_DETAIL -> NavScene.ONLINE_MUSIC
     NavScene.GUESS_YOU_LIKE,
+    NavScene.RADAR_SWIPE,
     NavScene.DAILY_RECOMMEND -> NavScene.HOME
     NavScene.PODCAST_DETAIL -> NavScene.PODCAST
     else -> this

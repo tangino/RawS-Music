@@ -1,5 +1,8 @@
 package com.rawsmusic.core.ui.scene.pages
 
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,10 +24,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -76,6 +88,61 @@ internal fun SourceConfigurationPage(
     onDisableAllLx: () -> Unit = {},
 ) {
     val scheme = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingExportSources by remember { mutableStateOf<List<InstalledLxSource>>(emptyList()) }
+
+    val exportSingleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/javascript"),
+    ) { uri ->
+        val source = pendingExportSources.singleOrNull()
+        pendingExportSources = emptyList()
+        if (uri == null || source == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { exportSingleLxSource(context, source, uri) }
+            result.onSuccess {
+                AppNoticeBus.post("已导出音源：${source.name}")
+            }.onFailure { err ->
+                AppNoticeBus.error("导出失败：${err.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        val targets = pendingExportSources
+        pendingExportSources = emptyList()
+        if (uri == null || targets.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { exportMultipleLxSourcesAsZip(context, targets, uri) }
+            result.onSuccess { count ->
+                AppNoticeBus.post("已导出 $count 个 LX 音源")
+            }.onFailure { err ->
+                AppNoticeBus.error("导出失败：${err.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        LxSourceExportDialog(
+            sources = installedLxSources,
+            onDismiss = { showExportDialog = false },
+            onConfirmExport = { selected ->
+                showExportDialog = false
+                if (selected.isEmpty()) return@LxSourceExportDialog
+                pendingExportSources = selected
+                if (selected.size == 1) {
+                    val fileName = "${sanitizeLxFileName(selected.first().name)}.js"
+                    exportSingleLauncher.launch(fileName)
+                } else {
+                    exportZipLauncher.launch("lx-sources-${System.currentTimeMillis()}.zip")
+                }
+            },
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         SourceSectionTopBar(stringResource(R.string.source_config_title), onBack)
         Column(
@@ -279,6 +346,16 @@ internal fun SourceConfigurationPage(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .clickable(onClick = onDisableAllLx)
+                            .padding(4.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "导出",
+                        color = scheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable { showExportDialog = true }
                             .padding(4.dp),
                     )
                 }
@@ -797,3 +874,198 @@ private fun QualityPreferenceCard(
     }
 }
 
+
+@Composable
+private fun LxSourceExportDialog(
+    sources: List<InstalledLxSource>,
+    onDismiss: () -> Unit,
+    onConfirmExport: (List<InstalledLxSource>) -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val selectedIds = remember(sources) {
+        mutableStateListOf<String>().apply { addAll(sources.map { it.id }) }
+    }
+    val allSelected = sources.isNotEmpty() && selectedIds.size == sources.size
+
+    RawMiuixOverlayDialog(
+        show = true,
+        title = "导出 LX 音源",
+        summary = "选 1 个直接导出为 .js 文件，多选将打包导出为 .zip 压缩包",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "已选 ${selectedIds.size} / ${sources.size}",
+                    color = scheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = if (allSelected) "取消全选" else "全选",
+                    color = scheme.primary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable {
+                            selectedIds.clear()
+                            if (!allSelected) selectedIds.addAll(sources.map { it.id })
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                sources.forEach { source ->
+                    val checked = source.id in selectedIds
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (checked) scheme.primary.copy(alpha = 0.12f)
+                                else scheme.surfaceContainer.copy(alpha = 0.65f),
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (checked) scheme.primary.copy(alpha = 0.5f) else scheme.outline.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable {
+                                if (checked) selectedIds.remove(source.id) else selectedIds.add(source.id)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (checked) scheme.primary else Color.Transparent)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (checked) scheme.primary else scheme.onSurfaceVariantSummary.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(5.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (checked) {
+                                Text(
+                                    text = "✓",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = source.name,
+                                color = scheme.onBackground,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildString {
+                                if (source.version.isNotBlank()) append("v${source.version}")
+                                if (!source.enabled) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("已停用")
+                                }
+                            }
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    color = scheme.onSurfaceVariantSummary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "导出 (${selectedIds.size})",
+                    onClick = {
+                        val chosen = sources.filter { it.id in selectedIds }
+                        if (chosen.isNotEmpty()) onConfirmExport(chosen)
+                    },
+                    enabled = selectedIds.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+private fun sanitizeLxFileName(raw: String): String {
+    val cleaned = raw.trim()
+        .replace(Regex("""[\\/:*?"<>|\r\n]+"""), "_")
+        .trim('_', ' ', '.')
+    return cleaned.ifBlank { "lx-source" }
+}
+
+private fun exportSingleLxSource(
+    context: Context,
+    source: InstalledLxSource,
+    uri: android.net.Uri,
+): Result<Unit> = runCatching {
+    val file = File(source.scriptPath)
+    require(file.exists() && file.isFile) { "源文件不存在：${source.name}" }
+    val bytes = file.readBytes()
+    val stream = context.contentResolver.openOutputStream(uri)
+        ?: error("无法写入目标文件")
+    stream.use { it.write(bytes) }
+}
+
+private fun exportMultipleLxSourcesAsZip(
+    context: Context,
+    sources: List<InstalledLxSource>,
+    uri: android.net.Uri,
+): Result<Int> = runCatching {
+    val stream = context.contentResolver.openOutputStream(uri)
+        ?: error("无法创建压缩包文件")
+    val usedNames = HashSet<String>()
+    var exportedCount = 0
+    ZipOutputStream(stream).use { zos ->
+        sources.forEach { source ->
+            val file = File(source.scriptPath)
+            if (!file.exists() || !file.isFile) return@forEach
+            val base = sanitizeLxFileName(source.name)
+            var entryName = "$base.js"
+            var suffix = 2
+            while (!usedNames.add(entryName.lowercase())) {
+                entryName = "${base}_${suffix}.js"
+                suffix += 1
+            }
+            zos.putNextEntry(ZipEntry(entryName))
+            file.inputStream().use { input -> input.copyTo(zos) }
+            zos.closeEntry()
+            exportedCount += 1
+        }
+    }
+    if (exportedCount == 0) error("未找到可导出的脚本文件")
+    exportedCount
+}

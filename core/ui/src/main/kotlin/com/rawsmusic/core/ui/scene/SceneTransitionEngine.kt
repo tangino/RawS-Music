@@ -302,6 +302,7 @@ private val homeCategoryTransitionScenes = setOf(
     NavScene.PODCAST,
     NavScene.PODCAST_DETAIL,
     NavScene.GUESS_YOU_LIKE,
+    NavScene.RADAR_SWIPE,
     NavScene.DAILY_RECOMMEND,
 )
 

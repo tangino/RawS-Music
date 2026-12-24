@@ -53,6 +53,7 @@ import com.rawsmusic.core.common.ui.AppNoticeBus
 import com.rawsmusic.core.common.ui.AppNoticeIcon
 import com.rawsmusic.core.common.utils.AppLogger
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
+import com.rawsmusic.module.data.prefs.AppPreferences
 import com.rawsmusic.module.online.auth.PlatformAccountManager
 import com.rawsmusic.module.online.auth.model.CookieValidityState
 import com.rawsmusic.module.online.auth.model.PlatformAccount
@@ -61,6 +62,7 @@ import com.rawsmusic.module.online.auth.model.QrCodeData
 import com.rawsmusic.module.online.auth.model.QrStatus
 import com.rawsmusic.module.online.auth.util.QrCodeGenerator
 import com.rawsmusic.module.online.model.OnlinePlatform
+import com.rawsmusic.module.online.source.qq.QqMusicApiClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +74,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -178,6 +181,9 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
                 )
             }
         }
+
+        // QQ 音乐 API 引擎切换卡片（内部实现 vs 外部 qq-music-api）
+        QqMusicApiEngineCard()
     }
 
     // 登录弹窗（支持扫码与 Cookie 登录）
@@ -204,6 +210,383 @@ fun PlatformAccountScreen(onBack: () -> Unit) {
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun QqMusicApiEngineCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = themeColors()
+    var useExternalApi by remember { mutableStateOf(AppPreferences.Source.qqUseExternalApi) }
+    var apiUrl by remember { mutableStateOf(AppPreferences.Source.qqApiBaseUrl) }
+    var testing by remember { mutableStateOf(false) }
+    var apiSignedIn by remember { mutableStateOf(QqMusicApiClient.hasUsableSession()) }
+    var showQrDialog by remember { mutableStateOf(false) }
+
+    Text(
+        text = stringResource(R.string.platform_qq_api_section_title),
+        color = colors.secondaryText,
+        fontSize = 11.sp,
+        fontFamily = appFontFamily(),
+        modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp),
+    )
+    SettingsCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.platform_qq_api_toggle_title),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = colors.onSurface,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.platform_qq_api_toggle_summary),
+                        fontSize = 11.sp,
+                        color = colors.secondaryText,
+                    )
+                }
+                Switch(
+                    checked = useExternalApi,
+                    onCheckedChange = { enabled ->
+                        useExternalApi = enabled
+                        AppPreferences.Source.qqUseExternalApi = enabled
+                    },
+                )
+            }
+
+            TextField(
+                value = apiUrl,
+                onValueChange = { apiUrl = it },
+                label = stringResource(R.string.platform_qq_api_url_label),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(
+                    R.string.platform_qq_api_url_hint,
+                    AppPreferences.Source.DEFAULT_QQ_API_BASE_URL,
+                ),
+                fontSize = 11.sp,
+                color = colors.secondaryText,
+                fontFamily = appFontFamily(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = stringResource(R.string.platform_qq_api_reset_button),
+                    onClick = {
+                        AppPreferences.Source.qqApiBaseUrl = AppPreferences.Source.DEFAULT_QQ_API_BASE_URL
+                        apiUrl = AppPreferences.Source.DEFAULT_QQ_API_BASE_URL
+                        AppNoticeBus.post(
+                            message = context.getString(R.string.platform_qq_api_saved_notice),
+                            icon = AppNoticeIcon.INFO,
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(R.string.platform_qq_api_save_button),
+                    onClick = {
+                        AppPreferences.Source.qqApiBaseUrl = apiUrl
+                        apiUrl = AppPreferences.Source.qqApiBaseUrl
+                        AppNoticeBus.post(
+                            message = context.getString(R.string.platform_qq_api_saved_notice),
+                            icon = AppNoticeIcon.INFO,
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        if (testing) return@Button
+                        AppPreferences.Source.qqApiBaseUrl = apiUrl
+                        val targetUrl = AppPreferences.Source.qqApiBaseUrl
+                        apiUrl = targetUrl
+                        testing = true
+                        scope.launch {
+                            val res = QqMusicApiClient.testConnection(targetUrl)
+                            testing = false
+                            res.onSuccess { msg ->
+                                AppNoticeBus.post(message = msg, icon = AppNoticeIcon.INFO)
+                            }.onFailure { err ->
+                                AppNoticeBus.error(err.message ?: "连接失败")
+                            }
+                        }
+                    },
+                    enabled = !testing,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1.2f),
+                ) {
+                    Text(
+                        text = if (testing) {
+                            stringResource(R.string.platform_qq_api_testing)
+                        } else {
+                            stringResource(R.string.platform_qq_api_test_button)
+                        },
+                        maxLines = 1,
+                        color = colors.onPrimary,
+                    )
+                }
+            }
+
+            // qq-music-api 独立会话状态与扫码登录入口
+            Text(
+                text = if (apiSignedIn) {
+                    stringResource(R.string.platform_qq_api_session_logged_in)
+                } else {
+                    stringResource(R.string.platform_qq_api_session_guest)
+                },
+                fontSize = 11.sp,
+                color = colors.secondaryText,
+                fontFamily = appFontFamily(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        AppPreferences.Source.qqApiBaseUrl = apiUrl
+                        apiUrl = AppPreferences.Source.qqApiBaseUrl
+                        showQrDialog = true
+                    },
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.platform_qq_api_qr_login_button),
+                        maxLines = 1,
+                        color = colors.onPrimary,
+                    )
+                }
+                if (apiSignedIn) {
+                    TextButton(
+                        text = stringResource(R.string.platform_qq_api_logout_button),
+                        onClick = {
+                            QqMusicApiClient.logoutApiSession()
+                            apiSignedIn = false
+                            AppNoticeBus.post(
+                                message = context.getString(R.string.platform_qq_api_logout_success),
+                                icon = AppNoticeIcon.INFO,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showQrDialog) {
+        QqMusicApiQrLoginDialog(
+            onDismiss = { showQrDialog = false },
+            onSuccess = {
+                showQrDialog = false
+                apiSignedIn = QqMusicApiClient.hasUsableSession()
+                AppNoticeBus.post(
+                    message = context.getString(R.string.platform_qq_api_qr_success),
+                    icon = AppNoticeIcon.INFO,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun QqMusicApiQrLoginDialog(
+    onDismiss: () -> Unit,
+    onSuccess: () -> Unit,
+) {
+    val colors = themeColors()
+    var selectedChannel by remember { mutableStateOf("qq") }
+    var qrKey by remember { mutableStateOf<String?>(null) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var statusText by remember { mutableStateOf("正在生成二维码…") }
+    var retryTick by remember { mutableIntStateOf(0) }
+
+    val channelLabel = if (selectedChannel == "qq") "手机 QQ" else "微信"
+
+    LaunchedEffect(selectedChannel, retryTick) {
+        qrKey = null
+        qrBitmap = null
+        statusText = "正在生成二维码…"
+        val keyRes = QqMusicApiClient.createQrKey(channel = selectedChannel)
+        val key = keyRes.getOrNull()
+        if (key.isNullOrBlank()) {
+            statusText = keyRes.exceptionOrNull()?.message ?: "获取二维码失败"
+            return@LaunchedEffect
+        }
+        val imgRes = QqMusicApiClient.createQrImage(key = key)
+        val dataUrl = imgRes.getOrNull().orEmpty()
+        val decoded = withContext(Dispatchers.Default) {
+            runCatching {
+                val base64Part = dataUrl.substringAfter("base64,", dataUrl)
+                val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
+        if (decoded == null) {
+            statusText = imgRes.exceptionOrNull()?.message ?: "解析二维码失败"
+            return@LaunchedEffect
+        }
+        qrBitmap = decoded
+        qrKey = key
+        statusText = "请使用${channelLabel}扫描二维码"
+    }
+
+    LaunchedEffect(qrKey) {
+        val currentKey = qrKey ?: return@LaunchedEffect
+        while (isActive) {
+            delay(QR_POLL_INTERVAL_MS)
+            val check = QqMusicApiClient.checkQrStatus(key = currentKey)
+            when (check.code) {
+                800 -> {
+                    statusText = "二维码已过期，请点击刷新"
+                    break
+                }
+                801 -> statusText = "等待扫码…"
+                802 -> statusText = "已扫描，请在${channelLabel}上确认"
+                803 -> {
+                    if (check.sessionSaved) {
+                        onSuccess()
+                    } else {
+                        statusText = "登录成功但未收到会话，请重试"
+                    }
+                    break
+                }
+                else -> if (check.message.isNotBlank()) {
+                    statusText = check.message
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.surface)
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.platform_qq_api_qr_dialog_title),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                fontFamily = appFontFamily(),
+            )
+            // 登录通道切换：QQ 扫码（默认） / 微信扫码
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val qqSelected = selectedChannel == "qq"
+                if (qqSelected) {
+                    Button(
+                        onClick = {},
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = "QQ 扫码", maxLines = 1, color = colors.onPrimary)
+                    }
+                } else {
+                    TextButton(
+                        text = "QQ 扫码",
+                        onClick = { selectedChannel = "qq" },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!qqSelected) {
+                    Button(
+                        onClick = {},
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = "微信扫码", maxLines = 1, color = colors.onPrimary)
+                    }
+                } else {
+                    TextButton(
+                        text = "微信扫码",
+                        onClick = { selectedChannel = "wechat" },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Text(
+                text = "请使用${channelLabel}扫码登录以获取 API 专属会话",
+                fontSize = 12.sp,
+                color = colors.secondaryText,
+                textAlign = TextAlign.Center,
+                fontFamily = appFontFamily(),
+            )
+            val bmp = qrBitmap
+            Box(
+                modifier = Modifier
+                    .size(210.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().padding(8.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Text(
+                        text = statusText,
+                        fontSize = 12.sp,
+                        color = Color.DarkGray,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            Text(
+                text = statusText,
+                fontSize = 12.sp,
+                color = colors.secondaryText,
+                textAlign = TextAlign.Center,
+                fontFamily = appFontFamily(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    text = "刷新二维码",
+                    onClick = { retryTick += 1 },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(R.string.platform_account_action_cancel),
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 
