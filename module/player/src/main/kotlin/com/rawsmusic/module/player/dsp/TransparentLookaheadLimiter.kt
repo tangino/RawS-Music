@@ -30,18 +30,18 @@ internal object TransparentLookaheadLimiter {
     private const val CEILING_DB = -0.3
     private const val CEILING_LINEAR = 0.9660508789898134 // 10^(-0.3/20)
     private const val LOW_BAND_CEILING_DB = -0.3 // 对齐最终天花板，释放 P90~P99 强鼓点动态，拉宽低音纵向空间
-    private const val LOW_KNEE_WIDTH_DB = 1.0 // 收窄低频拐点，仅在真正接近满幅时介入，保持中强低音原汁原味
+    private const val LOW_KNEE_WIDTH_DB = 3.0 // 适度放宽低频软拐点，避免超低音下潜硬折产生奇次谐波沙沙声
     private const val HIGH_BAND_CEILING_DB = -1.0
     private const val SUM_BAND_CEILING_DB = -0.3 // 减少总线双重挤压，同时阻挡叠加峰值撞击 tanh 产生毛刺
     private const val KNEE_WIDTH_DB = 4.0 // 高频与总线保持更圆润的软拐点，显著降低奇次谐波毛刺
     private const val MIN_LIN = 1.0e-12
 
-    private const val LOW_ATTACK_MS = 1.5
-    private const val LOW_RELEASE_MS = 38.0 // 鼓点后 100~200ms 干净回落，拉开呼吸留白与宽广感
+    private const val LOW_ATTACK_MS = 2.5 // 仍在前瞻 3ms 窗口内，平滑压住峰值避免急拉毛刺
+    private const val LOW_RELEASE_MS = 115.0 // 覆盖 20~40Hz 超低音多个完整周期，彻底消除半周包络纹波引发的沙沙声
     private const val HIGH_ATTACK_MS = 2.0
     private const val HIGH_RELEASE_MS = 65.0 // 消除高频齿音快速抽动带来的粗糙毛刺感
-    private const val SUM_ATTACK_MS = 1.0
-    private const val SUM_RELEASE_MS = 45.0 // 去除总线慢释放拖尾，避免压完一拍持续闷着下一拍
+    private const val SUM_ATTACK_MS = 1.5
+    private const val SUM_RELEASE_MS = 95.0 // 避免总线在超低音周期内抽动产生调制失真
 
     @Volatile
     private var enabled: Boolean = false
@@ -136,6 +136,7 @@ internal object TransparentLookaheadLimiter {
         var writePos = delayWritePos
         var lEnv = lowEnvDb
         var hEnv = highEnvDb
+        var sEnv = sumEnvDb
         var maxGrThisBlock = 0.0
 
         for (f in 0 until frames) {
@@ -144,6 +145,7 @@ internal object TransparentLookaheadLimiter {
             val minValidIdx = idx - la + 1L
             var lowPeak = 0.0
             var highPeak = 0.0
+            var sumPeak = 0.0
 
             for (ch in 0 until chCount) {
                 val raw = samples[base + ch]
@@ -156,12 +158,15 @@ internal object TransparentLookaheadLimiter {
                 tmpHigh[ch] = hp
                 val al = abs(cleanLp)
                 val ah = abs(hp)
+                val aSum = abs(safe)
                 if (al > lowPeak) lowPeak = al
                 if (ah > highPeak) highPeak = ah
+                if (aSum > sumPeak) sumPeak = aSum
             }
 
             val lowWinPeak = pushLowPeak(idx, minValidIdx, lowPeak)
             val highWinPeak = pushHighPeak(idx, minValidIdx, highPeak)
+            val sumWinPeak = pushSumPeak(idx, minValidIdx, sumPeak)
 
             val targetLowGr = computeTargetGrDb(lowWinPeak, LOW_BAND_CEILING_DB, LOW_KNEE_WIDTH_DB)
             val targetHighGr = computeTargetGrDb(highWinPeak, HIGH_BAND_CEILING_DB, KNEE_WIDTH_DB)
@@ -179,7 +184,17 @@ internal object TransparentLookaheadLimiter {
 
             val gLow = if (lEnv < -0.001) 10.0.pow(lEnv / 20.0) else 1.0
             val gHigh = if (hEnv < -0.001) 10.0.pow(hEnv / 20.0) else 1.0
-            val reportGr = max(-lEnv, -hEnv)
+            // 同步补齐 64-bit 路径的总线前瞻包络，防止叠加峰值直接撞击 tanh 产生沙沙声
+            val estCombinedPeak = min(sumWinPeak, lowWinPeak * gLow + highWinPeak * gHigh)
+            val targetSumGr = computeTargetGrDb(estCombinedPeak, SUM_BAND_CEILING_DB, KNEE_WIDTH_DB)
+            sEnv = if (targetSumGr < sEnv) {
+                targetSumGr + sumAttackCoeff * (sEnv - targetSumGr)
+            } else {
+                targetSumGr + sumReleaseCoeff * (sEnv - targetSumGr)
+            }
+            val gSum = if (sEnv < -0.001) 10.0.pow(sEnv / 20.0) else 1.0
+
+            val reportGr = max(-sEnv, max(-lEnv, -hEnv))
             if (reportGr > maxGrThisBlock) maxGrThisBlock = reportGr
 
             val ringOffset = writePos * chCount
@@ -188,7 +203,7 @@ internal object TransparentLookaheadLimiter {
                 val outH = hLine[ringOffset + ch]
                 lLine[ringOffset + ch] = tmpLow[ch]
                 hLine[ringOffset + ch] = tmpHigh[ch]
-                samples[base + ch] = softSafetyClamp(outL * gLow + outH * gHigh)
+                samples[base + ch] = softSafetyClamp((outL * gLow + outH * gHigh) * gSum)
             }
             writePos++
             if (writePos >= la) writePos = 0
@@ -197,6 +212,7 @@ internal object TransparentLookaheadLimiter {
         delayWritePos = writePos
         lowEnvDb = if (lEnv.isFinite() && abs(lEnv) > 1e-9) lEnv else 0.0
         highEnvDb = if (hEnv.isFinite() && abs(hEnv) > 1e-9) hEnv else 0.0
+        sumEnvDb = if (sEnv.isFinite() && abs(sEnv) > 1e-9) sEnv else 0.0
         currentGrDb = maxGrThisBlock.toFloat().coerceIn(0f, 36f)
     }
 
