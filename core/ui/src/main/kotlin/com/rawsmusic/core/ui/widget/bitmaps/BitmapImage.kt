@@ -3,7 +3,9 @@ package com.rawsmusic.core.ui.widget.bitmaps
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,6 +56,24 @@ fun BitmapImage(
 ) {
     @Suppress("UNUSED_VARIABLE")
     val context = LocalContext.current
+    LaunchedEffect(context) {
+        NetworkArtworkRetryMonitor.ensureRegistered(context)
+    }
+    val networkRetryEpoch by NetworkArtworkRetryMonitor.retryEpoch.collectAsState()
+    var failedForCurrentKey by remember(key) { mutableStateOf(false) }
+    var networkRetryToken by remember(key) { mutableIntStateOf(0) }
+    var lastHandledNetworkEpoch by remember(key) { mutableIntStateOf(networkRetryEpoch) }
+
+    // 网络发生变化/恢复时，若当前封面处于异常态则自动递增 retryToken 重新向网络拉取
+    LaunchedEffect(networkRetryEpoch, failedForCurrentKey, key) {
+        if (networkRetryEpoch != lastHandledNetworkEpoch) {
+            lastHandledNetworkEpoch = networkRetryEpoch
+            if (failedForCurrentKey && key.isNotBlank()) {
+                failedForCurrentKey = false
+                networkRetryToken += 1
+            }
+        }
+    }
     @Suppress("UNUSED_VARIABLE")
     val presentationCompatibility = Triple(fadeInMillis, holdPreviousOnKeyChange, fadeOnBitmapChange)
     // `freezeBitmapUpdates` is a request-admission flag, not artwork ownership.  The accepted
@@ -96,6 +116,7 @@ fun BitmapImage(
         aspectPolicy,
         exactTarget,
         artworkRevision,
+        networkRetryToken,
     ) {
         requestSlot[0]?.let(BitmapProvider::cancel)
         requestSlot[0] = if (!freezeBitmapUpdates && key.isNotBlank()) {
@@ -119,7 +140,10 @@ fun BitmapImage(
                     handle = delivered
                 }
                 if (delivered == null || delivered.bitmap == null || delivered.bitmap?.isRecycled == true) {
+                    failedForCurrentKey = true
                     latestOnFailure?.invoke()
+                } else {
+                    failedForCurrentKey = false
                 }
             }
         } else {

@@ -125,6 +125,12 @@ object BitmapProvider {
     private val failedCache = ConcurrentHashMap<String, Long>()
     private val failedSourceCache = ConcurrentHashMap<String, Long>()
     private val failedLogLastAt = ConcurrentHashMap<String, Long>()
+
+    /** 清空失败负缓存，供网络变化/恢复时重新向网络拉取异常封面。 */
+    internal fun clearFailureCaches() {
+        failedCache.clear()
+        failedSourceCache.clear()
+    }
     private val traceSeq = AtomicLong(0L)
     private val activeWorkerDecodeCount = AtomicLong(0L)
     @Volatile private var activeWorkerDecodeStartedAtMs = 0L

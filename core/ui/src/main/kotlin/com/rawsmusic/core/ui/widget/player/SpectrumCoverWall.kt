@@ -519,26 +519,35 @@ internal fun SpectrumCoverWall(
 
     val playableQueue = remember(entries) { entries.mapNotNull { it.song } }
 
-    // 凑齐至少 24 张（两个完整 6×4 循环块）；当来源/当前队列歌曲较少时，错位复用封面填补并尽量避免相邻重复
+    // 严格凑齐到完整矩形循环块（12 / 24 / 48，对应 1×1 / 2×1 / 2×2 块），
+    // 彻底消除马赛克模式下因非 12 倍数或 blockCount=3 导致的空缺格子/空缺块。
     val tileEntries = remember(entries) {
-        val minCount = 24
-        if (entries.size >= minCount || entries.isEmpty()) {
+        if (entries.isEmpty()) return@remember emptyList()
+        val rawSize = entries.size
+        val targetCount = when {
+            rawSize <= 12 -> 12
+            rawSize <= 24 -> 24
+            else -> 48
+        }
+        if (rawSize == targetCount) {
             entries
-        } else if (entries.size == 1) {
-            List(minCount) { entries[0] }
+        } else if (rawSize > targetCount) {
+            entries.take(targetCount)
+        } else if (rawSize == 1) {
+            List(targetCount) { entries[0] }
         } else {
-            val filled = ArrayList<CoverWallEntry>(minCount)
-            val count = entries.size
-            val shiftStep = if (count >= 4) count / 2 else 1
-            var round = 0
-            while (filled.size < minCount) {
-                val offset = (round * shiftStep) % count
-                for (i in 0 until count) {
-                    if (filled.size >= minCount) break
-                    var candidate = entries[(i + offset) % count]
-                    // 避免相邻格子紧挨同一张封面
+            // 先保留全部不重复封面，再用错位循环补齐剩余槽位并尽量避免相邻重复
+            val filled = ArrayList<CoverWallEntry>(targetCount)
+            filled.addAll(entries)
+            val shiftStep = if (rawSize >= 4) rawSize / 2 else 1
+            var round = 1
+            while (filled.size < targetCount) {
+                val offset = (round * shiftStep) % rawSize
+                for (i in 0 until rawSize) {
+                    if (filled.size >= targetCount) break
+                    var candidate = entries[(i + offset) % rawSize]
                     if (filled.isNotEmpty() && candidate.artworkKey == filled.last().artworkKey) {
-                        candidate = entries[(i + offset + 1) % count]
+                        candidate = entries[(i + offset + 1) % rawSize]
                     }
                     filled.add(candidate)
                 }
@@ -574,12 +583,14 @@ internal fun SpectrumCoverWall(
     }
 
     // 无限循环自动漂移：用户手动拖动或惯性滑行期间暂时取消；松手静止 2 秒后平滑恢复
+    // 当作为频谱背景（!interactive）时自动限流至 ~30 fps，把 GPU 合成预算让给频谱动态
     LaunchedEffect(
         isPlaying,
         driftSpeed,
         isUserDragging,
         isFlinging,
         interactionTick,
+        interactive,
         geometry.repeatWidth,
         geometry.repeatHeight,
     ) {
@@ -587,9 +598,11 @@ internal fun SpectrumCoverWall(
         if (interactionTick > 0) {
             delay(2000L)
         }
+        val minIntervalNs = if (!interactive) 33_000_000L else 0L
         var lastNs = withFrameNanos { it }
         while (true) {
             val nowNs = withFrameNanos { it }
+            if (minIntervalNs > 0L && nowNs - lastNs < minIntervalNs) continue
             val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.067f)
             lastNs = nowNs
             val speedX = 18f * driftSpeed
@@ -599,18 +612,18 @@ internal fun SpectrumCoverWall(
         }
     }
 
-    // 量化桶窗口：仅当 scroll 跨越半个单元格时才重算 visiblePlacements，避免每帧触发全列表重组与测量
+    // 量化桶窗口：仅当 scroll 跨越半个单元格时才重算 visiblePlacements 与 Layout 基准点，
+    // 连续滚动偏移改由 GPU graphicsLayer 平移承担，彻底消除每帧 Relayout。
     val bucketStep = remember(geometry) { (geometry.cellDp * 0.5f).coerceAtLeast(36f) }
     val scrollBucketX by remember(bucketStep) { derivedStateOf { floor(scrollX / bucketStep).toInt() } }
     val scrollBucketY by remember(bucketStep) { derivedStateOf { floor(scrollY / bucketStep).toInt() } }
-    val placements by remember(geometry, density, viewportPx, scrollBucketX, scrollBucketY, bucketStep) {
+    val originX = remember(scrollBucketX, bucketStep) { scrollBucketX * bucketStep - bucketStep }
+    val originY = remember(scrollBucketY, bucketStep) { scrollBucketY * bucketStep - bucketStep }
+    val placements by remember(geometry, density, viewportPx, originX, originY, bucketStep) {
         derivedStateOf {
             val viewWdp = if (density > 0f) viewportPx.width / density else 0f
             val viewHdp = if (density > 0f) viewportPx.height / density else 0f
             if (viewWdp > 0f && viewHdp > 0f) {
-                // 左右上下各多预留 1 个 bucketStep，确保在桶内连续滚动时不会出现边缘缺口
-                val originX = scrollBucketX * bucketStep - bucketStep
-                val originY = scrollBucketY * bucketStep - bucketStep
                 geometry.visiblePlacements(
                     SpectrumWallRect(originX, originY, viewWdp + bucketStep * 2f, viewHdp + bucketStep * 2f)
                 )
@@ -624,7 +637,7 @@ internal fun SpectrumCoverWall(
     val flipTargetsState = remember { mutableStateOf<Map<String, CoverWallFlipSpec>>(emptyMap()) }
     val flipProgressState = remember { mutableFloatStateOf(0f) }
     val latestPlacements by remember { derivedStateOf { placements } }
-    LaunchedEffect(flipEnabled) {
+    LaunchedEffect(flipEnabled, interactive) {
         if (!flipEnabled) {
             flipTargetsState.value = emptyMap()
             flipProgressState.floatValue = 0f
@@ -632,6 +645,7 @@ internal fun SpectrumCoverWall(
         }
         val rng = Random(System.currentTimeMillis())
         val cycleDurationNs = 7_500_000_000L
+        val minFlipIntervalNs = if (!interactive) 33_000_000L else 0L
         while (true) {
             val currentKeys = latestPlacements.map { it.key }
             if (currentKeys.isEmpty()) {
@@ -649,8 +663,13 @@ internal fun SpectrumCoverWall(
             }
             flipProgressState.floatValue = 0f
             val startNs = withFrameNanos { it }
+            var lastUpdateNs = startNs
             while (true) {
                 val nowNs = withFrameNanos { it }
+                if (minFlipIntervalNs > 0L && nowNs - lastUpdateNs < minFlipIntervalNs && nowNs - startNs < cycleDurationNs) {
+                    continue
+                }
+                lastUpdateNs = nowNs
                 val progress = ((nowNs - startNs).toFloat() / cycleDurationNs.toFloat()).coerceIn(0f, 1f)
                 flipProgressState.floatValue = progress
                 if (progress >= 1f) break
@@ -726,10 +745,13 @@ internal fun SpectrumCoverWall(
             .onSizeChanged { viewportPx = it }
             .then(dragModifier),
     ) {
+        val wallAlpha = opacity.coerceIn(0.15f, 1.0f)
+        val tileDecodeSize = if (blurDp > 0.5f && !interactive) 128 else 224
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(opacity.coerceIn(0.15f, 1.0f))
+                // 将透明度合并进同一个 graphicsLayer，减少冗余离屏 RenderTarget
+                .graphicsLayer { alpha = wallAlpha }
                 .then(blurModifier),
         ) {
             val currentPlacements = placements
@@ -787,8 +809,8 @@ internal fun SpectrumCoverWall(
                                         key = artKey,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        targetWidth = 224,
-                                        targetHeight = 224,
+                                        targetWidth = tileDecodeSize,
+                                        targetHeight = tileDecodeSize,
                                         priority = BitmapRequest.Priority.LOADING_LIST,
                                         fadeInMillis = 480,
                                         holdPreviousOnKeyChange = true,
@@ -805,7 +827,13 @@ internal fun SpectrumCoverWall(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // 在 GPU 合成阶段读取连续滚动偏移，避免每帧触发 Layout 重排
+                        .graphicsLayer {
+                            translationX = -(scrollX - originX) * density
+                            translationY = -(scrollY - originY) * density
+                        },
                 ) { measurables, _ ->
                     val placeables = measurables.mapIndexed { i, measurable ->
                         val p = currentPlacements[i]
@@ -816,8 +844,8 @@ internal fun SpectrumCoverWall(
                     layout(viewportPx.width, viewportPx.height) {
                         placeables.forEachIndexed { i, placeable ->
                             val p = currentPlacements[i]
-                            val x = ((p.rect.x - scrollX) * density).roundToInt()
-                            val y = ((p.rect.y - scrollY) * density).roundToInt()
+                            val x = ((p.rect.x - originX) * density).roundToInt()
+                            val y = ((p.rect.y - originY) * density).roundToInt()
                             placeable.place(x, y)
                         }
                     }

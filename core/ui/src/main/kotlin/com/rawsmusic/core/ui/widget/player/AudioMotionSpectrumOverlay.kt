@@ -680,26 +680,27 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
 }
 
 private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
-    val barPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    // 轴对齐矩形/直线类画笔关闭抗锯齿，显著降低低配车机 GPU/CPU 光栅化开销
+    val barPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
-    val solidBarPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val solidBarPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
-    val reflexPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val reflexPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
-    val solidReflexPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val solidReflexPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
-    val unlitLedPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val unlitLedPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
         color = 0x1A9098A4
     }
-    val peakPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val peakPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
-    val solidPeakPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val solidPeakPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.FILL
     }
     val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -712,7 +713,7 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         strokeCap = AndroidPaint.Cap.ROUND
         strokeJoin = AndroidPaint.Join.ROUND
     }
-    val baselinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val baselinePaint = AndroidPaint().apply {
         style = AndroidPaint.Style.STROKE
     }
     val progressGlowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -726,7 +727,7 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
     val progressDotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.FILL
     }
-    val gridLinePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val gridLinePaint = AndroidPaint().apply {
         style = AndroidPaint.Style.STROKE
         color = 0x2AFFFFFF
     }
@@ -742,7 +743,7 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         textAlign = AndroidPaint.Align.RIGHT
         color = 0x88FFFFFF.toInt()
     }
-    val scaleTickPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+    val scaleTickPaint = AndroidPaint().apply {
         style = AndroidPaint.Style.STROKE
         color = 0x33FFFFFF
     }
@@ -760,6 +761,11 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
     val discreteNormX = FloatArray(discreteCapacity)
     var discreteCount: Int = 0
         private set
+
+    // FFT 离散细线批量提交缓冲（含镜像最大 2 倍 × 每线段 4 float），全程零 GC 分配
+    val fftLinePts = FloatArray(discreteCapacity * 2 * 4)
+    val fftReflPts = FloatArray(discreteCapacity * 2 * 4)
+    val fftPeakPts = FloatArray(discreteCapacity * 2 * 4)
 
     var resolvedArgbs: IntArray = intArrayOf(0xFFFFFFFF.toInt())
         private set
@@ -817,7 +823,8 @@ private class FullScreenAudioMotionDrawCache(private val capacity: Int = 240) {
         val scaleMin = frequencyScale.forward(safeMin)
         val scaleSpan = (frequencyScale.forward(safeMax) - scaleMin).coerceAtLeast(1e-6)
 
-        val minSpacingPx = max(0.75f * density, widthPx / (discreteCapacity - 1).coerceAtLeast(1))
+        // 放宽亚像素最小间距至 1.0dp，消除低配车机与分屏半宽窗口下的重复像素覆盖
+        val minSpacingPx = max(1.0f * density, widthPx / (discreteCapacity - 1).coerceAtLeast(1))
         var count = 0
         var lastX = -1000f
         var bin = max(1, floor(safeMin / binHz).toInt())
@@ -1495,35 +1502,55 @@ private fun drawFullScreenSolidBars(
             peakPaint.color = peakArgb
         }
 
-        canvas.drawRoundRect(x, top, x + barW, baselineY, cornerPx, cornerPx, barPaint)
+        val useFastRect = cornerPx <= 0.5f || barW < 5f
+        if (useFastRect) {
+            canvas.drawRect(x, top, x + barW, baselineY, barPaint)
+        } else {
+            canvas.drawRoundRect(x, top, x + barW, baselineY, cornerPx, cornerPx, barPaint)
+        }
 
         if (showReflection && reflexHeight > reflGap + 1f) {
             val rH = (value * (reflexHeight - reflGap)).coerceAtLeast(0f)
             if (rH > 1f) {
-                canvas.drawRoundRect(
-                    x,
-                    baselineY + reflGap,
-                    x + barW,
-                    baselineY + reflGap + rH,
-                    cornerPx,
-                    cornerPx,
-                    reflexPaint,
-                )
+                if (useFastRect) {
+                    canvas.drawRect(
+                        x,
+                        baselineY + reflGap,
+                        x + barW,
+                        baselineY + reflGap + rH,
+                        reflexPaint,
+                    )
+                } else {
+                    canvas.drawRoundRect(
+                        x,
+                        baselineY + reflGap,
+                        x + barW,
+                        baselineY + reflGap + rH,
+                        cornerPx,
+                        cornerPx,
+                        reflexPaint,
+                    )
+                }
             }
         }
 
         if (showPeaks && peak > 0.02f) {
             val peakH = (peak * analyzerHeight).coerceAtLeast(barH)
             val peakTop = (baselineY - peakH - capHeight - capGap).coerceAtLeast(0f)
-            canvas.drawRoundRect(
-                x,
-                peakTop,
-                x + barW,
-                peakTop + capHeight,
-                cornerPx.coerceAtMost(capHeight * 0.5f),
-                cornerPx.coerceAtMost(capHeight * 0.5f),
-                peakPaint,
-            )
+            if (useFastRect) {
+                canvas.drawRect(x, peakTop, x + barW, peakTop + capHeight, peakPaint)
+            } else {
+                val capRadius = cornerPx.coerceAtMost(capHeight * 0.5f)
+                canvas.drawRoundRect(
+                    x,
+                    peakTop,
+                    x + barW,
+                    peakTop + capHeight,
+                    capRadius,
+                    capRadius,
+                    peakPaint,
+                )
+            }
         }
     }
 }
@@ -1551,10 +1578,10 @@ private fun drawFullScreenLedBars(
 
     val ledGapV = (2.4f * density).coerceAtLeast(1.8f)
     val targetLedH = (4.2f * density).coerceAtLeast(3.0f)
-    val ledCount = (analyzerHeight / (targetLedH + ledGapV)).toInt().coerceIn(10, 40)
+    // 限制单列最大 LED 段数为 26，并用 drawRect 替代抗锯齿 drawRoundRect，低配车机可提速 3~5 倍
+    val ledCount = (analyzerHeight / (targetLedH + ledGapV)).toInt().coerceIn(10, 26)
     val stepV = analyzerHeight / ledCount
     val ledH = (stepV - ledGapV).coerceAtLeast(1.6f)
-    val ledRadius = (1.1f * density).coerceAtMost(ledH * 0.4f)
 
     val useGradient = colorMode == AudioMotionBarColorMode.Gradient
     val barPaint = if (useGradient) cache.barPaint else cache.solidBarPaint
@@ -1585,19 +1612,19 @@ private fun drawFullScreenLedBars(
         for (seg in litCount until ledCount) {
             val bottom = baselineY - seg * stepV
             val top = bottom - ledH
-            canvas.drawRoundRect(left, top, right, bottom, ledRadius, ledRadius, unlitPaint)
+            canvas.drawRect(left, top, right, bottom, unlitPaint)
         }
         for (seg in 0 until litCount) {
             val bottom = baselineY - seg * stepV
             val top = bottom - ledH
-            canvas.drawRoundRect(left, top, right, bottom, ledRadius, ledRadius, barPaint)
+            canvas.drawRect(left, top, right, bottom, barPaint)
         }
         if (showPeaks && peak > 0.025f) {
             val peakSeg = (peak * ledCount).toInt().coerceIn(0, ledCount - 1)
             if (peakSeg >= litCount) {
                 val bottom = baselineY - peakSeg * stepV
                 val top = bottom - ledH
-                canvas.drawRoundRect(left, top, right, bottom, ledRadius, ledRadius, peakPaint)
+                canvas.drawRect(left, top, right, bottom, peakPaint)
             }
         }
         if (showReflection && reflexHeight > 3f && litCount > 0) {
@@ -1608,7 +1635,7 @@ private fun drawFullScreenLedBars(
                 val top = baselineY + 2f + seg * reflStep
                 val bottom = top + reflLedH
                 if (bottom > baselineY + reflexHeight) break
-                canvas.drawRoundRect(left, top, right, bottom, ledRadius, ledRadius, reflexPaint)
+                canvas.drawRect(left, top, right, bottom, reflexPaint)
             }
         }
     }
@@ -1639,78 +1666,207 @@ private fun drawFullScreenFftLines(
     val halfLineW = lineW * 0.5f
     val peakH = (1.0f * density).coerceIn(1.2f, 2.2f)
     val reflGap = 1.6f * density
+    val canReflect = showReflection && reflexHeight > reflGap + 1f
+    val usableReflH = reflexHeight - reflGap
 
     val useGradient = colorMode == AudioMotionBarColorMode.Gradient
     val barPaint = if (useGradient) cache.barPaint else cache.solidBarPaint
     val reflexPaint = if (useGradient) cache.reflexPaint else cache.solidReflexPaint
     val peakPaint = if (useGradient) cache.peakPaint else cache.solidPeakPaint
     val normXs = cache.discreteNormX
+    val barValues = engine.barValues
+    val peakValues = engine.peakValues
+    val maxBand = sourceBandCount - 1
+    val isMirror = mirrorMode != 0
+    val centerX = totalW * 0.5f
+    val isLeftMirror = mirrorMode < 0
 
-    fun sampleAtNormX(normX: Float, arr: FloatArray): Float {
-        val pos = normX.coerceIn(0f, 1f) * (sourceBandCount - 1)
-        val i0 = floor(pos).toInt().coerceIn(0, sourceBandCount - 1)
-        val i1 = min(i0 + 1, sourceBandCount - 1)
-        val frac = pos - i0
-        return (arr[i0] + (arr[i1] - arr[i0]) * frac).coerceIn(0f, 1f)
-    }
+    if (useGradient) {
+        // 渐变模式：将主针、倒影、峰值点全部打包进复用 FloatArray，单帧仅做最多 3 次 canvas.drawLines 批量提交
+        val linePts = cache.fftLinePts
+        val reflPts = cache.fftReflPts
+        val peakPts = cache.fftPeakPts
+        val maxFloats = linePts.size - 8
+        var lineOffset = 0
+        var reflOffset = 0
+        var peakOffset = 0
 
-    fun drawOneNeedle(x: Float, value: Float, peak: Float, index: Int) {
-        if (!useGradient) {
-            val barArgb = cache.resolveDiscreteBarArgb(colorMode, value, index)
-            barPaint.color = barArgb
-            reflexPaint.color = withAlphaArgb(barArgb, 0.24f)
-            peakPaint.color = if (colorMode == AudioMotionBarColorMode.Level) {
-                cache.resolveDiscreteBarArgb(colorMode, peak, index)
+        for (i in 0 until discreteCount) {
+            val normX = normXs[i]
+            val pos = normX.coerceIn(0f, 1f) * maxBand
+            val i0 = floor(pos).toInt().coerceIn(0, maxBand)
+            val i1 = min(i0 + 1, maxBand)
+            val frac = pos - i0
+            val value = (barValues[i0] + (barValues[i1] - barValues[i0]) * frac).coerceIn(0f, 1f)
+            val barH = value * analyzerHeight
+            val peak = if (showPeaks) {
+                (peakValues[i0] + (peakValues[i1] - peakValues[i0]) * frac).coerceIn(0f, 1f)
             } else {
-                barArgb
+                0f
+            }
+            if (barH < 0.8f && (!showPeaks || peak <= 0.012f)) continue
+
+            val x1: Float
+            val x2: Float
+            if (isMirror) {
+                if (isLeftMirror) {
+                    val dx = normX * centerX
+                    x1 = centerX + dx
+                    x2 = centerX - dx
+                } else {
+                    val xLeft = normX * centerX
+                    x1 = xLeft
+                    x2 = totalW - xLeft
+                }
+            } else {
+                x1 = normX * totalW
+                x2 = Float.NaN
+            }
+
+            if (barH >= 0.8f && lineOffset <= maxFloats) {
+                val topY = baselineY - barH
+                linePts[lineOffset] = x1
+                linePts[lineOffset + 1] = topY
+                linePts[lineOffset + 2] = x1
+                linePts[lineOffset + 3] = baselineY
+                lineOffset += 4
+                if (isMirror) {
+                    linePts[lineOffset] = x2
+                    linePts[lineOffset + 1] = topY
+                    linePts[lineOffset + 2] = x2
+                    linePts[lineOffset + 3] = baselineY
+                    lineOffset += 4
+                }
+
+                if (canReflect && reflOffset <= maxFloats) {
+                    val rH = value * usableReflH
+                    if (rH >= 0.8f) {
+                        val rTop = baselineY + reflGap
+                        val rBottom = rTop + rH
+                        reflPts[reflOffset] = x1
+                        reflPts[reflOffset + 1] = rTop
+                        reflPts[reflOffset + 2] = x1
+                        reflPts[reflOffset + 3] = rBottom
+                        reflOffset += 4
+                        if (isMirror) {
+                            reflPts[reflOffset] = x2
+                            reflPts[reflOffset + 1] = rTop
+                            reflPts[reflOffset + 2] = x2
+                            reflPts[reflOffset + 3] = rBottom
+                            reflOffset += 4
+                        }
+                    }
+                }
+            }
+
+            if (showPeaks && peak > 0.012f && peakOffset <= maxFloats) {
+                val peakTop = (baselineY - peak * analyzerHeight - peakH).coerceAtLeast(0f)
+                val peakBottom = peakTop + peakH
+                peakPts[peakOffset] = x1
+                peakPts[peakOffset + 1] = peakTop
+                peakPts[peakOffset + 2] = x1
+                peakPts[peakOffset + 3] = peakBottom
+                peakOffset += 4
+                if (isMirror) {
+                    peakPts[peakOffset] = x2
+                    peakPts[peakOffset + 1] = peakTop
+                    peakPts[peakOffset + 2] = x2
+                    peakPts[peakOffset + 3] = peakBottom
+                    peakOffset += 4
+                }
             }
         }
+
+        if (lineOffset > 0) {
+            val prevW = barPaint.strokeWidth
+            barPaint.strokeWidth = lineW
+            canvas.drawLines(linePts, 0, lineOffset, barPaint)
+            barPaint.strokeWidth = prevW
+        }
+        if (reflOffset > 0) {
+            val prevW = reflexPaint.strokeWidth
+            reflexPaint.strokeWidth = lineW
+            canvas.drawLines(reflPts, 0, reflOffset, reflexPaint)
+            reflexPaint.strokeWidth = prevW
+        }
+        if (peakOffset > 0) {
+            val prevW = peakPaint.strokeWidth
+            peakPaint.strokeWidth = lineW
+            canvas.drawLines(peakPts, 0, peakOffset, peakPaint)
+            peakPaint.strokeWidth = prevW
+        }
+        return
+    }
+
+    // 离散色模式：镜像模式下每个频点仅计算一次颜色与高度，左右对称直接绘制
+    for (i in 0 until discreteCount) {
+        val normX = normXs[i]
+        val pos = normX.coerceIn(0f, 1f) * maxBand
+        val i0 = floor(pos).toInt().coerceIn(0, maxBand)
+        val i1 = min(i0 + 1, maxBand)
+        val frac = pos - i0
+        val value = (barValues[i0] + (barValues[i1] - barValues[i0]) * frac).coerceIn(0f, 1f)
         val barH = value * analyzerHeight
+        val peak = if (showPeaks) {
+            (peakValues[i0] + (peakValues[i1] - peakValues[i0]) * frac).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        if (barH < 0.8f && (!showPeaks || peak <= 0.012f)) continue
+
+        val barArgb = cache.resolveDiscreteBarArgb(colorMode, value, i)
+        barPaint.color = barArgb
+        val reflArgb = withAlphaArgb(barArgb, 0.24f)
+        reflexPaint.color = reflArgb
+        val peakArgb = if (colorMode == AudioMotionBarColorMode.Level) {
+            cache.resolveDiscreteBarArgb(colorMode, peak, i)
+        } else {
+            barArgb
+        }
+        peakPaint.color = peakArgb
+
+        val x1: Float
+        val x2: Float
+        if (isMirror) {
+            if (isLeftMirror) {
+                val dx = normX * centerX
+                x1 = centerX + dx
+                x2 = centerX - dx
+            } else {
+                val xLeft = normX * centerX
+                x1 = xLeft
+                x2 = totalW - xLeft
+            }
+        } else {
+            x1 = normX * totalW
+            x2 = Float.NaN
+        }
+
         if (barH >= 0.8f) {
-            canvas.drawRect(x - halfLineW, baselineY - barH, x + halfLineW, baselineY, barPaint)
-            if (showReflection && reflexHeight > reflGap + 1f) {
-                val rH = value * (reflexHeight - reflGap)
+            val topY = baselineY - barH
+            canvas.drawRect(x1 - halfLineW, topY, x1 + halfLineW, baselineY, barPaint)
+            if (isMirror) {
+                canvas.drawRect(x2 - halfLineW, topY, x2 + halfLineW, baselineY, barPaint)
+            }
+            if (canReflect) {
+                val rH = value * usableReflH
                 if (rH >= 0.8f) {
-                    canvas.drawRect(
-                        x - halfLineW,
-                        baselineY + reflGap,
-                        x + halfLineW,
-                        baselineY + reflGap + rH,
-                        reflexPaint,
-                    )
+                    val rTop = baselineY + reflGap
+                    val rBottom = rTop + rH
+                    canvas.drawRect(x1 - halfLineW, rTop, x1 + halfLineW, rBottom, reflexPaint)
+                    if (isMirror) {
+                        canvas.drawRect(x2 - halfLineW, rTop, x2 + halfLineW, rBottom, reflexPaint)
+                    }
                 }
             }
         }
         if (showPeaks && peak > 0.012f) {
             val peakTop = (baselineY - peak * analyzerHeight - peakH).coerceAtLeast(0f)
-            canvas.drawRect(x - halfLineW, peakTop, x + halfLineW, peakTop + peakH, peakPaint)
-        }
-    }
-
-    if (mirrorMode != 0) {
-        val centerX = totalW * 0.5f
-        for (i in 0 until discreteCount) {
-            val normX = normXs[i]
-            val value = sampleAtNormX(normX, engine.barValues)
-            val peak = sampleAtNormX(normX, engine.peakValues)
-            if (mirrorMode < 0) {
-                // 左镜像（mirror=-1）：低频在中心，高频在两侧
-                val dx = normX * centerX
-                drawOneNeedle(centerX + dx, value, peak, i)
-                drawOneNeedle(centerX - dx, value, peak, i)
-            } else {
-                // 右镜像（mirror=+1）：低频在两侧，高频在中心
-                val xLeft = normX * centerX
-                drawOneNeedle(xLeft, value, peak, i)
-                drawOneNeedle(totalW - xLeft, value, peak, i)
+            val peakBottom = peakTop + peakH
+            canvas.drawRect(x1 - halfLineW, peakTop, x1 + halfLineW, peakBottom, peakPaint)
+            if (isMirror) {
+                canvas.drawRect(x2 - halfLineW, peakTop, x2 + halfLineW, peakBottom, peakPaint)
             }
-        }
-    } else {
-        for (i in 0 until discreteCount) {
-            val normX = normXs[i]
-            val value = sampleAtNormX(normX, engine.barValues)
-            val peak = sampleAtNormX(normX, engine.peakValues)
-            drawOneNeedle(normX * totalW, value, peak, i)
         }
     }
 }

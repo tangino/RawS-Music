@@ -56,46 +56,7 @@ internal class PlayerControllerMusicSourcePlaybackBackend(
 
         val song = request.toAudioFile()
         val targetKey = com.rawsmusic.core.common.model.onlineSongKey(request.item.sourceId, request.item.remoteId)
-
-        // 优先检查宿主 PlayerController 记录的权威歌单队列（包含本地原路径、在线 key 和原始歌单顺序）
-        val hostQueue = controller.authoritativePlaybackQueue()
-        val hostMatchIndex = hostQueue.indexOfFirst { existing ->
-            existing.path == targetKey ||
-                existing.path == request.source.url ||
-                existing.id == song.id ||
-                (existing.title.equals(song.title, ignoreCase = true) &&
-                    existing.artist.equals(song.artist, ignoreCase = true))
-        }
-
-        val allSongs: List<AudioFile>
-        val targetIndex: Int
-
-        if (hostQueue.isNotEmpty() && hostMatchIndex >= 0) {
-            // 宿主权威队列中包含当前播放歌曲：绝不使用 request.queue.map { toVirtualAudioFile() } 粗暴覆盖！
-            // 完美保留宿主队列中原汁原味的本地物理文件路径（如 /storage/...）与在线歌曲，
-            // 仅将命中项更新为当前解析出直链/时长/封面的完整 song 对象。
-            allSongs = hostQueue.mapIndexed { idx, existing ->
-                if (idx == hostMatchIndex) song else existing
-            }
-            targetIndex = hostMatchIndex
-        } else if (request.queue.isNotEmpty() && request.queue.size > 1) {
-            // 外部独立在线广场/在线歌单起播（宿主未预设包含该歌曲的队列）
-            allSongs = request.queue.mapIndexed { idx, mediaItem ->
-                if (idx == request.queueIndex) song else mediaItem.toVirtualAudioFile()
-            }
-            targetIndex = request.queueIndex
-                .takeIf { it in allSongs.indices && allSongs[it].path == song.path }
-                ?: allSongs.indexOfFirst { it.path == song.path }.takeIf { it >= 0 }
-                ?: request.queueIndex.coerceIn(allSongs.indices)
-        } else if (request.queue.isNotEmpty()) {
-            allSongs = request.queue.mapIndexed { idx, mediaItem ->
-                if (idx == request.queueIndex) song else mediaItem.toVirtualAudioFile()
-            }
-            targetIndex = request.queueIndex.coerceIn(allSongs.indices)
-        } else {
-            allSongs = listOf(song)
-            targetIndex = 0
-        }
+        val (allSongs, targetIndex) = resolvePlaybackQueueAndIndex(request, song, targetKey)
         AppLogger.i(
             TAG,
             "${OnlinePlaybackDiagnostics.PREFIX} PLAY_START generation=${request.generation} " +
@@ -110,33 +71,7 @@ internal class PlayerControllerMusicSourcePlaybackBackend(
         activeRequest = request
         val song = request.toAudioFile()
         val targetKey = com.rawsmusic.core.common.model.onlineSongKey(request.item.sourceId, request.item.remoteId)
-        val hostQueue = controller.authoritativePlaybackQueue()
-        val hostMatchIndex = hostQueue.indexOfFirst { existing ->
-            existing.path == targetKey ||
-                existing.path == request.source.url ||
-                existing.id == song.id ||
-                (existing.title.equals(song.title, ignoreCase = true) &&
-                    existing.artist.equals(song.artist, ignoreCase = true))
-        }
-        val allSongs: List<AudioFile>
-        val targetIndex: Int
-        if (hostQueue.isNotEmpty() && hostMatchIndex >= 0) {
-            allSongs = hostQueue.mapIndexed { idx, existing ->
-                if (idx == hostMatchIndex) song else existing
-            }
-            targetIndex = hostMatchIndex
-        } else if (request.queue.isNotEmpty()) {
-            allSongs = request.queue.mapIndexed { idx, mediaItem ->
-                if (idx == request.queueIndex) song else mediaItem.toVirtualAudioFile()
-            }
-            targetIndex = request.queueIndex
-                .takeIf { it in allSongs.indices && allSongs[it].path == song.path }
-                ?: allSongs.indexOfFirst { it.path == song.path }.takeIf { it >= 0 }
-                ?: request.queueIndex.coerceIn(allSongs.indices)
-        } else {
-            allSongs = listOf(song)
-            targetIndex = 0
-        }
+        val (allSongs, targetIndex) = resolvePlaybackQueueAndIndex(request, song, targetKey)
         controller.prepareExternalOnlinePlayback(
             song = song,
             queue = allSongs,
@@ -417,6 +352,50 @@ internal class PlayerControllerMusicSourcePlaybackBackend(
             current.id == stableLong(request.item.stableIdentity)
     }
 
+    /**
+     * 解析在线起播使用的最终队列与当前索引。
+     *
+     * 关键约束：
+     * - 绝不使用「同名 + 同歌手」把新的在线广场歌单强行匹配回上一轮残留的本地歌单队列；
+     * - 仅在宿主权威队列与当前请求队列同源（且存在精确 online key / url / id 命中）时，
+     *   才复用宿主队列以保留混合歌单里的物理本地文件路径。
+     */
+    private fun resolvePlaybackQueueAndIndex(
+        request: MusicSourcePlaybackRequest,
+        song: AudioFile,
+        targetKey: String,
+    ): Pair<List<AudioFile>, Int> {
+        val hostQueue = controller.authoritativePlaybackQueue()
+        val exactHostMatchIndex = hostQueue.indexOfFirst { existing ->
+            existing.path == targetKey ||
+                existing.path == request.source.url ||
+                existing.id == song.id
+        }
+        val isSameHostQueue = hostQueue.isNotEmpty() &&
+            exactHostMatchIndex >= 0 &&
+            (request.queue.size <= 1 || hostQueue.size == request.queue.size)
+
+        if (isSameHostQueue) {
+            val allSongs = hostQueue.mapIndexed { idx, existing ->
+                if (idx == exactHostMatchIndex) song else existing
+            }
+            return allSongs to exactHostMatchIndex
+        }
+
+        if (request.queue.isNotEmpty()) {
+            val allSongs = request.queue.mapIndexed { idx, mediaItem ->
+                if (idx == request.queueIndex) song else mediaItem.toVirtualAudioFile()
+            }
+            val targetIndex = request.queueIndex
+                .takeIf { it in allSongs.indices && allSongs[it].path == song.path }
+                ?: allSongs.indexOfFirst { it.path == song.path }.takeIf { it >= 0 }
+                ?: request.queueIndex.coerceIn(allSongs.indices)
+            return allSongs to targetIndex
+        }
+
+        return listOf(song) to 0
+    }
+
     private fun MusicSourcePlaybackRequest.toAudioFile(): AudioFile {
         val inferredFormat = source.url
             .substringBefore('?')
@@ -436,12 +415,6 @@ internal class PlayerControllerMusicSourcePlaybackBackend(
         )
     }
 
-    private fun stableLong(value: String): Long {
-        var hash = 1125899906842597L
-        value.forEach { char -> hash = hash * 31L + char.code.toLong() }
-        return hash and Long.MAX_VALUE
-    }
-
     private fun com.rawsmusic.core.common.source.RawSourceMediaItem.toVirtualAudioFile(): AudioFile {
         return AudioFile(
             id = stableLong(stableIdentity),
@@ -456,7 +429,13 @@ internal class PlayerControllerMusicSourcePlaybackBackend(
         )
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "MusicSourcePlayback"
+
+        fun stableLong(value: String): Long {
+            var hash = 1125899906842597L
+            value.forEach { char -> hash = hash * 31L + char.code.toLong() }
+            return hash and Long.MAX_VALUE
+        }
     }
 }

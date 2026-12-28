@@ -1142,7 +1142,7 @@ class PlayerController private constructor(context: Context) {
                                 currentQueueSongs[matchIdx]
                             } else {
                                 AudioFile(
-                                    id = onlineItem.stableIdentity.hashCode().toLong(),
+                                    id = PlayerControllerMusicSourcePlaybackBackend.stableLong(onlineItem.stableIdentity),
                                     path = onlinePathKey,
                                     title = onlineItem.title,
                                     artist = onlineItem.artists.joinToString(", "),
