@@ -496,11 +496,18 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
 
         ensureFrequencyTable(count, minFreqHz, maxFreqHz, frequencyScale)
 
+        val safeSmoothing = smoothing.coerceIn(0f, 0.95f)
         val pauseDecay = 0.62.pow((dt * 60f).toDouble()).toFloat()
-        val fallbackRelease = if (smoothing <= 0.001f) 0f else (smoothing.coerceIn(0f, 0.95f) * 0.85f).toDouble().pow((dt * 60f).toDouble()).toFloat()
-        // 极短时间常数（12ms）亚帧连续插值：消除 125Hz 音频线程与 120Hz 屏幕 V-Sync 拍频抖动及 16k/32k FFT 跳帧，
-        // 同时人眼无感延迟，起音依然干脆卡点。
-        val subFrameBlend = (1.0 - kotlin.math.exp((-dt / 0.012f).toDouble())).toFloat().coerceIn(0.18f, 1f)
+        val fallbackRelease = if (safeSmoothing <= 0.001f) 0f else (safeSmoothing * 0.85f).toDouble().pow((dt * 60f).toDouble()).toFloat()
+        // 根据用户设置的 smoothing 动态计算平滑阻尼（主/分屏各自独立生效）：
+        // - 上升沿保持极速响应（12ms 亚帧插值），起音干脆卡点；
+        // - 下降沿严格遵循 smoothing（0.0=极速瞬断，0.70=均衡丝滑，0.95=长尾缓慢回落）。
+        val attackBlend = (1.0 - kotlin.math.exp((-dt / 0.012f).toDouble())).toFloat().coerceIn(0.18f, 1f)
+        val rawFftReleaseKeep = if (safeSmoothing <= 0.001f) {
+            0f
+        } else {
+            (safeSmoothing * 0.92f).toDouble().pow((dt * 60f).toDouble()).toFloat()
+        }
 
         // 对齐 audioMotion-analyzer.js 默认物理重力峰值（gravity = 3.8, peakHoldTime = 500ms 体感节奏）
         val gravityAccel = 3.8f
@@ -526,7 +533,13 @@ internal class AudioMotionFullScreenEngine(private val capacity: Int = 256) {
             val current = barValues[i]
             val updated = when {
                 !playing -> current * pauseDecay
-                hasRawFft -> current + (target - current) * subFrameBlend
+                hasRawFft -> {
+                    if (target >= current) {
+                        current + (target - current) * attackBlend
+                    } else {
+                        current * rawFftReleaseKeep + target * (1f - rawFftReleaseKeep)
+                    }
+                }
                 target >= current -> target
                 else -> current * fallbackRelease + target * (1f - fallbackRelease)
             }

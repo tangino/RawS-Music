@@ -2653,13 +2653,17 @@ private fun ArtworkTitleInfoPager(
             )
         }
     }
-    val resolvedTarget = remember(targetKey, queueSongs, currentSong, queueCurrentIndex) {
-        resolvePlayerArtworkSong(
-            key = targetKey,
-            queueSongs = queueSongs,
-            fallback = currentSong,
-            centerIndex = queueCurrentIndex,
-        )
+    val resolvedTarget = remember(targetKey, queueSongs, queueCurrentIndex) {
+        if (targetKey.isBlank()) {
+            null
+        } else {
+            resolvePlayerArtworkSong(
+                key = targetKey,
+                queueSongs = queueSongs,
+                fallback = null,
+                centerIndex = queueCurrentIndex,
+            )
+        }
     }
     var pagerSize by remember { mutableStateOf(IntSize.Zero) }
     var dragY by remember { mutableStateOf(0f) }
@@ -3071,8 +3075,10 @@ private fun resolvePlayerArtworkSong(
         candidate(centerIndex - 1)?.let { return it }
         candidate(centerIndex + 1)?.let { return it }
     }
-    val matched = if (fallback != null) null else queueSongs.firstOrNull { it.resolvePlaybackArtworkKey(null) == key }
-    return fallback ?: matched
+    // 随机播放或非相邻预览时，目标封面可能不在 centerIndex ± 1 内；必须先在完整队列中查找匹配，
+    // 绝不能因为传了 fallback = currentSong 就跳过查找而误显示当前歌曲信息。
+    val matched = queueSongs.firstOrNull { it.resolvePlaybackArtworkKey(null) == key }
+    return matched ?: fallback
 }
 
 @Composable

@@ -70,6 +70,7 @@ import com.rawsmusic.core.ui.scene.bottomChromeNestedScroll
 import com.rawsmusic.core.ui.widget.bitmaps.BitmapImage
 import com.rawsmusic.module.data.source.playback.MusicSourcePlaybackController
 import com.rawsmusic.module.data.source.playback.MusicSourcePlaybackStatus
+import com.rawsmusic.module.online.auth.PlatformAccountManager
 import com.rawsmusic.module.online.model.OnlinePlatform
 import com.rawsmusic.module.online.model.OnlineSongItem
 import com.rawsmusic.module.online.playback.OnlinePlayResult
@@ -423,6 +424,7 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                 if (fresh.any { it.failure != null }) {
                     AppNoticeBus.error(loadFailedMessage)
                 }
+                PlatformAccountManager.notifyCookieExpiredIfNeeded(OnlinePlatform.QQ)
                 OnlineSearchTabStateStore.groups = if (reset) fresh else mergeGroups(OnlineSearchTabStateStore.groups, fresh)
                 // 只有当**所有**平台都不足一页时才算到底，否则最后一个满页的平台会让其它平台永远拉不到后续页。
                 OnlineSearchTabStateStore.endReached = fresh.all { it.songs.size < PAGE_SIZE }
@@ -434,6 +436,9 @@ internal fun OnlineSearchTab(modifier: Modifier = Modifier) {
                     pageSize = PAGE_SIZE,
                     platform = platform,
                 )
+                if (platform == OnlinePlatform.QQ) {
+                    PlatformAccountManager.notifyCookieExpiredIfNeeded(OnlinePlatform.QQ)
+                }
                 val songs = result.getOrNull().orEmpty().filter { it.title.isNotBlank() }
                 val fresh = listOf(
                     PlatformSearchGroup(

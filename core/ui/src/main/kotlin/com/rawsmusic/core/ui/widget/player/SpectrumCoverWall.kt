@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -40,6 +41,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -289,6 +292,10 @@ internal fun SpectrumCoverWall(
     refreshIntervalSec: Int = 0,
     autoComplementEnabled: Boolean = true,
     interactive: Boolean = false,
+    frozen: Boolean = false,
+    replaceOnClick: Boolean = false,
+    detachedArtworkKey: String = "",
+    onSongSelected: ((song: AudioFile, artworkKey: String, sourceRect: Rect) -> Unit)? = null,
     onLongPress: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -424,10 +431,18 @@ internal fun SpectrumCoverWall(
         }
     }
 
+    // 单槽位局部随机补位映射：点击脱离后仅替换被点击的那一格，其余位置完全保持冻结不动
+    val replacementByPlacementKey = remember { mutableStateMapOf<String, CoverWallEntry>() }
+    LaunchedEffect(detachedArtworkKey) {
+        if (detachedArtworkKey.isBlank()) {
+            replacementByPlacementKey.clear()
+        }
+    }
+
     // 定时随机换批种子：refreshIntervalSec > 0 时按周期递增，触发后台预热与无感分波次替换
     var refreshSeed by remember(sourceMode, refreshIntervalSec) { mutableIntStateOf(0) }
-    LaunchedEffect(refreshIntervalSec, validCandidates.size) {
-        if (refreshIntervalSec <= 0 || validCandidates.size <= 1) return@LaunchedEffect
+    LaunchedEffect(refreshIntervalSec, validCandidates.size, frozen) {
+        if (frozen || refreshIntervalSec <= 0 || validCandidates.size <= 1) return@LaunchedEffect
         val intervalMs = refreshIntervalSec.toLong() * 1000L
         while (true) {
             delay(intervalMs)
@@ -591,10 +606,11 @@ internal fun SpectrumCoverWall(
         isFlinging,
         interactionTick,
         interactive,
+        frozen,
         geometry.repeatWidth,
         geometry.repeatHeight,
     ) {
-        if (!isPlaying || driftSpeed <= 0.01f || isUserDragging || isFlinging) return@LaunchedEffect
+        if (frozen || !isPlaying || driftSpeed <= 0.01f || isUserDragging || isFlinging) return@LaunchedEffect
         if (interactionTick > 0) {
             delay(2000L)
         }
@@ -637,10 +653,12 @@ internal fun SpectrumCoverWall(
     val flipTargetsState = remember { mutableStateOf<Map<String, CoverWallFlipSpec>>(emptyMap()) }
     val flipProgressState = remember { mutableFloatStateOf(0f) }
     val latestPlacements by remember { derivedStateOf { placements } }
-    LaunchedEffect(flipEnabled, interactive) {
-        if (!flipEnabled) {
-            flipTargetsState.value = emptyMap()
-            flipProgressState.floatValue = 0f
+    LaunchedEffect(flipEnabled, interactive, frozen) {
+        if (!flipEnabled || frozen) {
+            if (!flipEnabled) {
+                flipTargetsState.value = emptyMap()
+                flipProgressState.floatValue = 0f
+            }
             return@LaunchedEffect
         }
         val rng = Random(System.currentTimeMillis())
@@ -681,7 +699,7 @@ internal fun SpectrumCoverWall(
     val cornerRadius = if (stacked) 14.dp else 10.dp
 
     // 参考 Halcyon PosterWallCanvas：支持 2D 无限拖动与惯性滑行，轻点/长按不拦截给下方卡片
-    val dragModifier = if (interactive) {
+    val dragModifier = if (interactive && !frozen) {
         Modifier.pointerInput(geometry, density) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -759,10 +777,12 @@ internal fun SpectrumCoverWall(
                 Layout(
                     content = {
                         currentPlacements.forEach { placement ->
-                            val entry = tileEntries[placement.index % tileEntries.size]
+                            val baseEntry = tileEntries[placement.index % tileEntries.size]
+                            val entry = replacementByPlacementKey[placement.key] ?: baseEntry
                             val artKey = entry.artworkKey
                             key(placement.key) {
-                            val clickModifier = if (interactive) {
+                            var tileBoundsInRoot by remember(placement.key) { mutableStateOf(Rect.Zero) }
+                            val clickModifier = if (interactive && !frozen) {
                                 Modifier.combinedClickable(
                                     onClick = {
                                         val song = entry.song ?: return@combinedClickable
@@ -772,6 +792,14 @@ internal fun SpectrumCoverWall(
                                         } else {
                                             SpectrumCoverWallPlaybackBridge.onPlaySong?.invoke(song, listOf(song), 0)
                                         }
+                                        // 仅在「显示悬浮封面」开启时，才在被点击的这个槽位随机找一张其他封面补位
+                                        if (replaceOnClick) {
+                                            val others = validCandidates.filter { it.artworkKey.isNotBlank() && it.artworkKey != artKey }
+                                            if (others.isNotEmpty()) {
+                                                replacementByPlacementKey[placement.key] = others[Random.nextInt(others.size)]
+                                            }
+                                        }
+                                        onSongSelected?.invoke(song, artKey, tileBoundsInRoot)
                                     },
                                     onLongClick = onLongPress,
                                 )
@@ -781,6 +809,9 @@ internal fun SpectrumCoverWall(
                             val placementKey = placement.key
                             Box(
                                 modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        tileBoundsInRoot = coords.boundsInRoot()
+                                    }
                                     .graphicsLayer {
                                         // 在 Layer 阶段读取翻转进度，避免每帧触发子卡片与 BitmapImage 重组
                                         rotationZ = placement.rotationDeg
@@ -852,13 +883,23 @@ internal fun SpectrumCoverWall(
                 }
             }
         }
-        // 封面遮罩层：独立于封面模糊与透明度，支持自由调节透明度与亮度，且不拦截下方封面点击
-        if (maskEnabled && maskOpacity > 0.001f) {
+        // 封面遮罩层：平滑淡入/淡出过渡（独立于封面模糊与透明度，不拦截下方封面点击）
+        val targetMaskAlpha = if (maskEnabled) maskOpacity.coerceIn(0f, 0.9f) else 0f
+        val animatedMaskAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = targetMaskAlpha,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 320,
+                easing = FastOutSlowInEasing,
+            ),
+            label = "cover-wall-mask-alpha",
+        )
+        if (animatedMaskAlpha > 0.001f) {
             val lum = maskBrightness.coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(lum, lum, lum, maskOpacity.coerceIn(0f, 0.9f))),
+                    .graphicsLayer { alpha = animatedMaskAlpha }
+                    .background(Color(lum, lum, lum, 1f)),
             )
         }
     }

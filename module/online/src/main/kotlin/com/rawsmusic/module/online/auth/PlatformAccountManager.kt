@@ -207,14 +207,30 @@ object PlatformAccountManager {
     }
 
     /**
-     * 当业务请求（如搜歌 / 拉取歌单）收到登录态过期错误码时调用：
-     * 标记 Cookie 为 [CookieValidityState.EXPIRED]，并节流弹出一次提醒（60 秒内不重复打扰）。
+     * 当业务请求（如搜歌 / 拉歌词 / 拉取歌单）收到登录态过期错误码时调用：
+     * 标记 Cookie 为 [CookieValidityState.EXPIRED]。
+     *
+     * 默认仅更新状态而不弹 Toast，避免播放歌曲、后台拉歌词或封面时打扰用户；
+     * 只有明确需要提示用户的场景（如网络平台搜索页）才传 [showToast] = true 或调用
+     * [notifyCookieExpiredIfNeeded]。
      */
-    fun reportCookieExpired(platform: OnlinePlatform) {
+    fun reportCookieExpired(platform: OnlinePlatform, showToast: Boolean = false) {
         if (!isLoggedIn(platform)) return
         _cookieValidity.value = _cookieValidity.value.toMutableMap().apply {
             put(platform, CookieValidityState.EXPIRED)
         }
+        if (showToast) {
+            notifyCookieExpiredIfNeeded(platform)
+        }
+    }
+
+    /**
+     * 若指定平台已登录且当前 Cookie 状态为 [CookieValidityState.EXPIRED]，
+     * 则节流弹出一次重新登录提醒（60 秒内不重复打扰）。
+     */
+    fun notifyCookieExpiredIfNeeded(platform: OnlinePlatform) {
+        if (!isLoggedIn(platform)) return
+        if (_cookieValidity.value[platform] != CookieValidityState.EXPIRED) return
         val now = System.currentTimeMillis()
         if (now - lastExpiredNoticeAtMs >= 60_000L) {
             lastExpiredNoticeAtMs = now

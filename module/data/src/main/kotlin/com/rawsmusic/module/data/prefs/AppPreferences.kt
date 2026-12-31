@@ -1184,6 +1184,11 @@ object AppPreferences {
                 get() = kv.decodeBool("ui_audiomotion_cover_wall_only", false)
                 set(value) { kv.encode("ui_audiomotion_cover_wall_only", value) }
 
+            /** “只显示封面”二级选项：单击封面后脱离封面墙悬浮在左侧显示，右侧显示频谱，并自动开启遮罩。 */
+            var coverWallFloatingCover: Boolean
+                get() = kv.decodeBool("ui_audiomotion_cover_wall_floating_cover", false)
+                set(value) { kv.encode("ui_audiomotion_cover_wall_floating_cover", value) }
+
             /** 封面墙遮罩：是否开启（包括「只显示封面」模式下同样生效）。 */
             var coverWallMaskEnabled: Boolean
                 get() = kv.decodeBool("ui_audiomotion_cover_wall_mask_enabled", false)

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -118,6 +120,7 @@ import com.rawsmusic.core.ui.widget.RawMiuixOverlayDialog
 import com.rawsmusic.core.ui.widget.export.LyricShareDialog
 import com.rawsmusic.core.ui.widget.export.LyricShareMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -224,6 +227,12 @@ fun LyricPage(
     var coverWallCellDp by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallCellDp) }
     var coverWallBlurDp by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallBlurDp) }
     var coverWallOnly by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallOnly) }
+    var coverWallFloatingCover by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallFloatingCover) }
+    var floatingCoverKey by remember { mutableStateOf("") }
+    var floatingCoverSong by remember { mutableStateOf<AudioFile?>(null) }
+    var floatingSourceRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var floatingPhase by remember { mutableStateOf(0) } // 0=隐藏 1=飞向居中 2=居中停留1s 3=滑向左侧 4=到位展示频谱 5=收回居中销毁
+    var floatingToken by remember { mutableStateOf(0) }
     var coverWallMaskEnabled by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskEnabled) }
     var coverWallMaskOpacity by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskOpacity) }
     var coverWallMaskBrightness by remember { mutableStateOf(AppPreferences.UI.AudioMotion.coverWallMaskBrightness) }
@@ -501,9 +510,11 @@ fun LyricPage(
         }
     }
     val isOnlyCoverWallActive = showBarSpectrum && coverWallEnabled && coverWallOnly
-    DisposableEffect(showBarSpectrum, interactionEnabled, isOnlyCoverWallActive) {
-        // 「只显示封面」模式下无需绘制频谱，主动关闭 LyricPageSpectrumState 跳过后台 FFT UI 帧刷新
-        LyricPageSpectrumState.active = showBarSpectrum && interactionEnabled && !isOnlyCoverWallActive
+    val isFloatingCoverActive = isOnlyCoverWallActive && coverWallFloatingCover && floatingCoverKey.isNotBlank() && floatingPhase != 0
+    val isFloatingSpectrumVisible = isFloatingCoverActive && floatingPhase == 4
+    DisposableEffect(showBarSpectrum, interactionEnabled, isOnlyCoverWallActive, isFloatingSpectrumVisible) {
+        // 「只显示封面」模式下无需绘制频谱，仅在悬浮封面到位（phase == 4）时开启频谱 FFT
+        LyricPageSpectrumState.active = showBarSpectrum && interactionEnabled && (!isOnlyCoverWallActive || isFloatingSpectrumVisible)
         onDispose {
             LyricPageSpectrumState.active = false
         }
@@ -557,6 +568,8 @@ fun LyricPage(
         }
 
         val onlyCoverWall = showBarSpectrum && coverWallEnabled && coverWallOnly
+        val floatingCoverActive = onlyCoverWall && coverWallFloatingCover && floatingCoverKey.isNotBlank() && floatingPhase != 0
+        val floatingSpectrumVisible = floatingCoverActive && floatingPhase == 4
         val spectrumCoverWallAlpha by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (showBarSpectrum && coverWallEnabled) 1f else 0f,
             animationSpec = androidx.compose.animation.core.tween(280),
@@ -575,19 +588,342 @@ fun LyricPage(
                 driftSpeed = coverWallDriftSpeed,
                 cellDp = coverWallCellDp,
                 blurDp = coverWallBlurDp,
-                maskEnabled = coverWallMaskEnabled,
+                maskEnabled = coverWallMaskEnabled || floatingCoverActive,
                 maskOpacity = coverWallMaskOpacity,
                 maskBrightness = coverWallMaskBrightness,
                 flipEnabled = coverWallFlipEnabled,
                 refreshIntervalSec = coverWallRefreshIntervalSec,
                 autoComplementEnabled = coverWallAutoComplementEnabled,
                 interactive = onlyCoverWall,
+                frozen = floatingCoverActive && floatingPhase in 1..3,
+                replaceOnClick = false,
+                detachedArtworkKey = if (floatingCoverActive) floatingCoverKey else "",
+                onSongSelected = { song, artKey, sourceRect ->
+                    if (onlyCoverWall && coverWallFloatingCover) {
+                        floatingCoverSong = song
+                        floatingCoverKey = artKey
+                        floatingSourceRect = sourceRect
+                        floatingPhase = 1
+                        floatingToken += 1
+                        // 封面脱离时，如果遮罩关闭则自动打开遮罩层
+                        if (!coverWallMaskEnabled) {
+                            coverWallMaskEnabled = true
+                            AppPreferences.UI.AudioMotion.coverWallMaskEnabled = true
+                        }
+                    }
+                },
                 onLongPress = {
+                    floatingPhase = 0
+                    floatingCoverKey = ""
+                    floatingCoverSong = null
                     coverWallOnly = false
                     AppPreferences.UI.AudioMotion.coverWallOnly = false
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        // 悬浮封面全流程动效控制器（全程 100% GPU graphicsLayer 位移/缩放/透明度合成，零 Relayout）：
+        // 点击 → 冰冻封面墙并单槽补位 → 居中放大/缩小 → 停留 1 秒（微浮呼吸）→ 滑向左侧目标位 → 显示频谱
+        // 点击悬浮封面 → 隐藏频谱 → 滑回正中（不回原位）→ 直接销毁并平滑关闭遮罩层
+        val floatCenterXAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+        val floatCenterYAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+        val floatScaleAnim = remember { androidx.compose.animation.core.Animatable(1f) }
+        val floatAlphaAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+        var floatHostSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        var floatHostRootOrigin by remember { mutableStateOf(Offset.Zero) }
+        var floatDockCenterPx by remember { mutableStateOf(Offset.Zero) }
+        var floatDockSizePx by remember { mutableStateOf(0f) }
+        var floatLeftColumnHeightPx by remember { mutableStateOf(0f) }
+        val floatDensity = LocalDensity.current
+        val floatInfoAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (floatingSpectrumVisible) 1f else 0f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = if (floatingSpectrumVisible) 240 else 160,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            ),
+            label = "float_info_alpha",
+        )
+        val floatBaseSizePx = remember(floatDockSizePx, floatHostSizePx, floatDensity) {
+            floatDockSizePx.takeIf { it > 1f }
+                ?: with(floatDensity) { 260.dp.toPx() }.coerceAtMost(
+                    minOf(floatHostSizePx.width, floatHostSizePx.height).toFloat().takeIf { it > 0f }?.times(0.62f)
+                        ?: with(floatDensity) { 260.dp.toPx() }
+                )
+        }
+        val floatBaseSizeDp = with(floatDensity) { floatBaseSizePx.toDp() }
+
+        LaunchedEffect(floatingToken, floatingPhase) {
+            if (!floatingCoverActive) return@LaunchedEffect
+            val hostW = floatHostSizePx.width.toFloat().takeIf { it > 0f } ?: return@LaunchedEffect
+            val hostH = floatHostSizePx.height.toFloat().takeIf { it > 0f } ?: return@LaunchedEffect
+            val targetCenterX = hostW * 0.5f
+            val targetCenterY = hostH * 0.5f
+            val baseSize = floatBaseSizePx.coerceAtLeast(1f)
+            val smoothEase = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+            when (floatingPhase) {
+                1 -> {
+                    val src = floatingSourceRect
+                    val startCx = if (src.width > 1f) src.center.x - floatHostRootOrigin.x else targetCenterX
+                    val startCy = if (src.height > 1f) src.center.y - floatHostRootOrigin.y else targetCenterY
+                    val startScale = if (src.width > 1f) {
+                        (maxOf(src.width, src.height) / baseSize).coerceIn(0.25f, 2.2f)
+                    } else {
+                        0.65f
+                    }
+                    floatCenterXAnim.snapTo(startCx)
+                    floatCenterYAnim.snapTo(startCy)
+                    floatScaleAnim.snapTo(startScale)
+                    floatAlphaAnim.snapTo(1f)
+                    coroutineScope {
+                        launch { floatCenterXAnim.animateTo(targetCenterX, androidx.compose.animation.core.tween(400, easing = smoothEase)) }
+                        launch { floatCenterYAnim.animateTo(targetCenterY, androidx.compose.animation.core.tween(400, easing = smoothEase)) }
+                        launch { floatScaleAnim.animateTo(1.06f, androidx.compose.animation.core.tween(400, easing = smoothEase)) }
+                    }
+                    floatingPhase = 2
+                }
+                2 -> {
+                    // 居中停留 1 秒（极轻柔微缩回稳，提升视觉精致感）
+                    floatScaleAnim.animateTo(1.02f, androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    floatingPhase = 3
+                }
+                3 -> {
+                    val destX = floatDockCenterPx.x.takeIf { it > 1f } ?: (hostW * 0.18f)
+                    val destY = floatDockCenterPx.y.takeIf { it > 1f } ?: targetCenterY
+                    val destScale = (floatDockSizePx.takeIf { it > 1f } ?: baseSize) / baseSize
+                    coroutineScope {
+                        launch { floatCenterXAnim.animateTo(destX, androidx.compose.animation.core.tween(440, easing = smoothEase)) }
+                        launch { floatCenterYAnim.animateTo(destY, androidx.compose.animation.core.tween(440, easing = smoothEase)) }
+                        launch { floatScaleAnim.animateTo(destScale, androidx.compose.animation.core.tween(440, easing = smoothEase)) }
+                    }
+                    floatingPhase = 4
+                }
+                5 -> {
+                    // 收缩：不回原位，平滑滑回屏幕正中央后直接缩放淡出销毁，并自动关闭遮罩层
+                    coroutineScope {
+                        launch { floatCenterXAnim.animateTo(targetCenterX, androidx.compose.animation.core.tween(320, easing = smoothEase)) }
+                        launch { floatCenterYAnim.animateTo(targetCenterY, androidx.compose.animation.core.tween(320, easing = smoothEase)) }
+                        launch { floatScaleAnim.animateTo(1.0f, androidx.compose.animation.core.tween(320, easing = smoothEase)) }
+                    }
+                    coroutineScope {
+                        launch { floatScaleAnim.animateTo(0.68f, androidx.compose.animation.core.tween(240, easing = smoothEase)) }
+                        launch { floatAlphaAnim.animateTo(0f, androidx.compose.animation.core.tween(240, easing = smoothEase)) }
+                    }
+                    floatingPhase = 0
+                    floatingCoverKey = ""
+                    floatingCoverSong = null
+                    coverWallMaskEnabled = false
+                    AppPreferences.UI.AudioMotion.coverWallMaskEnabled = false
+                }
+            }
+        }
+
+        // 到位展示后（phase == 4），若用户左右滑动切歌或自动切歌，同步更新悬浮封面与歌曲信息
+        LaunchedEffect(currentSong?.path, coverPath, floatingPhase) {
+            if (floatingPhase == 4) {
+                val song = currentSong ?: return@LaunchedEffect
+                if (song.path != floatingCoverSong?.path) {
+                    floatingCoverSong = song
+                }
+                val newKey = song.resolvePlaybackArtworkKey(coverPath) ?: coverPath.orEmpty()
+                if (newKey.isNotBlank() && newKey != floatingCoverKey) {
+                    floatingCoverKey = newKey
+                }
+            }
+        }
+
+        // 到位后如槽位尺寸/坐标因窗口变化微调，保持像素级重合，绝不遮挡歌名
+        LaunchedEffect(floatingPhase, floatDockCenterPx, floatDockSizePx) {
+            if (floatingPhase == 4 && floatDockSizePx > 1f && floatDockCenterPx.x > 1f) {
+                val baseSize = floatBaseSizePx.coerceAtLeast(1f)
+                floatCenterXAnim.snapTo(floatDockCenterPx.x)
+                floatCenterYAnim.snapTo(floatDockCenterPx.y)
+                floatScaleAnim.snapTo(floatDockSizePx / baseSize)
+            }
+        }
+
+        // 「显示悬浮封面」布局容器：测量目标槽位 + 承载右侧频谱（到位后才显现）+ 飞行悬浮封面
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    floatHostSizePx = coords.size
+                    val rootBounds = coords.boundsInRoot()
+                    floatHostRootOrigin = Offset(rootBounds.left, rootBounds.top)
+                },
+        ) {
+            if (floatingCoverActive) {
+                val activeFloatingSong = floatingCoverSong ?: currentSong
+                val activeFloatingCoverKey = floatingCoverKey
+                val floatBrightestColor = rememberBrightestCoverColor(activeFloatingCoverKey)
+                val floatPlaybackProgress = run {
+                    val durationMs = activeFloatingSong?.duration ?: currentSong?.duration ?: 0L
+                    if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                }
+                val floatCoverHeightDp = with(floatDensity) {
+                    if (floatDockSizePx > 0f) floatDockSizePx.toDp() else 260.dp
+                }
+                // 右侧频谱容器总高度 = 左侧「封面 + 间距 + 歌名 + 歌手」总高度 + 底部 scaleX 边距补偿，
+                // 让频谱横坐标文本底部与左侧歌曲信息底部齐平
+                val floatSpectrumHeightDp = with(floatDensity) {
+                    val baseH = if (floatLeftColumnHeightPx > 1f) {
+                        floatLeftColumnHeightPx.toDp()
+                    } else {
+                        floatCoverHeightDp + 54.dp
+                    }
+                    if (audioMotionShowScaleX) baseH + 8.dp else baseH
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .rawStableStatusBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        // 左侧目标槽位：歌名/歌手始终占位测量（仅用 graphicsLayer alpha 淡入），
+                        // 避免 AnimatedVisibility 展开时把封面槽位顶偏而遮挡歌名
+                        Column(
+                            modifier = Modifier
+                                .weight(0.30f)
+                                .onSizeChanged { floatLeftColumnHeightPx = it.height.toFloat() },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.88f)
+                                    .widthIn(max = 260.dp)
+                                    .aspectRatio(1f)
+                                    .onGloballyPositioned { coords ->
+                                        val rect = coords.boundsInRoot()
+                                        if (rect.width > 1f) {
+                                            floatDockCenterPx = Offset(
+                                                rect.center.x - floatHostRootOrigin.x,
+                                                rect.center.y - floatHostRootOrigin.y,
+                                            )
+                                            floatDockSizePx = rect.width
+                                        }
+                                    },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier.graphicsLayer { alpha = floatInfoAlpha },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = activeFloatingSong?.displayName.orEmpty(),
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = activeFloatingSong?.artist.orEmpty(),
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        // 右侧实时频谱：仅当封面到位后（phase == 4）才淡入显示，横坐标文本底部与歌曲信息底部齐平
+                        Box(
+                            modifier = Modifier
+                                .weight(0.70f)
+                                .height(floatSpectrumHeightDp),
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = floatingSpectrumVisible,
+                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(280)),
+                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                FullScreenAudioMotionSpectrumView(
+                                    audioSpectrum = audioSpectrum,
+                                    audioSpectrumState = audioSpectrumState,
+                                    isPlaying = isPlaying,
+                                    brightColor = floatBrightestColor,
+                                    accentColor = accent,
+                                    topPadding = 0.dp,
+                                    drawMode = audioMotionMode,
+                                    barColorMode = audioMotionBarColorMode,
+                                    sensitivity = audioMotionSensitivity,
+                                    gradient = audioMotionGradient,
+                                    minFreqHz = audioMotionMinFreq,
+                                    maxFreqHz = audioMotionMaxFreq,
+                                    frequencyScale = audioMotionFrequencyScale,
+                                    linearAmplitude = audioMotionLinearAmplitude,
+                                    fftSize = audioMotionFftSize,
+                                    ledBars = audioMotionLedBars,
+                                    roundBars = audioMotionRoundBars,
+                                    barWidthDp = spectrumBarWidthDp,
+                                    showPeakCaps = spectrumShowPeakCaps,
+                                    showReflection = spectrumShowReflection,
+                                    showScaleX = audioMotionShowScaleX,
+                                    showScaleY = audioMotionShowScaleY,
+                                    showProgressBar = audioMotionShowProgressBar,
+                                    playbackProgress = floatPlaybackProgress,
+                                    mirrorMode = audioMotionMirrorMode,
+                                    smoothing = audioMotionSmoothing,
+                                    targetFps = spectrumTargetFps,
+                                    vinylProgress = 0f,
+                                    resetTrigger = activeFloatingSong?.path,
+                                    onDoubleTap = { if (interactionEnabled) onPlayPause() },
+                                    onLongPress = {
+                                        floatingPhase = 0
+                                        floatingCoverKey = ""
+                                        floatingCoverSong = null
+                                        coverWallOnly = false
+                                        AppPreferences.UI.AudioMotion.coverWallOnly = false
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 实际飞行的悬浮封面实体：固定基准尺寸，位移/缩放/淡入淡出全部在 GPU graphicsLayer 完成，每帧零 Relayout
+                Box(
+                    modifier = Modifier
+                        .size(floatBaseSizeDp)
+                        .graphicsLayer {
+                            translationX = floatCenterXAnim.value - floatBaseSizePx * 0.5f
+                            translationY = floatCenterYAnim.value - floatBaseSizePx * 0.5f
+                            val s = floatScaleAnim.value.coerceAtLeast(0.1f)
+                            scaleX = s
+                            scaleY = s
+                            alpha = floatAlphaAnim.value
+                        }
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable(enabled = floatingPhase == 4) {
+                            floatingPhase = 5
+                            floatingToken += 1
+                        },
+                ) {
+                    if (activeFloatingCoverKey.isNotBlank()) {
+                        com.rawsmusic.core.ui.widget.bitmaps.BitmapImage(
+                            key = activeFloatingCoverKey,
+                            contentDescription = activeFloatingSong?.displayName,
+                            contentScale = ContentScale.Crop,
+                            targetWidth = 512,
+                            targetHeight = 512,
+                            showDefaultArtwork = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
         }
 
         Box(
@@ -754,7 +1090,26 @@ fun LyricPage(
                                         onDoubleTap = onPlayPause,
                                         interactionEnabled = interactionEnabled,
                                         swipeRightGestureEnabled = false,
-                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .padding(end = contentVinylEndPadding)
+                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                            .drawWithContent {
+                                                drawContent()
+                                                val h = size.height.coerceAtLeast(1f)
+                                                val fadeEnd = ((spectrumTopPadding + 16.dp).toPx() / h).coerceIn(0.05f, 0.45f)
+                                                val clearEnd = (fadeEnd * 0.62f).coerceIn(0.02f, fadeEnd)
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0f to Color.Transparent,
+                                                        clearEnd to Color.Transparent,
+                                                        fadeEnd to Color.Black,
+                                                        1f to Color.Black,
+                                                    ),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            },
                                     )
                                 }
                                 if (!showSecondSplitLyrics) {
@@ -819,7 +1174,10 @@ fun LyricPage(
                                         onDoubleTap = onPlayPause,
                                         interactionEnabled = interactionEnabled,
                                         swipeRightGestureEnabled = false,
-                                        modifier = Modifier.fillMaxWidth().weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .padding(end = contentVinylEndPadding),
                                     )
                                 }
                             }
@@ -887,7 +1245,25 @@ fun LyricPage(
                                         onDoubleTap = onPlayPause,
                                         interactionEnabled = interactionEnabled,
                                         swipeRightGestureEnabled = false,
-                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .weight(1f)
+                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                            .drawWithContent {
+                                                drawContent()
+                                                val h = size.height.coerceAtLeast(1f)
+                                                val fadeEnd = ((spectrumTopPadding + 16.dp).toPx() / h).coerceIn(0.05f, 0.45f)
+                                                val clearEnd = (fadeEnd * 0.62f).coerceIn(0.02f, fadeEnd)
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0f to Color.Transparent,
+                                                        clearEnd to Color.Transparent,
+                                                        fadeEnd to Color.Black,
+                                                        1f to Color.Black,
+                                                    ),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            },
                                     )
                                 }
                                 if (!showSecondSplitLyrics) {
@@ -952,7 +1328,26 @@ fun LyricPage(
                                         onDoubleTap = onPlayPause,
                                         interactionEnabled = interactionEnabled,
                                         swipeRightGestureEnabled = false,
-                                        modifier = Modifier.fillMaxHeight().weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .weight(1f)
+                                            .padding(end = contentVinylEndPadding)
+                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                            .drawWithContent {
+                                                drawContent()
+                                                val h = size.height.coerceAtLeast(1f)
+                                                val fadeEnd = ((spectrumTopPadding + 16.dp).toPx() / h).coerceIn(0.05f, 0.45f)
+                                                val clearEnd = (fadeEnd * 0.62f).coerceIn(0.02f, fadeEnd)
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0f to Color.Transparent,
+                                                        clearEnd to Color.Transparent,
+                                                        fadeEnd to Color.Black,
+                                                        1f to Color.Black,
+                                                    ),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            },
                                     )
                                 }
                             }
@@ -1427,6 +1822,7 @@ fun LyricPage(
             coverWallCellDp = coverWallCellDp,
             coverWallBlurDp = coverWallBlurDp,
             coverWallOnly = coverWallOnly,
+            coverWallFloatingCover = coverWallFloatingCover,
             coverWallMaskEnabled = coverWallMaskEnabled,
             coverWallMaskOpacity = coverWallMaskOpacity,
             coverWallMaskBrightness = coverWallMaskBrightness,
@@ -1500,6 +1896,10 @@ fun LyricPage(
             onCoverWallOnlyChange = { enabled ->
                 coverWallOnly = enabled
                 AppPreferences.UI.AudioMotion.coverWallOnly = enabled
+                if (!enabled) {
+                    floatingCoverKey = ""
+                    floatingCoverSong = null
+                }
                 if (enabled) {
                     if (!coverWallEnabled) {
                         coverWallEnabled = true
@@ -1507,6 +1907,14 @@ fun LyricPage(
                     }
                     // 进入「只显示封面」模式后自动关闭设置弹窗，立刻呈现纯净可点击封面墙
                     showSpectrumSettings = false
+                }
+            },
+            onCoverWallFloatingCoverChange = { enabled ->
+                coverWallFloatingCover = enabled
+                AppPreferences.UI.AudioMotion.coverWallFloatingCover = enabled
+                if (!enabled) {
+                    floatingCoverKey = ""
+                    floatingCoverSong = null
                 }
             },
             onAudioMotionModeChange = { mode ->
@@ -1775,6 +2183,9 @@ fun LyricPage(
                 coverWallCellDp = 112f
                 coverWallBlurDp = 2f
                 coverWallOnly = false
+                coverWallFloatingCover = false
+                floatingCoverKey = ""
+                floatingCoverSong = null
                 coverWallMaskEnabled = false
                 coverWallMaskOpacity = 0.35f
                 coverWallMaskBrightness = 0f
@@ -1789,6 +2200,7 @@ fun LyricPage(
                 AppPreferences.UI.AudioMotion.coverWallCellDp = 112f
                 AppPreferences.UI.AudioMotion.coverWallBlurDp = 2f
                 AppPreferences.UI.AudioMotion.coverWallOnly = false
+                AppPreferences.UI.AudioMotion.coverWallFloatingCover = false
                 AppPreferences.UI.AudioMotion.coverWallMaskEnabled = false
                 AppPreferences.UI.AudioMotion.coverWallMaskOpacity = 0.35f
                 AppPreferences.UI.AudioMotion.coverWallMaskBrightness = 0f
@@ -2994,24 +3406,24 @@ private fun LyricHeader(
                         color = primaryColor,
                         fontSizeSp = 23f,
                         fontWeight = FontWeight.Bold,
-                        edgeFeather = 0.dp,
+                        edgeFeather = 10.dp,
                         forceMarquee = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(32.dp),
-                        visible = animateLongText
+                        visible = true
                     )
                     SharedMarqueeText(
                         text = artistLine(currentSong),
                         color = secondaryColor,
                         fontSizeSp = 15f,
                         fontWeight = FontWeight.SemiBold,
-                        edgeFeather = 0.dp,
+                        edgeFeather = 8.dp,
                         forceMarquee = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(23.dp),
-                        visible = animateLongText
+                        visible = true
                     )
                     OnlinePlaybackBusyBadge(
                         song = currentSong,
@@ -3137,7 +3549,7 @@ private fun LyricHeader(
                 color = primaryColor,
                 fontSizeSp = 25f,
                 fontWeight = FontWeight.Bold,
-                edgeFeather = 0.dp,
+                edgeFeather = 10.dp,
                 forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3149,7 +3561,7 @@ private fun LyricHeader(
                 color = secondaryColor,
                 fontSizeSp = 17f,
                 fontWeight = FontWeight.SemiBold,
-                edgeFeather = 0.dp,
+                edgeFeather = 8.dp,
                 forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3280,24 +3692,24 @@ private fun LyricTitleOnlyHeader(
                     color = primaryColor,
                     fontSizeSp = 20f,
                     fontWeight = FontWeight.Bold,
-                    edgeFeather = 0.dp,
+                    edgeFeather = 10.dp,
                     forceMarquee = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(28.dp),
-                    visible = animateLongText
+                    visible = true
                 )
                 SharedMarqueeText(
                     text = artistLine(currentSong),
                     color = secondaryColor,
                     fontSizeSp = 14f,
                     fontWeight = FontWeight.SemiBold,
-                    edgeFeather = 0.dp,
+                    edgeFeather = 8.dp,
                     forceMarquee = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(22.dp),
-                    visible = animateLongText
+                    visible = true
                 )
             }
 
@@ -3395,7 +3807,7 @@ private fun LyricTitleOnlyHeader(
                 color = primaryColor,
                 fontSizeSp = 21f,
                 fontWeight = FontWeight.Bold,
-                edgeFeather = 0.dp,
+                edgeFeather = 10.dp,
                 forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3407,7 +3819,7 @@ private fun LyricTitleOnlyHeader(
                 color = secondaryColor,
                 fontSizeSp = 15f,
                 fontWeight = FontWeight.SemiBold,
-                edgeFeather = 0.dp,
+                edgeFeather = 8.dp,
                 forceMarquee = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3828,6 +4240,7 @@ private fun LyricSpectrumSettingsDialog(
     coverWallCellDp: Float,
     coverWallBlurDp: Float,
     coverWallOnly: Boolean,
+    coverWallFloatingCover: Boolean,
     coverWallMaskEnabled: Boolean,
     coverWallMaskOpacity: Float,
     coverWallMaskBrightness: Float,
@@ -3848,6 +4261,7 @@ private fun LyricSpectrumSettingsDialog(
     onCoverWallRefreshIntervalSecChange: (Int) -> Unit,
     onCoverWallAutoComplementEnabledChange: (Boolean) -> Unit,
     onCoverWallOnlyChange: (Boolean) -> Unit,
+    onCoverWallFloatingCoverChange: (Boolean) -> Unit,
     onAudioMotionModeChange: (AudioMotionDrawMode) -> Unit,
     onAudioMotionBarColorModeChange: (AudioMotionBarColorMode) -> Unit,
     onAudioMotionSensitivityChange: (AudioMotionSensitivity) -> Unit,
@@ -3957,6 +4371,35 @@ private fun LyricSpectrumSettingsDialog(
                         checked = coverWallOnly,
                         onCheckedChange = onCoverWallOnlyChange,
                     )
+                }
+
+                // 「只显示封面」二级选项：显示悬浮封面
+                if (coverWallOnly) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "显示悬浮封面",
+                                color = scheme.onSurface,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Normal,
+                            )
+                            Text(
+                                text = "单击封面播放并脱离封面墙悬浮在左侧，右侧显示频谱并自动开启遮罩",
+                                color = scheme.onSurfaceVariantSummary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Switch(
+                            checked = coverWallFloatingCover,
+                            onCheckedChange = onCoverWallFloatingCoverChange,
+                        )
+                    }
                 }
 
                 Row(
