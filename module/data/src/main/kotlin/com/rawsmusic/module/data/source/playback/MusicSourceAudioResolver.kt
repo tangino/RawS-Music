@@ -67,6 +67,12 @@ object MusicSourceAudioResolver {
             item: RawSourceMediaItem,
             requestedQuality: RawSourceQuality,
         ): RawResolvedAudioSource? = null
+
+        fun onResolvedSource(
+            item: RawSourceMediaItem,
+            requestedQuality: RawSourceQuality,
+            source: RawResolvedAudioSource,
+        ) {}
     }
 
     fun interface AudioUrlValidator {
@@ -98,6 +104,18 @@ object MusicSourceAudioResolver {
 
     private data class CachedResolvedSource(val source: RawResolvedAudioSource, val expireAtMs: Long)
     private val memorySourceCache = android.util.LruCache<String, CachedResolvedSource>(200)
+
+    /** 供在线广场解析成功后反向写入共享内存缓存，让本地歌单播放直接 0ms 复用。 */
+    fun putCachedSource(
+        item: RawSourceMediaItem,
+        requestedQuality: RawSourceQuality,
+        source: RawResolvedAudioSource,
+        ttlMs: Long = 15 * 60 * 1000L,
+    ) {
+        if (source.url.isBlank() || !source.url.startsWith("http", ignoreCase = true)) return
+        val cacheKey = buildCacheKey(item, requestedQuality)
+        memorySourceCache.put(cacheKey, CachedResolvedSource(source, System.currentTimeMillis() + ttlMs))
+    }
 
     init {
         // 歌手/单曲寻源平台绑定发生变更时，立即失效内存解析缓存，保证下次播放立刻按新平台寻源
@@ -155,6 +173,17 @@ object MusicSourceAudioResolver {
                 )
                 return cached.source
             }
+            // 同步探测在线广场的共享 URL 缓存，一次解析成功两边 0ms 复用
+            val sharedCached = onlineFallbackResolver?.peekCachedSource(item, requestedQuality)
+            if (sharedCached != null && sharedCached.url.isNotBlank()) {
+                memorySourceCache.put(cacheKey, CachedResolvedSource(sharedCached, now + 15 * 60 * 1000L))
+                AppLogger.i(
+                    TAG,
+                    "${OnlinePlaybackDiagnostics.PREFIX} RESOLVE_HIT_SHARED_MEMORY cacheKey=$cacheKey " +
+                        "quality=${sharedCached.quality} url=${OnlinePlaybackDiagnostics.safeUrl(sharedCached.url)}"
+                )
+                return sharedCached
+            }
         }
 
         val isKuwoOrigin = item.sourceId.equals("kuwo", ignoreCase = true) ||
@@ -188,6 +217,7 @@ object MusicSourceAudioResolver {
             val configuredQuality = KuwoCarAudioEngine.qualityFromSourcePreference()
             resolveViaKuwoCarEngine(item, configuredQuality)?.let { kwResolved ->
                 memorySourceCache.put(cacheKey, CachedResolvedSource(kwResolved, now + 15 * 60 * 1000L))
+                onlineFallbackResolver?.onResolvedSource(item, requestedQuality, kwResolved)
                 AppLogger.i(
                     TAG,
                     "${OnlinePlaybackDiagnostics.PREFIX} RESOLVE_OK primary=kuwo_car sourceId=${item.sourceId} " +

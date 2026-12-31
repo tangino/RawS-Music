@@ -112,6 +112,35 @@ object OnlineAudioSourceResolver {
             ): RawResolvedAudioSource? {
                 return this@OnlineAudioSourceResolver.peekCachedSource(item, requestedQuality)
             }
+
+            override fun onResolvedSource(
+                item: RawSourceMediaItem,
+                requestedQuality: RawSourceQuality,
+                source: RawResolvedAudioSource,
+            ) {
+                if (source.url.isBlank() || !source.url.startsWith("http", ignoreCase = true)) return
+                val platform = OnlinePlatform.fromId(item.sourceId) ?: run {
+                    try {
+                        val pStr = JSONObject(item.sourcePayload).optString("platform")
+                        OnlinePlatform.fromId(pStr)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } ?: return
+                val songId = item.remoteId.substringAfter(':', item.remoteId)
+                if (songId.isBlank()) return
+                val qualityStr = when (requestedQuality) {
+                    RawSourceQuality.HiRes -> "flac24bit"
+                    RawSourceQuality.Lossless -> "flac"
+                    RawSourceQuality.Super, RawSourceQuality.High -> "320k"
+                    else -> "128k"
+                }
+                val artistText = item.artists.joinToString("/")
+                val boundPlatform = resolveBoundPlatform(item.title, artistText)
+                val cacheKey = buildUrlCacheKey(platform, songId, qualityStr, boundPlatform)
+                val entry = CachedUrl(source.url, System.currentTimeMillis() + 15 * 60 * 1000L, qualityStr)
+                memoryUrlCache.put(cacheKey, entry)
+            }
         }
         // 挂载直链探活校验器，确保第三方插件及酷我车载返回的直链经过防试听、码率体积与流完整性校验
         MusicSourceAudioResolver.audioUrlValidator = MusicSourceAudioResolver.AudioUrlValidator { url, expectedDurationMs, sourceId, expectedBitrateKbps ->

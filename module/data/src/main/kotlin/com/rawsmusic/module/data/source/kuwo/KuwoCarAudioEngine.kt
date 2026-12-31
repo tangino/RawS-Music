@@ -435,7 +435,9 @@ object KuwoCarAudioEngine {
         val candidates = mutableListOf<KuwoQualityOption>()
         val hasQualityManifest = songMatch.qualities.isNotEmpty()
         fun addOption(bitrate: Int, fallbackLevel: String, fallbackFormat: String) {
-            val found = songMatch.qualities.find { it.bitrate == bitrate }
+            val found = songMatch.qualities.find {
+                it.bitrate == bitrate && it.format.equals(fallbackFormat, ignoreCase = true)
+            } ?: songMatch.qualities.find { it.bitrate == bitrate }
                 ?: if (!hasQualityManifest) KuwoQualityOption(fallbackLevel, bitrate, fallbackFormat, "") else return
             if (candidates.none { it.bitrate == found.bitrate && it.format.equals(found.format, ignoreCase = true) }) {
                 candidates.add(found)
@@ -450,8 +452,11 @@ object KuwoCarAudioEngine {
                 addOption(320, "p", "mp3")
                 addOption(300, "p", "ogg")
                 addOption(192, "p", "ogg")
+                addOption(192, "p", "aac")
                 addOption(128, "h", "mp3")
                 addOption(100, "h", "ogg")
+                addOption(96, "h", "ogg")
+                addOption(96, "h", "aac")
                 addOption(48, "s", "aac")
             }
             RawSourceQuality.Lossless -> {
@@ -461,26 +466,35 @@ object KuwoCarAudioEngine {
                 addOption(320, "p", "mp3")
                 addOption(300, "p", "ogg")
                 addOption(192, "p", "ogg")
+                addOption(192, "p", "aac")
                 addOption(128, "h", "mp3")
                 addOption(100, "h", "ogg")
+                addOption(96, "h", "ogg")
+                addOption(96, "h", "aac")
                 addOption(48, "s", "aac")
             }
             RawSourceQuality.Super, RawSourceQuality.High -> {
                 addOption(320, "p", "mp3")
                 addOption(300, "p", "ogg")
                 addOption(192, "p", "ogg")
+                addOption(192, "p", "aac")
                 addOption(2000, "ff", "flac")
                 addOption(4000, "hr", "flac")
                 addOption(128, "h", "mp3")
                 addOption(100, "h", "ogg")
+                addOption(96, "h", "ogg")
+                addOption(96, "h", "aac")
                 addOption(48, "s", "aac")
             }
             RawSourceQuality.Standard -> {
                 addOption(128, "h", "mp3")
                 addOption(320, "p", "mp3")
+                addOption(192, "p", "aac")
                 addOption(100, "h", "ogg")
                 addOption(192, "p", "ogg")
                 addOption(300, "p", "ogg")
+                addOption(96, "h", "ogg")
+                addOption(96, "h", "aac")
                 addOption(48, "s", "aac")
                 addOption(2000, "ff", "flac")
                 addOption(4000, "hr", "flac")
@@ -695,7 +709,7 @@ object KuwoCarAudioEngine {
                 "f=web" +
                 "&user=$user" +
                 "&android_id=$androidId" +
-                "&source=kwplayer_ar_5.1.0.0_B_jiakong_vh.apk" +
+                "&source=kwplayercar_ar_6.0.0.9_jiakong.apk" +
                 "&type=convert_url_with_sign" +
                 "&from=PC" +
                 "&rid=$rid" +

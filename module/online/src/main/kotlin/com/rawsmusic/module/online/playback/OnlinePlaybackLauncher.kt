@@ -282,6 +282,12 @@ object OnlinePlaybackLauncher {
                 platform = resolved.platform.displayName,
                 sourceName = resolved.sourceName,
             )
+            // 同步写入 MusicSourceAudioResolver 内存缓存，保证后续从本地歌单播放该曲目时直接 0ms 复用
+            com.rawsmusic.module.data.source.playback.MusicSourceAudioResolver.putCachedSource(
+                item = rawMediaItem,
+                requestedQuality = quality,
+                source = rawResolved,
+            )
             MusicSourcePlaybackController.playResolved(
                 context = context,
                 item = rawMediaItem,

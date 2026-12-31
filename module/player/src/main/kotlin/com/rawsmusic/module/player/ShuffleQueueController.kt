@@ -53,6 +53,12 @@ internal class ShuffleQueueController(
     @Synchronized
     fun nextIndex(queue: PlayQueue): Int {
         ensureTraversal(queue)
+        // 严格与 peekNextIndex(queue) 对齐：始终以当前传入 queue.currentIndex 的位置为基准，
+        // 防止异步在线切歌期间内部 cursor 提前偏移导致跳过预览曲目。
+        val currentPosition = traversalPosition(queue.currentIndex)
+        if (currentPosition >= 0) {
+            cursor = currentPosition
+        }
         if (cursor + 1 < traversal.size) {
             cursor++
             persistTraversal()
@@ -80,6 +86,11 @@ internal class ShuffleQueueController(
     @Synchronized
     fun previousIndex(queue: PlayQueue): Int {
         ensureTraversal(queue)
+        // 严格与 peekPreviousIndex(queue) 对齐：始终以当前传入 queue.currentIndex 的位置为基准。
+        val currentPosition = traversalPosition(queue.currentIndex)
+        if (currentPosition >= 0) {
+            cursor = currentPosition
+        }
         if (cursor > 0) {
             cursor--
             persistTraversal()
